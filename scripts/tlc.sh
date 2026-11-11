@@ -22,6 +22,8 @@ MODELS=(
   "DeliveryAuction:DeliveryAuction.cfg"
   "BankAuction:BankAuction.cfg"
   "BankAuction:BankAuction_default.cfg"
+  "BankAuction:BankAuction_endless.cfg"
+  "BankAuction:BankAuction_5p.cfg"
 )
 
 sha256_of() {
