@@ -8,7 +8,7 @@ configuration(s).
 |---|---|---|
 | `ActionSubmit.tla` | `ActionSubmit.cfg`, `ActionSubmit_actions.cfg`, `ActionSubmit_nodeadline.cfg` (expected to fail liveness) | decision / submit protocol for turn moves, under a hostile network and crashing clients |
 | `DeliveryAuction.tla` | `DeliveryAuction.cfg`, `DeliveryAuction_4p.cfg` | one delivery auction end to end: bids, reveal, runoff, seller decision, settlement |
-| `BankAuction.tla` | `BankAuction.cfg`, `BankAuction_default.cfg`, `BankAuction_endless.cfg`, `BankAuction_5p.cfg` | Off-Shore Bank auctions across turns, with interest, forced loans and default; 3–5 players |
+| `BankAuction.tla` | `BankAuction.cfg`, `BankAuction_default.cfg`, `BankAuction_seize.cfg`, `BankAuction_endless.cfg`, `BankAuction_5p.cfg` | Off-Shore Bank auctions across turns, with interest, forced loans and default; 3–5 players |
 
 Development history, counterexamples and mutation checks are in
 [`docs/SPEC_NOTES.md`](../docs/SPEC_NOTES.md). The rule interpretations the
@@ -53,15 +53,16 @@ about what a CI runner has):
 |---|---|---|---|
 | ActionSubmit | 177,633 | 23 | 38 s |
 | ActionSubmit_actions | 19,107 | 18 | 5 s |
-| ActionSubmit_nodeadline | (liveness violated, as required) | – | 1 s |
-| DeliveryAuction | 143,668 | 9 | 34 s |
+| ActionSubmit_nodeadline | 1,980 (then liveness violated, as required) | – | 2 s |
+| DeliveryAuction | 143,668 | 9 | 31 s |
 | DeliveryAuction_4p | 35,630 | 10 | 14 s |
-| BankAuction | 82,510 | 24 | 9 s |
+| BankAuction | 82,510 | 24 | 10 s |
 | BankAuction_default | 75,046 | 24 | 8 s |
+| BankAuction_seize | 2,838 | 18 | 1 s |
 | BankAuction_endless | 7,586 | 55 | 3 s |
 | BankAuction_5p | 11,357 | 25 | 4 s |
 
-Total on 2 cores: about 1 min 57 s, including JVM start-up.
+Total on 2 cores: about 1 min 57 s from a fresh clone, including JVM start-up.
 
 No config uses symmetry sets: TLC's liveness checking is unsound with them.
 

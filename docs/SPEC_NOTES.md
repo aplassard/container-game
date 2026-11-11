@@ -380,8 +380,9 @@ a scratch copy.
 | 7 | coverage limits were not stated | new "Known coverage limits" section in `specs/README.md`: no loans in the 5-player config; non-cutoff liveness for cash-for-container auctions only; the set-valued `replies` blind spot of `NoRejectAfterResolve` | – | – |
 
 The re-review's other mutations were already caught: N1, N5a/b, N6 and N9.
-N4 (seller kind check removed) is benign, as the reviewer noted. A buyout
-choice with `winner = NONE` still fails the `Finalists` check, and the
-model's seller choices otherwise carry a valid winner.
+N4 (seller kind check removed) is benign, as the reviewer noted. The only
+wrong-kind choice the model sends to a seller decision is the bid-shaped
+canonical choice, whose `winner` is `NONE`, and that still fails the
+`c.winner \in Finalists` check.
 
 No new counterexample against the committed specs was found in this round.
