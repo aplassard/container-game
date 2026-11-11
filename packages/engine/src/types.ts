@@ -14,7 +14,11 @@ export type GameLength = "short" | "standard" | "extended";
 export interface GameConfig {
   players: PlayerCount;
   length: GameLength;
-  /** Any safe integer; reduced to 32 bits for the PRNG. */
+  /**
+   * Any safe integer; reduced to 32 bits for the PRNG. Secret during a game: setup is
+   * deterministic from it, so it reveals every player's scoring card. It must never appear in a
+   * player view, event, log line or API response (specs/README.md obligation 16).
+   */
   seed: number;
 }
 
@@ -386,6 +390,10 @@ export interface GameState {
   openDecisions: Decision[];
   /** The id the next decision gets; ids are never reused (R-PROTO-1). */
   nextDecisionId: number;
+  /**
+   * Secret, like `config.seed`: with it, future draws can be predicted. It must never appear in a
+   * player view, event, log line or API response (specs/README.md obligation 16).
+   */
   prng: PrngState;
 }
 
