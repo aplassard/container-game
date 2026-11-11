@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Model-check the TLA+ specs in specs/ (see specs/README.md).
+  tlc:
+    name: TLA+ model checking
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Cache tla2tools.jar
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/tla
+          key: tla2tools-v1.7.4-936a262061c9
+
+      - name: Run TLC on all models
+        run: scripts/tlc.sh
+
+  # Later PRs add `test` and `lint` jobs here.

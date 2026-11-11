@@ -1,0 +1,673 @@
+# Rulings log
+
+These are the rulings the implementation follows where the rulebook (Container,
+2024 edition, rulebook v8) is silent or ambiguous, or where a digital,
+asynchronous game needs a rule the table never had.
+
+**Page numbers** are printed page numbers. PDF page N is printed page N.
+
+**IDs are stable.** Sections:
+
+| Prefix | Section |
+|---|---|
+| `R-PROTO-*` | decision / submit protocol (backed by `specs/ActionSubmit.tla`) |
+| `R-AUC-*` | delivery auction (backed by `specs/DeliveryAuction.tla`) |
+| `R-BANK-*` | Off-Shore Bank auctions, interest, default (backed by `specs/BankAuction.tla`) |
+| `R-RULE-*` | game rules from the rulebook audit |
+
+Unused numbers are reserved; new rulings get the next free number in their
+section.
+
+**Entry format.** Each entry gives:
+
+- **Question**
+- **Rulebook**: a quote and page, or "not in rulebook — digital adaptation"
+- **Status** (for the R-RULE entries)
+- **Ruling**
+- **Rationale**
+
+## Owner decisions
+
+The repo owner decided these on 2026-11-11.
+
+- **R-RULE-7a: Produce that would end the game after a Call Bank.**
+  Decided by owner, 2026-11-11. A Produce that would trigger the game end is
+  illegal in a turn in which the player has already taken Call Bank. The two
+  never happen in the same turn, in either order. `specs/BankAuction.tla`
+  models this: `TriggerEnd` requires `~called`, and `CanCallBank` requires
+  `~ending`.
+- **R-RULE-13: hidden cash versus a public transaction log.**
+  Decided by owner, 2026-11-11. Cash-in-hand totals are hidden from other
+  players. The public event log of public transactions is kept.
+- **Final scoring card 5** (Yellow $10, White $10/$5, Green $6, Red $4,
+  Blue $2). Decided by owner, 2026-11-11: confirmed correct. See
+  [Rules data](#rules-data).
+- **R-PROTO-3: deadlines for the human.** Decided by owner, 2026-11-11.
+  - Agents always have a deadline.
+  - By default the human has no deadline: the game waits for its human.
+  - Optionally, a human deadline can be configured. It applies the same
+    defaults: a missed turn move is a pass, a missed bid or runoff bid is $0,
+    and a missed seller decision accepts.
+  - **Consequence:** liveness is proved under server-only fairness when
+    every player has a deadline. When the human has none, liveness also
+    assumes that the human eventually acts. Without that, the game can wait
+    forever. TLC confirms this in `ActionSubmit_nodeadline.cfg`, which
+    `scripts/tlc.sh` requires to fail its liveness check. Safety holds either
+    way.
+
+There are no open owner decisions.
+
+---
+
+## Protocol (R-PROTO)
+
+### R-PROTO-1: Every state change is the resolution of a decision
+- **Question:** How do clients (LLM agents and the human's browser) change the game?
+- **Rulebook:** not in rulebook — digital adaptation.
+- **Ruling:**
+  - The server issues decisions `{id, player, kind, deadline}`, each to exactly one player.
+  - Ids are unique, monotonic and never reused.
+  - State changes only by resolving an open decision, in one atomic transaction that appends to the event log.
+  - Resolving a turn move issues the next decision.
+- **Rationale:** A single authoritative writer, plus ids that name exactly one prompt, are what make deduplication and late-message handling decidable (SPEC_NOTES AS-F1).
+
+### R-PROTO-2: How the server handles a submission `(decisionId, choice)`
+- **Question:** What happens with duplicate, late, forged or illegal submissions?
+- **Rulebook:** not in rulebook — digital adaptation.
+- **Ruling:** The server applies these checks in this order:
+  1. Unknown id, or the sender is not `decision.player`: **Rejected**. Nothing is disclosed.
+  2. The decision is already resolved (by its player or by timeout): reply with the **stored resolution**. No state change.
+  3. The choice is illegal: **Rejected**. The decision stays open.
+  4. Otherwise apply it atomically, record `by: player` and the result, and reply **Accepted**.
+- **Rationale:**
+  - Check 1 is not in the original design. TLC showed that without it, any client can resolve another player's decision (SPEC_NOTES AS-F5).
+  - Putting check 1 before check 2 matters: otherwise the stored resolution of a sealed bid is echoed to whoever names its id (DA-F1).
+  - Check 2 makes resubmission safe, so the agent's `submit` tool can be replayed.
+
+### R-PROTO-3: Deadlines and who has them
+- **Question:** Which decisions time out?
+- **Rulebook:** not in rulebook — digital adaptation.
+- **Ruling:** Decided by owner, 2026-11-11 (see [Owner decisions](#owner-decisions)).
+  - Agents always have a deadline.
+  - By default the human has none. A human deadline can be configured.
+  - When an open decision's deadline passes, the server resolves it with the default for its kind, with `by: timeout`. The defaults are R-PROTO-4, R-PROTO-8, R-AUC-2, R-AUC-3, R-AUC-4 and R-RULE-29.
+- **Rationale:**
+  - Progress must not depend on any agent: the game advances even if every agent is dead.
+  - With a human who has no deadline, the game can only wait for that human. This is a pause, not a stuck protocol: every other decision still times out.
+  - TLC shows the decision can then stay open forever (`ActionSubmit_nodeadline.cfg`; mutation AS-10).
+
+### R-PROTO-4: Missed turn move = pass
+- **Question:** What happens when the active player misses a turn-move deadline?
+- **Rulebook:** not in rulebook — digital adaptation. Compare R-RULE-25: a voluntary end of turn is allowed.
+- **Ruling:**
+  - The decision is recorded as `pass` and the turn ends at once.
+  - Remaining actions and free actions are forfeited.
+  - The turn-start steps (interest, then the Bank auction win) come before the first turn move, so they have already happened. They are server steps. Where one of them needs a choice, it is a separate decision with its own owner and default (R-PROTO-8), resolved before the first turn move is issued.
+- **Rationale:** This is the only default that is always legal and needs no choice from the player.
+
+### R-PROTO-5: The timeout is a compare-and-set
+- **Question:** The deadline timer runs apart from request handling. What stops it from resolving a decision that a submission has just resolved?
+- **Rulebook:** not in rulebook — digital adaptation.
+- **Ruling:** The timeout transaction re-checks, inside the same atomic transaction, that the decision is still open, and does nothing otherwise.
+- **Rationale:** TLC found the double resolution in the two-step timer (SPEC_NOTES AS-F6).
+
+### R-PROTO-6: Agent runs are keyed by decision id
+- **Question:** How does a restarted agent avoid starting a second model run for the same decision?
+- **Rulebook:** not in rulebook — digital adaptation.
+- **Ruling:**
+  - The agent hands each open decision to its model through Pi Durable with `requestId = decisionId`. A restart that re-reads the view finds the existing submission.
+  - The `submit` tool is declared `replay: "safe"`, which is sound only because of R-PROTO-2 check 2.
+  - The server never relies on any of this.
+- **Rationale:** SPEC_NOTES AS-F4. Server-side safety is checked against arbitrary client behaviour, including a different choice for the same id after a crash.
+
+### R-PROTO-7: Out-of-turn decisions pause the active player
+- **Question:** Some decisions belong to a player other than the active one: the outbid player's re-placement of returned containers (R-RULE-8f), and default choices by the player on the right (R-RULE-12c). Can they be open while the active player keeps acting?
+- **Rulebook:** not in rulebook — digital adaptation.
+- **Ruling:**
+  - While such a decision is open, the server does not issue the active player's next turn decision.
+  - Each such decision has a deadline and the default given in R-RULE-29.
+  - Delivery-auction bids are the one case where several decisions are open at once. They are all part of one auction step, and no turn decision is open alongside them.
+- **Rationale:**
+  - This keeps R-RULE-22 true: lot prices cannot change between seeing and buying.
+  - It also keeps one total order of state changes.
+  - Not modelled in TLA+, apart from the concurrent auction decisions in DeliveryAuction.
+
+### R-PROTO-8: Choices inside server steps
+- **Question:** Some server steps involve a player's choice. Default seizure (R-RULE-12c: the player on the right picks the container within a location and the colour for each lot), Bank payments in containers (R-RULE-8g: the Bank auction winner picks which container goes into which lot), and the outbid return (R-RULE-8f). Are these decisions, who owns them, and what is each one's default?
+- **Rulebook:** pg. 13, 15, 17 (who chooses). Timeouts: not in rulebook — digital adaptation.
+- **Ruling:** Each is a decision (R-PROTO-1), issued when the choice is real, that is, when more than one outcome is possible. The active player's next turn decision waits for it (R-PROTO-7).
+
+  | Decision | Owner | Timeout default |
+  |---|---|---|
+  | Which container the Bank seizes within a location, and which colour goes to each container lot (default) | the player on the defaulter's right (R-RULE-1) | in the harbor and factory districts, take the container from the lowest-priced lot, breaking ties by the fixed colour order red, yellow, green, blue, white. In the scoring area, ship and holding area there are no lot prices, so the colour order alone decides. Place colours into lots in payment order (R-RULE-8g), by the same colour order. In the scoring area this choice can change the defaulter's final score; it is only a timeout default, and the player on the right is prompted first |
+  | Which container goes into which container lot when a Bank auction won with containers is paid | the auction winner | place in payment order, by the same fixed colour order |
+  | Where returned containers go after an outbid (R-RULE-8f) | the outbid player | back to the lots they came from (the reserve-token positions) |
+
+- **Rationale:**
+  - Colour choices never change counts. The specs model counts only, and every invariant holds whichever choice is made.
+  - The defaults are deterministic, so a replay of the event log reproduces them.
+
+## Delivery auction (R-AUC)
+
+### R-AUC-1: Sealed bids, digitally
+- **Question:** How are face-down bids represented, and what does an accepted bid do?
+- **Rulebook:** "Each of your opponents secretly places any amount of cash from their hand facedown in front of themselves" (pg. 15). Bluff cards (pg. 16) are omitted (R-RULE-16).
+- **Ruling:**
+  - A bid is an integer ≥ 0 resolved through a `bid` decision.
+  - When accepted, the amount moves at once from the bidder's hand into escrow. A runoff bid is validated against what is left in the hand.
+  - Escrow goes back to the hand at settlement, except an accepted winner's.
+  - Other parties see only "has bid / has not bid" until the phase closes (R-AUC-7).
+- **Rationale:** Without escrow, a runoff bid can exceed the bidder's cash (SPEC_NOTES DA-F6).
+
+### R-AUC-2: Missed bid = $0
+- **Question:** What does an opponent who misses the bid deadline bid?
+- **Rulebook:** not in rulebook — digital adaptation. R-RULE-28 says every opponent submits a bid, which may be $0.
+- **Ruling:** $0, with no loan.
+- **Rationale:** $0 is always legal and commits nothing.
+
+### R-AUC-3: Missed runoff bid = $0 additional
+- **Question:** What does a tied bidder who misses the runoff deadline add?
+- **Rulebook:** not in rulebook — digital adaptation. pg. 16 allows $0 runoff bids.
+- **Ruling:** $0 additional, with no loan. The initial bid stands.
+- **Rationale:** As for R-AUC-2.
+
+### R-AUC-4: Missed seller decision = accept; tie → earliest after the seller
+- **Question:** What happens when the delivering player misses the seller decision?
+- **Rulebook:** not in rulebook — digital adaptation. If still tied after the runoff, "the player delivering containers chooses which tied bidder wins" (pg. 16).
+- **Ruling:**
+  - The seller accepts the highest bid.
+  - If the bidders are still tied after the runoff, the winner is the tied bidder earliest in turn order after the seller.
+  - No loan is taken.
+- **Rationale:**
+  - Accepting is always legal, while a buyout may be unaffordable (R-AUC-5).
+  - The turn-order tie-break is deterministic and neutral.
+  - Checked as `SellerTimeoutDefault`.
+
+### R-AUC-5: Buyout only if the seller can pay
+- **Question:** May the seller buy out for more cash than they have?
+- **Rulebook:** "pay an amount equal to the winning bid to the Off-Shore Bank" (pg. 16). The rulebook is silent on affordability. R-RULE-5f makes the same ruling.
+- **Ruling:** A buyout is legal only if the seller's cash in hand, plus loans taken within the same seller decision, covers the winning bid (the total, after a runoff).
+- **Rationale:** Otherwise the seller's cash goes negative (SPEC_NOTES DA-F4).
+
+### R-AUC-6: Loans inside bid and seller decisions
+- **Question:** Loans may be taken "at any time … even during delivery auctions" (pg. 16). How does a client do that?
+- **Rulebook:** pg. 16. The example there: "Blue takes a loan before bidding."
+- **Ruling:**
+  - A bid, runoff-bid or seller decision may include taking k ≥ 0 loans, up to the limit of 2. The loans are applied before the amount is validated.
+  - Outside decisions, loans are offered as part of the player's own turn moves, and at every prompt where a payment or bid is pending (R-RULE-29).
+  - The model scales this down to at most one loan per decision.
+- **Rationale:** A loan changes nothing except cash in hand, and cash only matters when a decision spends it. Folding loans into decisions keeps R-PROTO-1, under which all state changes are decisions.
+
+### R-AUC-7: What each party sees, and when
+- **Question:** What may the seller and the other bidders see during the auction?
+- **Rulebook:** bids are face down until "All opponents reveal their bids" (pg. 15). The runoff bid is "facedown" until revealed (pg. 16).
+- **Ruling:**
+  - Every party, the seller included, sees the following:
+    - its own amounts, always;
+    - whether each other bidder has bid;
+    - every initial bid, once the bid phase closes (every bid decision resolved, by submission or timeout);
+    - every runoff bid, once the runoff closes.
+  - Nothing else about amounts. The seller has no special access.
+  - Escrow movements are not public events until the reveal (see R-RULE-13).
+  - A stored resolution is echoed only to its owner (R-PROTO-2).
+- **Rationale:** Checked as `SealedBids`. Both naive variants leaked: showing running totals during the runoff (DA-F3), and echoing a stored bid to a non-owner (DA-F1).
+
+### R-AUC-8: Phase boundaries
+- **Question:** When does the bid phase or the runoff close?
+- **Rulebook:** not in rulebook — digital adaptation.
+- **Ruling:**
+  - A phase closes in the same transaction that resolves its last open decision, whether by submission or timeout. The next decisions are issued in that transaction too: runoff decisions to the tied bidders in turn order after the seller, or the seller decision.
+  - There is exactly one runoff (R-RULE-5c).
+- **Rationale:** Atomic phase transitions leave no window where a phase is "all bids in" but not yet closed.
+
+## Off-Shore Bank (R-BANK)
+
+### R-BANK-1: Paying the Bank skips token lots, for every payment
+- **Question:** Which payments skip the lot with the auction token?
+- **Rulebook:** "If there is an auction token on a Bank lot you are paying, skip over it" (pg. 14). "While a Bank lot has an auction token on it, no new cash or containers can be added to it, for any reason" (pg. 15).
+- **Ruling:**
+  - Every payment skips token lots of its kind: interest, delivery buyout, Bank bid payment, and default seizure.
+  - Each payment starts at lot I (R-RULE-8g).
+- **Rationale:** The naive distribution put interest into a lot under auction (SPEC_NOTES BA-F1). Checked as `TokenLotFrozen`.
+
+### R-BANK-2: Bid tiles are escrow
+- **Question:** What happens to the cash and containers on a bid tile?
+- **Rulebook:** "you can't spend any cash you placed on the tile for any purpose (even to pay loan interest; …)" (pg. 12). Containers on the container bid tile leave reserve tokens that count against storage (pg. 13).
+- **Ruling:**
+  - Placing a bid moves the cash or containers out of hand or district onto the tile.
+  - An outbid returns them.
+  - Winning pays the Bank from the tile.
+  - Reserve tokens count in storage-limit checks.
+  - Tile containers cannot be seized (R-RULE-12d).
+- **Rationale:** SPEC_NOTES BA-F2 and BA-F4.
+
+### R-BANK-3: 3–4 players versus 5 players
+- **Question:** How many Bank auctions may be active at once?
+- **Rulebook:** pg. 14 (see R-RULE-8h).
+- **Ruling:**
+  - With 3–4 players, one active auction at a time.
+  - With 5 players, one cash-lot auction and one container-lot auction.
+  - `specs/BankAuction.tla` models both rules (`AuctionLimits`). `BankAuction_5p.cfg` checks two tokens on the board, so every Bank payment has to skip a token lot of its kind.
+- **Rationale:** A 5-player game is possible (1 human + 4 agents).
+
+### R-BANK-4: Game end with two active auctions
+- **Question:** With 5 players, two Bank auctions may be active when the game ends, and both "immediately" go to their high bidders (pg. 18). In which order? Each lot under a token is frozen and every payment skips it, so both winners receive the same in either order; only the leftover contents of the other Bank lots differ, and those do not affect scoring.
+- **Rulebook:** not in rulebook — digital adaptation.
+- **Ruling:**
+  - The auctions resolve one at a time, in turn order starting with the active player (who triggered the end).
+  - Each payment skips any lot that still carries a token.
+- **Rationale:** A fixed order keeps the event log reproducible. The model resolves the auctions in any order (`ResolveAtEnd`), and every invariant holds for every order.
+
+---
+
+## Game rules (R-RULE)
+
+These rulings come from the rulebook audit. Pages are printed pages.
+
+### R-RULE-1: "Player on your right"
+- **Question:** Who receives union wages, and who makes default decisions, given that turns go clockwise?
+- **Rulebook:** "Pay $1 to the player on your right" (pg. 8); "the player to your right decides" (pg. 17); "Players take turns clockwise" (pg. 6).
+- **Status:** Settled by the rulebook (table geometry).
+- **Ruling:** The previous player in turn order: seat (i − 1) mod N.
+- **Rationale:** With clockwise play, the player on your right is the one who played just before you.
+
+### R-RULE-2: Produce that yields zero, or a short supply
+- **Question:** Is Produce legal if it would produce 0 containers? Is the $1 still paid? What if the supply is out of one of your colours?
+- **Rulebook:** "Union wages always cost $1, no matter how many containers you produce." "You must produce as many containers as you are able to, up to your factory storage limit" (pg. 9).
+- **Status:** Ambiguous for the zero case; settled for a short supply.
+- **Ruling:**
+  - Produce with n = 0 is legal if the player can pay the $1. The wage is paid and the factory reprice (step 3) still happens.
+  - A colour with no containers left in the supply produces nothing. The other factories produce normally.
+- **Rationale:** "No matter how many" includes zero. A zero Produce is just a costlier Reprice that uses up the once-per-turn Produce, so it gives no advantage.
+
+### R-RULE-3: The exact production constraint
+- **Question:** What constraint does the engine enforce?
+- **Rulebook:** pg. 9 (above) and pg. 13: reserve tokens count toward the limit.
+- **Status:** Settled by the rulebook.
+- **Ruling:**
+  - n = min(limit − stored − reserve tokens in the factory district, number of owned colours with supply ≥ 1).
+  - The player picks exactly n distinct owned colours that are available.
+  - Fewer than n is illegal. If n equals the number of available colours, the choice is forced.
+- **Rationale:** This is the direct reading. The pg. 13 example (limit 6, 4 containers + 1 token, "can only produce 1 more") confirms that tokens count.
+
+### R-RULE-4: Sailing to Container Island with an empty ship
+- **Question:** May a player sail to Container Island with an empty ship?
+- **Rulebook:** "you must immediately auction off the containers it is carrying" (pg. 15). The rulebook says nothing about an empty ship.
+- **Status:** Silent.
+- **Ruling:** Illegal. The engine does not offer this move.
+- **Rationale:** An auction of nothing is meaningless, and the move has no legitimate use.
+
+### R-RULE-5: Delivery auction edge cases
+- **5a. All bids are $0.**
+  - **Rulebook:** opponents bid "any amount"; "You can choose to play only $0 cards" (pg. 16). The Classic variant's "must bid at least $1" (pg. 20) implies that $0 is legal in the standard game.
+  - **Status:** Settled.
+  - **Ruling:** $0 is valid. If all bids are $0, everyone ties and a runoff follows.
+- **5b. Exactly one bid above $0.** Settled: that bidder wins. A game always has at least 2 opponents.
+- **5c. Ties and the runoff.**
+  - **Rulebook:** pg. 16.
+  - **Status:** Settled.
+  - **Ruling:**
+    - Only the tied players take part in the runoff.
+    - Runoff bids may be $0.
+    - There is exactly one runoff.
+    - If the totals are still tied, the delivering player picks the winner among them. There is no second runoff.
+- **5d. What the seller may choose, and when.**
+  - **Status:** Settled, with a small ambiguity about timing.
+  - **Ruling:**
+    - After the winner is known, the seller chooses to accept or buy out.
+    - If a tie survives the runoff, the seller either picks a winner and accepts, or buys out without picking anyone ("all tied bidders return their bids", pg. 16).
+    - The buyout price is the tied total.
+  - **Note:** the spec's seller choice carries a `winner` field even for a buyout. It is irrelevant there, because every finalist has the same total.
+- **5e. Buyout for $0.** Settled by arithmetic: allowed. The Bank receives nothing and the seller keeps the containers.
+- **5f. Seller takes a loan to fund a buyout.**
+  - **Rulebook:** loans "at any time during the game… (even during delivery auctions)" (pg. 16). The free-action ban applies only "after the auction ends" (pg. 15).
+  - **Status:** Settled.
+  - **Ruling:** Allowed, before paying. If the seller cannot pay even after taking every loan available, buyout is not available. This agrees with R-AUC-5 and R-AUC-6.
+- **5g. Bidders take loans before bidding or before the runoff.**
+  - **Rulebook:** "Red starts a delivery auction. Blue takes a loan before bidding" (pg. 16).
+  - **Status:** Settled.
+  - **Ruling:** Allowed (R-AUC-6).
+- **5h. Runoff bid of $0.** Settled: allowed.
+- **5i. Cash on the cash bid tile.**
+  - **Rulebook:** "can't spend any cash you placed on the tile for any purpose" (pg. 12).
+  - **Status:** Settled.
+  - **Ruling:** That cash cannot be used for delivery bids or anything else. Hidden cash in hand excludes it (R-BANK-2).
+- **5j. Price and subsidy after a runoff.**
+  - **Rulebook:** "Collect the highest bid plus an equal amount" (pg. 15).
+  - **Status:** Settled.
+  - **Ruling:** The winner pays the total (initial + runoff bid). The subsidy equals that total.
+
+### R-RULE-6: End of turn after a delivery auction
+- **Question:** Is anything allowed after a delivery auction? Is an earlier Call Bank in the same turn fine?
+- **Rulebook:** "your turns ends immediately. You may not take another action or use any free actions after the auction ends (including repaying Bank loans; …)" (pg. 15); "your turn ends immediately, even if you have not taken 2 actions" (pg. 11).
+- **Status:** Settled.
+- **Ruling:**
+  - Nothing more is allowed after the auction: no actions, no free actions, no loan repayment.
+  - Loans may be requested during the auction, to bid or to fund a buyout, but not after it.
+  - An earlier Call Bank, or a Bank auction won at turn start, does not restrict delivery.
+- **Rationale:** Direct reading.
+
+### R-RULE-7: Call Bank and the game-end trigger
+- **7a. Produce after Call Bank.**
+  - **Question:** A player has already called the Bank this turn. Is a Produce that would trigger the game end legal?
+  - **Rulebook:** "You can't take a Call Bank action in the same turn that you … end the game" (pg. 12). "You can't use a Call Bank action during the same turn that you trigger the end of the game (either to start a new auction or bid in an active auction)" (pg. 18).
+  - **Status:** Ambiguous. **Decided by owner, 2026-11-11.**
+  - **Ruling:** The two events never happen in the same turn, in either order.
+    - After a Call Bank this turn, a Produce whose mandatory output would empty a second colour of the supply is illegal.
+    - If the player has a choice of colours (over the storage limit), they must choose a set that does not trigger the end, if one exists. Produce is legal only if such a set exists.
+    - The engine pre-computes this.
+  - **Rationale:** The rule exists to stop the game-ending player from placing an unanswerable Bank bid. A bid placed earlier in the same turn is just as unanswerable.
+- **7b. What triggers the end.** Settled (pg. 18): the supply has 0 containers in at least 2 colours.
+- **7c. Which actions can trigger it.**
+  - **Status:** Settled by analysis.
+  - **Ruling:** Only Produce, during play. Every other move goes board to board, and the supply only gains containers at setup and in final-scoring discards. The engine checks the trigger after every Produce, and may also check after any supply change.
+
+### R-RULE-8: Bank auction details
+- **8a. Minimum opening bid.**
+  - **Rulebook:** only the raise rule is stated: "at least $1 more" / "at least 1 more container" (pg. 12–13).
+  - **Status:** Silent.
+  - **Ruling:** The opening bid is at least $1, or at least 1 container. This is modelled as `BidsWellFormed`.
+  - **Rationale:** Offering nothing is not a bid. Free lots would break the Bank's economic role ("helps prevent the economy from stalling", pg. 20).
+- **8b. Outbidding yourself.** Settled: not allowed ("outbid the opponent who currently has the highest bid", pg. 12). It cannot arise anyway, because the holder wins at the start of their next turn.
+- **8c. Starting an auction on an empty lot.**
+  - **Status:** Silent.
+  - **Ruling:** Allowed. The engine may warn the player.
+  - **Rationale:** Do not invent a prohibition.
+- **8d. Can lot contents change during an auction?**
+  - **Status:** Settled.
+  - **Ruling:** No (pg. 15). Only winning a lot removes its contents. This is modelled as `TokenLotFrozen`.
+- **8e. Turn-start order for the winner.**
+  - **Status:** Settled.
+  - **Ruling:**
+    1. Interest, with default if needed.
+    2. For each auction you hold: pay the Bank, collect, clean up.
+    3. Actions.
+  - Winnings cannot pay this turn's interest (pg. 15).
+  - With 5 players, a player can never hold two tiles at once.
+- **8f. Container bids.**
+  - **Status:** Settled, apart from a digital adaptation.
+  - **Ruling:**
+    - Only containers from the factory and/or harbor districts may be bid (pg. 12).
+    - Each bid container leaves a reserve token in its origin district, and the token counts against that district's limit (pg. 13).
+    - Containers on the tile cannot be bought, sold or rearranged.
+    - When outbid, the containers return to their origin districts and their owner places them in any lots there: a free out-of-turn reprice of the returned containers only (pg. 13).
+    - Digital: the outbid player is prompted at once (R-PROTO-7). On timeout, the containers go back to the lots they came from, which the engine recorded as the reserve-token positions.
+    - Reserve tokens are unlimited. They are only a reminder.
+- **8g. Distribution order.**
+  - **Status:** Settled.
+  - **Ruling:**
+    - Each payment starts again at lot I (pg. 14 a; the pg. 17 example). There is no carry-over between payments.
+    - Skip any lot with a token.
+    - The Bank auction winner chooses which container goes into which lot (pg. 15). In a default, the player on the right chooses (pg. 17).
+- **8h. How many auctions.**
+  - **Status:** Settled.
+  - **Ruling:** With 3–4 players, at most one active auction at a time, and any number over the game. With 5 players, at most one active cash auction and one active container auction (pg. 14).
+- **8i. Which tile goes with which lot.**
+  - **Status:** Settled.
+  - **Ruling:**
+    - A container lot takes the cash bid tile; a cash lot takes the container bid tile (pg. 12).
+    - A cash bid is paid into the cash lots and a container bid into the container lots.
+
+### R-RULE-9: Holding area and loading at the Bank
+- **Question:** Does the holding area have a capacity? When can containers be loaded from it?
+- **Rulebook:** no capacity is given (pg. 6, 14). "When you move to the Off-Shore Bank, you may load any number of containers from your holding area onto your ship, for free" (pg. 11).
+- **Status:** Silent on capacity; ambiguous on loading later.
+- **Ruling:**
+  - The holding area is unlimited.
+  - Loading happens only as the anchor action on arrival by Sail, up to free ship capacity. Loading fewer than all is allowed.
+  - There is no regular action to load while already docked.
+  - Containers won while the ship is already at the Bank cannot be loaded until the ship sails out and back.
+  - Anchor actions are taken right on arrival, before the next action.
+- **Rationale:** The action list (pg. 7) has no load action. The pg. 10 TIP gives a second route only for Harbor Purchase.
+
+### R-RULE-10: Harbor and Factory Purchase scope
+- **Status:** Settled.
+- **Ruling:**
+  - Harbor Purchase can be a regular action while docked at an opponent's harbor (pg. 10 TIP), including one you arrived at earlier this turn.
+  - Factory Purchase: any number of containers from one opponent, limited by your harbor limit including reserve tokens, with no discards (pg. 9).
+  - You can never buy from yourself.
+  - A ship never enters its owner's harbor (pg. 6).
+  - Several ships may share a harbor (pg. 4, 10 images).
+- **Rationale:** Direct reading.
+
+### R-RULE-11: Repricing scope
+- **Status:** Settled.
+- **Ruling:**
+  - Reprice rearranges one district (pg. 10).
+  - Produce step 3 may rearrange the whole factory district (pg. 8).
+  - Factory Purchase step 3 may rearrange the whole harbor district (pg. 9).
+  - Factory rearrangement happens only via Produce or Reprice (pg. 9), plus the outbid return (pg. 13).
+  - Harbor rearrangement happens only via Factory Purchase, Reprice or the outbid return.
+- **Rationale:** The harbor has no explicit restriction, so the factory's principle is applied to it.
+
+### R-RULE-12: Loans and interest
+- **12a. Short of cash at the interest step.**
+  - **Status:** Settled.
+  - **Ruling:**
+    - With fewer than 2 loans, the player must take a new loan and pay.
+    - With 2 loans, they default once per unpaid $1. Example: 2 loans and $1 in hand: pay $1 and default on the other loan.
+    - A player may not choose to default while they can pay.
+    - Modelled in `PayInterest`.
+- **12b. Does a loan taken to pay interest accrue interest that turn?**
+  - **Status:** Silent.
+  - **Ruling:** No. Interest due = $1 × the number of loans held when the interest step begins.
+  - **Rationale:** "At the start of your turn … for each outstanding loan you have" (pg. 17).
+- **12c. Who decides during a default.** Settled: the player on the right (R-RULE-1) chooses the container within a location and the colour placed in each lot (pg. 17).
+- **12d. Containers on the container bid tile.**
+  - **Status:** Silent.
+  - **Ruling:** Not seizable: they are in none of the 5 listed locations. This can arise, because the tile holder pays interest before winning. Modelled in `PayInterest`.
+  - **Rationale:** "no containers the Bank can legally seize" (pg. 17) implies that some containers are not seizable.
+- **12e. Repaying.** Settled: only on your own turn, after interest, and not after collecting in your own delivery auction (pg. 17).
+- **12f. Borrowing during other players' turns.** Settled: allowed (pg. 16). See R-AUC-6 for how a client does it.
+- **12g. Default in the Classic variant.** Standard rules: seized containers go to the Bank container lots. Classic: they are removed (pg. 20).
+
+### R-RULE-13: Hidden and public information
+- **Rulebook:** "Your available cash and bluff cards are kept secret in your hand throughout the game" (pg. 5). Scoring cards are secret (pg. 3). Delivery bids are face down until revealed (pg. 15).
+- **Status:** Settled for what is secret; digital adaptation for derivability. **Decided by owner, 2026-11-11.**
+- **Public:**
+  - all board contents (factory and harbor lots with prices, ships and cargo, holding areas, scoring areas, Bank lots);
+  - loans per player;
+  - bid tiles (cash bids are face up);
+  - buildings;
+  - revealed delivery bids.
+- **Secret:**
+  - cash-in-hand totals;
+  - the scoring card;
+  - unrevealed delivery and runoff bids.
+- **Ruling:**
+  - Cash totals are never shown to other players.
+  - The full public event log of public transactions is kept.
+  - Hidden values never appear in other players' views, apart from bids once revealed (R-AUC-7).
+- **Rationale:** At the table, every transfer is visible and starting cash is known. Note: with a public log, LLM agents can derive cash exactly, while a human usually cannot.
+
+### R-RULE-14: Final scoring details
+- **Status:** Settled (pg. 18–19).
+- **Ruling:**
+  - Order: discard, island, leftovers, loans, winner.
+  - The two-value check uses the scoring area before the discard.
+  - Tie for the most common colour: the player chooses among the tied colours, but if the two-value colour is among them it must be discarded.
+  - The engine may auto-resolve the discard: the forced two-value colour if it is tied, otherwise the tied colour with the lowest card value. Report it as automatic.
+  - Leftovers: $3 per container on the ship or in the holding area, $2 in the harbor, $0 in the factory.
+  - Loans: −$11 each.
+  - Winner: highest total. Tiebreak: most containers in the factory district, then a shared victory. Negative totals are allowed.
+  - An empty scoring area discards nothing and scores $0.
+- **Rationale:** The discard choice never changes two-value eligibility or the tiebreak, so maximising money is always right. The pg. 19 example matches.
+
+### R-RULE-15: Game-end sequence
+- **Status:** Settled.
+- **Ruling:**
+  - The trigger player completes the whole turn, including a delivery auction, which then ends the turn.
+  - The game then ends: no further turns and no interest.
+  - Active Bank auctions resolve for their holders, who pay the Bank and collect. Containers won go to the holding area ($3 each).
+  - Then final scoring follows.
+- **Rationale:** pg. 18. Modelled in `EndTurn` (game-end resolution).
+
+### R-RULE-16: Bluff ($0) cards
+- **Rulebook:** "use one or both of your $0 bluff cards to disguise how many cards you are bidding" (pg. 16).
+- **Status:** Digital adaptation.
+- **Ruling:**
+  - Bluff cards are omitted.
+  - Bids are integers ≥ 0, and cash is an integer, not cards.
+  - Opponents see only "has bid / has not bid".
+- **Rationale:** Bluff cards only hide the card count of a face-down bid. A sealed digital bid shows no count.
+
+### R-RULE-17: Can a purchase or bid be zero?
+See R-RULE-26 (purchases) and R-RULE-8a (Bank bids). Delivery bids may be $0 (R-RULE-5a).
+
+### R-RULE-18: First player
+- **Status:** Settled.
+- **Ruling:** Random (pg. 3 #14, the alternative).
+
+### R-RULE-19: Ship start location
+- **Status:** Settled.
+- **Ruling:** All ships start in the single abstract ocean (pg. 3 #8). The ocean has no positions.
+
+### R-RULE-20: Making change, cash supply and denominations
+- **Status:** Settled; silent on cash running out.
+- **Ruling:**
+  - Cash is an integer, and change-making is implicit (pg. 5).
+  - The cash supply, which also pays the subsidy, is unlimited.
+- **Rationale:** No rule exists for the cash supply running out.
+
+### R-RULE-21: The building supply running out
+- **Rulebook:** "You may choose any factory color in the supply that you don't already have" (pg. 8). Supply counts are on pg. 2.
+- **Status:** Settled for factories; silent for warehouses, but implied by the component counts.
+- **Ruling:**
+  - A factory can be built only in a colour still in the factory supply that the player does not own.
+  - A warehouse can be built only if one remains in the supply.
+  - Otherwise that Build option is illegal.
+- **Rationale:** The supply counts are deliberately limited ("Return all unused components to the box", pg. 2).
+
+### R-RULE-22: Lot prices changing between seeing and buying
+- **Status:** Settled by structure.
+- **Ruling:** The price paid is the lot price at the moment of the purchase.
+- **Rationale:** Prices change only during their owner's Produce, Factory Purchase, Reprice or outbid return, and none of these can interleave with another player's purchase. R-PROTO-7 keeps this true digitally.
+
+### R-RULE-23: Paying for things you can't afford
+- **Status:** Settled by implication.
+- **Ruling:**
+  - Every payment is made in full from cash in hand, excluding bid-tile cash.
+  - Loans may be taken to cover a payment.
+  - An action whose cost cannot be met even after borrowing is illegal.
+  - Interest has its own rules (R-RULE-12).
+
+### R-RULE-24: Turn-step labels
+- **Status:** Editorial.
+- **Ruling:** "WIN BROKER AUCTION" (pg. 6) and "Win Bank Auction" (pg. 20) are the same step.
+
+### R-RULE-25: Taking fewer than 2 actions, or passing
+- **Rulebook:** "Take 2 actions" (pg. 6); "even if you have not taken 2 actions" (pg. 11).
+- **Status:** Silent.
+- **Ruling:** A voluntary "end turn" is allowed after 0 or 1 actions. This is the `end` choice in `specs/ActionSubmit.tla`.
+- **Rationale:** At the table, a player can always waste an action.
+
+### R-RULE-26: Zero-quantity purchases
+- **Rulebook:** "buy any number of containers" (pg. 9, 10).
+- **Status:** Ambiguous.
+- **Ruling:**
+  - A Factory or Harbor Purchase taken as one of the 2 actions buys at least 1 container.
+  - Declining the free anchor Harbor Purchase is simply not taking it.
+- **Rationale:** A zero purchase is equivalent to a Reprice or a no-op. R-RULE-25 already allows passing.
+
+### R-RULE-27: Delivering a partial load
+- **Status:** Settled.
+- **Ruling:** All containers on the ship are auctioned and delivered together ("place all containers on your ship", pg. 15).
+
+### R-RULE-28: Who must bid in a delivery auction
+- **Status:** Settled.
+- **Ruling:** Every opponent bids, possibly $0 ("Each of your opponents secretly places any amount", pg. 15). On timeout, the bid is $0 (R-AUC-2).
+
+### R-RULE-29: Out-of-turn decisions (digital)
+- **Status:** Digital adaptation.
+- **Out-of-turn decisions:**
+  - delivery bids and runoff bids;
+  - loan requests;
+  - placing returned containers after being outbid;
+  - default choices by the player on the right.
+- **Ruling:**
+  - Each gets an explicit prompt (a decision, R-PROTO-1).
+  - Loan requests are offered at every prompt where a payment or bid is pending (R-AUC-6).
+  - Defaults:
+    - bid $0;
+    - returned containers go back to the lots they came from;
+    - default choices by the player on the right: the lowest-value container, then lot order (made concrete in R-PROTO-8). This default is arbitrary, so the choice is still prompted first and the default applies only on timeout;
+    - the Bank auction winner's container-per-lot placement: the fixed colour order of R-PROTO-8.
+  - The active player's turn waits for these decisions (R-PROTO-7).
+
+### R-RULE-30: Container identity and "never ship your own containers"
+- **Status:** Settled by structure.
+- **Ruling:**
+  - Containers have only a colour and a location.
+  - The ban is enforced by the action rules: purchases only from opponents, and no docking in your own harbor.
+  - Containers that reach the Bank may be won and delivered by anyone, including the player who produced them.
+
+### R-RULE-31: Scoring-card distribution
+- **Status:** Settled (the deal). Card 5 was inferred and is now confirmed by the owner.
+- **Ruling:** Shuffle the 5 cards ([Rules data](#rules-data)) and deal 1 per player. Undealt cards stay hidden.
+
+### R-RULE-32: Classic variant
+- **Status:** Out of scope; noted only.
+- **Summary (pg. 20):**
+  - No Bank board, auctions, tokens, tiles or bluffs.
+  - Interest goes to the supply.
+  - Seized containers are removed.
+  - Delivery bids are at least $1 unless the bidder has no cash.
+  - A buyout is paid to the supply.
+- The engine could support it later behind a flag.
+
+### R-RULE-33: The once-per-turn limit and the outbid return
+- **Status:** Settled.
+- **Ruling:** The outbid return's reprice is not a Reprice action. It uses no action and does not count toward any per-turn limit.
+
+### R-RULE-34: Holding tiles at another player's turn start
+- **Status:** Settled.
+- **Ruling:** A bid tile is won only at its holder's own turn start (pg. 14–15), or at game end (R-RULE-15). This is modelled in `WinAuction`.
+
+---
+
+## Rules data
+
+These facts were read from images or inferred rather than taken from the
+rulebook text, so they are recorded here as rulings-relevant data.
+
+### Final scoring cards
+
+Each card has one colour per row: $10, the two-value colour ($10/$5), $6, $4, $2.
+
+| Card | $10 | $10/$5 (two-value) | $6 | $4 | $2 | Source |
+|---|---|---|---|---|---|---|
+| 1 | White | Green | Red | Blue | Yellow | pg. 18 card; pg. 19 orange player (image) |
+| 2 | Green | Red | Blue | Yellow | White | pg. 19 purple player (image) |
+| 3 | Blue | Yellow | White | Green | Red | pg. 19 blue player (image) |
+| 4 | Red | Blue | Yellow | White | Green | pg. 1 components photo (image) |
+| 5 | Yellow | White | Green | Red | Blue | inferred from the rulebook images, confirmed by owner |
+
+**How card 5 was inferred.** Cards 1–4 are rotations of one colour cycle,
+White → Green → Red → Blue → Yellow, each starting at a different colour. The
+only unused start, Yellow, gives card 5. Card 5 appears in no image.
+
+### Build-track costs (pg. 3, 4, 8 images)
+
+| Track | Slots | Storage limit |
+|---|---|---|
+| Factories | FREE, $6, $9, $12 (max 4, all different colours) | 2 per factory: 2 / 4 / 6 / 8 |
+| Warehouses | FREE, $4, $5, $6, $7 (max 5) | 1 per warehouse: 1–5 |
+
+Build costs are paid to the supply (pg. 8).
+
+### Lot prices (pg. 4 image)
+
+| District | Lot prices |
+|---|---|
+| Factory district | $1, $2, $3, $4 |
+| Harbor district | $2, $3, $4, $5, $6 |
+
+### Once-per-turn actions (pg. 7 action strip and page headers)
+
+Exactly two actions carry the once-per-turn icon:
+
+- Produce
+- Call Bank
+
+Build, Factory Purchase, Harbor Purchase, Sail and Reprice may be taken twice
+in a turn.
