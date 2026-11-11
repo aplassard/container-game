@@ -1,0 +1,348 @@
+--------------------------- MODULE DeliveryAuction ---------------------------
+(***************************************************************************)
+(* The delivery auction (rulebook pg. 15-16), end to end, run by the      *)
+(* server as a set of decisions:                                           *)
+(*                                                                         *)
+(*   bid      one sealed-bid decision per opponent, all open at once       *)
+(*   reveal   when every bid decision is resolved (the bid phase closes)   *)
+(*   runoff   if several opponents tie for the highest bid: one further    *)
+(*            sealed-bid decision per tied opponent, added to their bid    *)
+(*   seller   accept (choosing among still-tied bidders) or buy out        *)
+(*   settle   money and containers move; escrowed bids are returned       *)
+(*                                                                         *)
+(* Bids are escrowed: an accepted bid moves cash from the bidder's hand   *)
+(* to `held` at once. A bid, runoff or seller decision may include taking *)
+(* one loan in the same step (R-AUC-6): loans may be taken during other   *)
+(* players' turns and during delivery auctions (pg. 16).                  *)
+(*                                                                         *)
+(* Failure model, as in ActionSubmit: any party (any bidder or the        *)
+(* seller) may submit anything for any issued decision id, any number of  *)
+(* times (`net` is the history of all submissions; the server may receive *)
+(* any of them at any time, repeatedly, or never), bounded by SendBudget. *)
+(* A crashed client is one that sends nothing; a restarted client that    *)
+(* lost its memory is one that sends an arbitrary, possibly different,    *)
+(* choice for the same id: both are covered by this adversary. Fairness  *)
+(* is assumed only for the server's deadline timer.                       *)
+(*                                                                         *)
+(* Privacy: `sent` records, for every server message (view or reply),     *)
+(* which other bidder's sealed amounts it disclosed, to whom, and in      *)
+(* which phase.                                                            *)
+(***************************************************************************)
+EXTENDS Naturals, Integers, FiniteSets, Sequences
+
+CONSTANTS
+  TIMEOUT, NONE, HIDDEN, \* model values
+  NumPlayers,   \* player 1 is the seller; 2..NumPlayers bid (turn order after the seller)
+  NoDeadline,   \* parties without a deadline ({} for liveness)
+  StartCash,    \* every player's cash in hand at the start
+  Cargo,        \* containers on the seller's ship
+  LoanAmount,   \* cash per loan ($10 in the rules, scaled down)
+  MaxLoans,     \* loans a player may hold (2 in the rules)
+  SupplyCash0,  \* cash in the supply at the start
+  BankCash0,    \* cash in the Off-Shore Bank's cash lots at the start
+  SendBudget    \* adversary bound: distinct submissions in total
+
+ASSUME NumPlayers >= 3 /\ NoDeadline \subseteq 1..NumPlayers
+ASSUME StartCash \in Nat /\ Cargo \in Nat /\ LoanAmount \in Nat /\ MaxLoans \in Nat
+ASSUME SendBudget \in Nat
+\* The supply can always fund every loan plus the largest possible subsidy.
+ASSUME SupplyCash0 >= NumPlayers * LoanAmount * MaxLoans + 2 * (StartCash + LoanAmount * MaxLoans)
+
+Players == 1..NumPlayers
+Seller  == 1
+Bidders == 2..NumPlayers
+MaxAmt  == StartCash + LoanAmount * MaxLoans
+Amounts == 0..MaxAmt
+
+BidChoices    == [amt : Amounts, loan : BOOLEAN]
+SellerChoices == [mode : {"accept", "buyout"}, winner : Bidders, loan : BOOLEAN]
+AllChoices    == BidChoices \cup SellerChoices
+MissedBid     == [amt |-> 0, loan |-> FALSE]     \* R-AUC-2, R-AUC-3
+NoRes         == [by |-> NONE, choice |-> NONE]
+MaxDec        == 2 * Cardinality(Bidders) + 1
+Ids           == 1..MaxDec
+Phases        == {"bid", "runoff", "seller", "done"}
+
+VARIABLES
+  phase,    \* auction phase
+  dec,      \* decisions: dec[id] = [player, kind, res]; ids never reused
+  hand,     \* cash in hand
+  held,     \* escrowed bid cash per bidder
+  loans,    \* outstanding loans
+  bid,      \* accepted initial sealed bid per bidder
+  extra,    \* accepted runoff bid per bidder
+  supply,   \* cash supply
+  bank,     \* cash in the Off-Shore Bank's cash lots (lot distribution: BankAuction)
+  ship,     \* containers on the seller's ship
+  scoring,  \* containers in each player's scoring area
+  outcome,  \* settlement record [mode, winner, price]; NONE until settled
+  net,      \* history of submissions [from, id, choice]
+  sends,    \* submissions sent so far (adversary budget)
+  sent      \* disclosures [to, about, kind, phase]: `to` was shown bidder
+            \* `about`'s `kind` ("bid" or "runoff") amount during `phase`
+
+state == <<phase, dec, hand, held, loans, bid, extra, supply, bank, ship, scoring, outcome>>
+vars  == <<state, net, sends, sent>>
+
+-----------------------------------------------------------------------------
+RECURSIVE Sum(_, _)
+Sum(f, S) == IF S = {} THEN 0 ELSE LET x == CHOOSE x \in S : TRUE IN f[x] + Sum(f, S \ {x})
+Min(S) == CHOOSE x \in S : \A y \in S : x <= y
+Top(S, f(_)) == {b \in S : \A c \in S : f(c) <= f(b)}
+
+Total(b)    == bid[b] + extra[b]
+Tied        == Top(Bidders, LAMBDA b : bid[b])      \* highest initial bids
+Finalists   == Top(Tied, Total)                      \* still tied after the runoff
+IsOpen(d)   == d \in 1..Len(dec) /\ dec[d].res = NoRes
+LoanCash(c) == IF c.loan THEN LoanAmount ELSE 0
+
+(* Party q's private view: its own amounts always; another bidder's      *)
+(* initial bid once the bid phase has closed; its runoff bid once the    *)
+(* runoff has closed. (Whether others have bid is public; amounts not.)   *)
+View(q) ==
+  [bids   |-> [b \in Bidders |-> IF b = q \/ phase # "bid" THEN bid[b] ELSE HIDDEN],
+   extras |-> [b \in Bidders |-> IF b = q \/ phase \in {"seller", "done"} THEN extra[b] ELSE HIDDEN]]
+
+Disclosed(q, v) ==
+  {[to |-> q, about |-> b, kind |-> "bid", phase |-> phase] :
+     b \in {x \in Bidders \ {q} : v.bids[x] # HIDDEN}}
+  \cup
+  {[to |-> q, about |-> b, kind |-> "runoff", phase |-> phase] :
+     b \in {x \in Bidders \ {q} : v.extras[x] # HIDDEN}}
+
+\* Everything the views disclose in the current state. The server pushes
+\* every party its fresh view after each committed transaction, and a
+\* view pulled (GET) later returns the same content until the next commit,
+\* so recording `Broadcast'` at each commit records every view ever sent.
+Broadcast == UNION {Disclosed(q, View(q)) : q \in Players}
+
+TypeOK ==
+  /\ phase \in Phases
+  /\ dec \in Seq([player : Players, kind : {"bid", "runoff", "seller"},
+                  res : {NoRes} \cup [by : Players \cup {TIMEOUT}, choice : AllChoices]])
+  /\ Len(dec) <= MaxDec
+  /\ hand \in [Players -> Int] /\ held \in [Bidders -> Int]
+  /\ loans \in [Players -> 0..MaxLoans]
+  /\ bid \in [Bidders -> Amounts] /\ extra \in [Bidders -> Amounts]
+  /\ supply \in Int /\ bank \in Int
+  /\ ship \in 0..Cargo /\ scoring \in [Players -> 0..Cargo]
+  /\ outcome \in {NONE} \cup [mode : {"accept", "buyout"}, winner : Bidders, price : Nat]
+  /\ net \subseteq [from : Players, id : Ids, choice : AllChoices]
+  /\ sends \in 0..SendBudget
+  /\ sent \subseteq [to : Players, about : Bidders, kind : {"bid", "runoff"}, phase : Phases]
+
+Init ==
+  /\ phase = "bid"
+  /\ dec = [i \in 1..Cardinality(Bidders) |-> [player |-> i + 1, kind |-> "bid", res |-> NoRes]]
+  /\ hand = [p \in Players |-> StartCash]
+  /\ held = [b \in Bidders |-> 0]
+  /\ loans = [p \in Players |-> 0]
+  /\ bid = [b \in Bidders |-> 0]
+  /\ extra = [b \in Bidders |-> 0]
+  /\ supply = SupplyCash0
+  /\ bank = BankCash0
+  /\ ship = Cargo
+  /\ scoring = [p \in Players |-> 0]
+  /\ outcome = NONE
+  /\ net = {} /\ sends = 0
+  /\ sent = Broadcast                \* the initial views
+
+-----------------------------------------------------------------------------
+(* Rules validation of choice c for open decision d.                      *)
+Legal(d, c) ==
+  LET p == dec[d].player IN
+  /\ c.loan => loans[p] < MaxLoans
+  /\ IF dec[d].kind \in {"bid", "runoff"}
+       THEN /\ c \in BidChoices
+            /\ c.amt <= hand[p] + LoanCash(c)          \* only cash in hand (pg. 15)
+       ELSE /\ c \in SellerChoices
+            /\ c.winner \in Finalists                 \* a highest (total) bidder
+            /\ c.mode = "buyout" => Total(c.winner) <= hand[p] + LoanCash(c)  \* R-AUC-5
+
+\* Seller default (R-AUC-4): accept; among still-tied bidders, the one
+\* earliest in turn order after the seller.
+SellerDefault == [mode |-> "accept", winner |-> Min(Finalists), loan |-> FALSE]
+
+\* Issue the next decisions once no decision of the current phase is open.
+\* `dd` and `bid1` are the decision table and bids after this step.
+Advance(dd, bid1) ==
+  LET open == {i \in 1..Len(dd) : dd[i].res = NoRes}
+      tied == Top(Bidders, LAMBDA b : bid1[b])
+      runoffDecs == [i \in 1..Cardinality(tied) |->
+                       [player |-> CHOOSE b \in tied : Cardinality({x \in tied : x < b}) = i - 1,
+                        kind |-> "runoff", res |-> NoRes]]
+  IN IF open # {} THEN dec' = dd /\ UNCHANGED phase
+     ELSE IF phase = "bid" /\ Cardinality(tied) > 1
+       THEN dec' = dd \o runoffDecs /\ phase' = "runoff"
+       ELSE dec' = Append(dd, [player |-> Seller, kind |-> "seller", res |-> NoRes])
+            /\ phase' = "seller"
+
+\* Apply a resolved bid or runoff bid: optional loan, then escrow.
+ApplyBid(d, r) ==
+  LET b == dec[d].player
+      c == r.choice
+      bid1 == IF dec[d].kind = "bid" THEN [bid EXCEPT ![b] = c.amt] ELSE bid
+  IN /\ bid' = bid1
+     /\ extra' = IF dec[d].kind = "runoff" THEN [extra EXCEPT ![b] = c.amt] ELSE extra
+     /\ loans' = [loans EXCEPT ![b] = @ + (IF c.loan THEN 1 ELSE 0)]
+     /\ supply' = supply - LoanCash(c)
+     /\ hand' = [hand EXCEPT ![b] = @ + LoanCash(c) - c.amt]
+     /\ held' = [held EXCEPT ![b] = @ + c.amt]
+     /\ Advance([dec EXCEPT ![d].res = r], bid1)
+
+\* Settlement (pg. 15-16). Every escrow returns to its bidder except an
+\* accepted winner's, which goes to the seller together with an equal
+\* subsidy from the supply. On a buyout the seller pays the winning bid to
+\* the Bank and takes the containers.
+Settle(c) ==
+  LET w == c.winner
+      price == Total(w)
+      accept == c.mode = "accept"
+  IN /\ loans' = [loans EXCEPT ![Seller] = @ + (IF c.loan THEN 1 ELSE 0)]
+     /\ hand' = [p \in Players |->
+                   IF p = Seller
+                     THEN IF accept THEN hand[p] + LoanCash(c) + 2 * price
+                                    ELSE hand[p] + LoanCash(c) - price
+                     ELSE IF accept /\ p = w THEN hand[p] ELSE hand[p] + held[p]]
+     /\ held' = [b \in Bidders |-> 0]
+     /\ supply' = supply - LoanCash(c) - (IF accept THEN price ELSE 0)
+     /\ bank' = bank + (IF accept THEN 0 ELSE price)
+     /\ scoring' = [scoring EXCEPT ![IF accept THEN w ELSE Seller] = @ + ship]
+     /\ ship' = 0
+     /\ outcome' = [mode |-> c.mode, winner |-> w, price |-> price]
+     /\ phase' = "done"
+
+\* Record resolution r of open decision d and apply it, atomically.
+Resolve(d, r) ==
+  IF dec[d].kind = "seller"
+    THEN /\ dec' = [dec EXCEPT ![d].res = r]
+         /\ Settle(r.choice)
+         /\ UNCHANGED <<bid, extra>>
+    ELSE /\ ApplyBid(d, r)
+         /\ UNCHANGED <<bank, ship, scoring, outcome>>
+
+-----------------------------------------------------------------------------
+
+\* A client submits; over-approximates every client failure mode (see the
+\* header). A submission for someone else's decision is rejected before
+\* its choice is looked at, so one canonical choice stands for all of them.
+Send(p, d, c) ==
+  /\ sends < SendBudget
+  /\ d \in 1..Len(dec)
+  /\ IF p = dec[d].player
+       THEN c \in (IF dec[d].kind = "seller" THEN SellerChoices ELSE BidChoices)
+       ELSE c = MissedBid
+  /\ net' = net \cup {[from |-> p, id |-> d, choice |-> c]}
+  /\ sends' = sends + 1
+  /\ UNCHANGED <<state, sent>>
+
+\* Disclosure made by echoing the stored resolution of d to party q.
+EchoDisclosure(q, d) ==
+  IF q # dec[d].player /\ dec[d].kind # "seller"
+    THEN {[to |-> q, about |-> dec[d].player, kind |-> dec[d].kind, phase |-> phase]}
+    ELSE {}
+
+\* Server handles one delivery of submission m. The order of the checks
+\* matters: ownership comes first, so a stored resolution (a sealed bid)
+\* is only ever echoed to its owner.
+Receive(m) ==
+  /\ m \in net
+  /\ LET d == m.id IN
+     CASE m.from # dec[d].player ->                \* Rejected (not yours)
+            UNCHANGED <<state, sent>>
+       [] ~IsOpen(d) ->                            \* reply with the stored resolution
+            /\ sent' = sent \cup EchoDisclosure(m.from, d)
+            /\ UNCHANGED state
+       [] Legal(d, m.choice) ->                    \* Accepted: apply atomically
+            /\ Resolve(d, [by |-> m.from, choice |-> m.choice])
+            /\ sent' = sent \cup Broadcast'
+       [] OTHER ->                                 \* Rejected; decision stays open
+            UNCHANGED <<state, sent>>
+  /\ UNCHANGED <<net, sends>>
+
+\* The deadline passes: the server resolves d with the default. (Atomic
+\* compare-and-set; the asynchronous two-step timer is checked in
+\* ActionSubmit.)
+Timeout(d) ==
+  /\ IsOpen(d) /\ dec[d].player \notin NoDeadline
+  /\ Resolve(d, [by |-> TIMEOUT,
+                 choice |-> IF dec[d].kind = "seller" THEN SellerDefault ELSE MissedBid])
+  /\ sent' = sent \cup Broadcast'
+  /\ UNCHANGED <<net, sends>>
+
+Done == phase = "done" /\ UNCHANGED vars
+
+Next ==
+  \/ \E d \in Ids : Timeout(d)
+  \/ \E m \in net : Receive(m)
+  \/ \E p \in Players, d \in Ids, c \in AllChoices : Send(p, d, c)
+  \/ Done
+
+Spec == Init /\ [][Next]_vars /\ WF_vars(\E d \in Ids : Timeout(d))
+
+-----------------------------------------------------------------------------
+(* Safety.                                                                *)
+TotalCash0 == NumPlayers * StartCash + SupplyCash0 + BankCash0
+
+MoneyConserved ==
+  Sum(hand, Players) + Sum(held, Bidders) + supply + bank = TotalCash0
+
+ContainersConserved == ship + Sum(scoring, Players) = Cargo
+
+NonNegative ==
+  /\ \A p \in Players : hand[p] >= 0
+  /\ \A b \in Bidders : held[b] >= 0
+  /\ supply >= 0 /\ bank >= 0
+
+\* Each bid applied at most once: the escrow holds exactly the accepted bids.
+EscrowMatchesBids ==
+  \A b \in Bidders : held[b] = IF phase = "done" THEN 0 ELSE Total(b)
+
+\* Bids never exceed the bidder's cash (start cash plus loans taken).
+BidsCovered == \A b \in Bidders : Total(b) <= StartCash + LoanAmount * loans[b]
+
+\* A missed bid or runoff bid is $0 (and takes no loan).
+MissedIsZero ==
+  \A d \in 1..Len(dec) :
+    (dec[d].res.by = TIMEOUT /\ dec[d].kind # "seller") => dec[d].res.choice = MissedBid
+
+\* No message discloses another bidder's sealed amount before its phase closed.
+SealedBids ==
+  \A f \in sent :
+    /\ f.kind = "bid"    => f.phase \in {"runoff", "seller", "done"}
+    /\ f.kind = "runoff" => f.phase \in {"seller", "done"}
+
+\* Settlement is correct.
+SettlementCorrect ==
+  phase = "done" =>
+    LET o == outcome
+        w == o.winner
+        base(p) == StartCash + LoanAmount * loans[p]
+    IN /\ w \in Top(Bidders, Total)                    \* a highest total bidder
+       /\ o.price = Total(w)
+       /\ \A b \in Bidders \ {w} : hand[b] = base(b)    \* losers got their bids back
+       /\ IF o.mode = "accept"
+            THEN /\ hand[Seller] = base(Seller) + 2 * o.price
+                 /\ hand[w] = base(w) - o.price
+                 /\ supply = SupplyCash0 - LoanAmount * Sum(loans, Players) - o.price
+                 /\ bank = BankCash0
+                 /\ scoring[w] = Cargo
+            ELSE /\ hand[Seller] = base(Seller) - o.price
+                 /\ hand[w] = base(w)
+                 /\ supply = SupplyCash0 - LoanAmount * Sum(loans, Players)
+                 /\ bank = BankCash0 + o.price
+                 /\ scoring[Seller] = Cargo
+
+\* Settlement happens only after every decision was resolved.
+AllResolvedWhenDone == phase = "done" => \A d \in 1..Len(dec) : ~IsOpen(d)
+
+\* A recorded resolution never changes; decisions are never removed.
+ResolutionImmutable ==
+  [][ /\ Len(dec') >= Len(dec)
+      /\ \A d \in 1..Len(dec) : dec[d].res # NoRes => dec'[d] = dec[d] ]_vars
+
+(* Liveness under server-only fairness.                                   *)
+\* Every auction eventually settles; with AllResolvedWhenDone this also
+\* means every decision it issued was resolved.
+AuctionResolves == <>(phase = "done")
+=============================================================================
