@@ -36,15 +36,17 @@ cd specs
 java -XX:+UseParallelGC -cp ~/.cache/tla/tla2tools-v1.7.4.jar tlc2.TLC -workers auto -config ActionSubmit.cfg ActionSubmit.tla
 ```
 
-Measured on a 4-core machine (`scripts/tlc.sh`; on a 2-core CI runner,
-expect roughly twice as long):
+Measured with `scripts/tlc.sh`, on 4 cores and pinned to 2 cores
+(`taskset -c 0,1`, about what a CI runner has):
 
-| Model | Distinct states | Depth | Time |
-|---|---|---|---|
-| ActionSubmit | 177,633 | 23 | ~30 s |
-| DeliveryAuction | 110,886 | 9 | ~17 s |
-| BankAuction | 49,466 | 22 | ~4 s |
-| BankAuction_default | 45,740 | 22 | ~4 s |
+| Model | Distinct states | Depth | 4 cores | 2 cores |
+|---|---|---|---|---|
+| ActionSubmit | 177,633 | 23 | 30 s | 52 s |
+| DeliveryAuction | 110,886 | 9 | 17 s | 33 s |
+| BankAuction | 49,466 | 22 | 4 s | 6 s |
+| BankAuction_default | 45,740 | 22 | 4 s | 6 s |
+
+Total on 2 cores: about 1 min 37 s, including JVM start-up.
 
 No config uses symmetry sets: TLC's liveness checking is unsound with them.
 
