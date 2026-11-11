@@ -307,6 +307,11 @@ ResolutionImmutable ==
 (* is not assumed (ActionSubmit_nodeadline.cfg shows the violation).     *)
 (***************************************************************************)
 EveryDecisionResolved == \A d \in Ids : IsOpen(d) ~> ~IsOpen(d)
+\* The part of EveryDecisionResolved about players without a deadline. It is
+\* the only liveness property in ActionSubmit_nodeadline.cfg, where it must
+\* fail, so the expected temporal violation is this one.
+NoDeadlineDecisionsResolved ==
+  \A d \in Ids : (IsOpen(d) /\ dec[d].player \in NoDeadline) ~> ~IsOpen(d)
 EveryTurnEnds == \A t \in 1..MaxTurns : (turn = t /\ ~over) ~> (turn > t \/ over)
 GameEnds == <>over
 =============================================================================

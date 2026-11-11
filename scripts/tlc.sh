@@ -17,9 +17,10 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SPECS="$ROOT/specs"
 
 # spec:cfg[:expect] entries, in the order they are checked. `expect` is
-# empty (the model must pass) or "liveness-violation" (the model must pass
-# every safety property and TLC must report a temporal-property violation:
-# a deliberate negative check, see specs/README.md).
+# empty (the model must pass) or "liveness-violation" (a deliberate negative
+# check, see specs/README.md: the whole state space must be explored with no
+# safety violation, and TLC must then report a temporal-property violation;
+# the cfg lists only the one liveness property that is expected to fail).
 MODELS=(
   "ActionSubmit:ActionSubmit.cfg"
   "ActionSubmit:ActionSubmit_actions.cfg"
@@ -86,6 +87,7 @@ for entry in "${MODELS[@]}"; do
     summary+=("PASS  $name: ${states:-?} distinct states, depth ${depth:-?}, ${secs}s")
   elif [[ "$expect" == "liveness-violation" ]] && [[ $rc -ne 0 ]] \
        && grep -q "Temporal properties were violated" "$log" \
+       && grep -q "temporal properties for the complete state space" "$log" \
        && ! grep -Eq "Invariant .* is violated|Action property .* is violated|rror: (Parsing|TLC threw)" "$log"; then
     summary+=("PASS  $name: liveness violated as expected (${secs}s)")
   else
