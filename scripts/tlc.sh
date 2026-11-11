@@ -16,9 +16,14 @@ TLA_URL="https://github.com/tlaplus/tlaplus/releases/download/${TLA_VERSION}/tla
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SPECS="$ROOT/specs"
 
-# spec:cfg pairs, in the order they are checked.
+# spec:cfg[:expect] entries, in the order they are checked. `expect` is
+# empty (the model must pass) or "liveness-violation" (the model must pass
+# every safety property and TLC must report a temporal-property violation:
+# a deliberate negative check, see specs/README.md).
 MODELS=(
   "ActionSubmit:ActionSubmit.cfg"
+  "ActionSubmit:ActionSubmit_actions.cfg"
+  "ActionSubmit:ActionSubmit_nodeadline.cfg:liveness-violation"
   "DeliveryAuction:DeliveryAuction.cfg"
   "DeliveryAuction:DeliveryAuction_4p.cfg"
   "BankAuction:BankAuction.cfg"
@@ -57,10 +62,12 @@ trap 'rm -rf "$WORK"' EXIT
 
 filter="${1:-}"
 failed=0
+matched=0
 summary=()
 for entry in "${MODELS[@]}"; do
-  spec="${entry%%:*}"; cfg="${entry#*:}"
+  IFS=: read -r spec cfg expect <<<"$entry"
   [[ -n "$filter" && "$spec" != "$filter"* && "${cfg%.cfg}" != "$filter"* ]] && continue
+  matched=$((matched + 1))
   name="${cfg%.cfg}"
   log="$WORK/$name.log"
   echo "=== $name ($spec.tla, $cfg)"
@@ -74,8 +81,12 @@ for entry in "${MODELS[@]}"; do
   secs=$(( $(date +%s) - start ))
   states="$(grep -Eo '[0-9,]+ distinct states found' "$log" | tail -1 | cut -d' ' -f1 || true)"
   depth="$(grep -Eo 'depth of the complete state graph search is [0-9]+' "$log" | grep -Eo '[0-9]+$' || true)"
-  if [[ $rc -eq 0 ]] && grep -q "Model checking completed. No error has been found." "$log"; then
+  if [[ -z "$expect" ]] && [[ $rc -eq 0 ]] && grep -q "Model checking completed. No error has been found." "$log"; then
     summary+=("PASS  $name: ${states:-?} distinct states, depth ${depth:-?}, ${secs}s")
+  elif [[ "$expect" == "liveness-violation" ]] && [[ $rc -ne 0 ]] \
+       && grep -q "Temporal properties were violated" "$log" \
+       && ! grep -Eq "Invariant .* is violated|Action property .* is violated|rror: (Parsing|TLC threw)" "$log"; then
+    summary+=("PASS  $name: liveness violated as expected (${secs}s)")
   else
     failed=1
     summary+=("FAIL  $name (exit $rc, ${secs}s)")
@@ -83,6 +94,11 @@ for entry in "${MODELS[@]}"; do
   fi
   echo "${summary[-1]}"
 done
+
+if [[ $matched -eq 0 ]]; then
+  echo "No model matches filter '$filter'" >&2
+  exit 2
+fi
 
 echo
 echo "Summary:"

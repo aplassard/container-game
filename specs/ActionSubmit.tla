@@ -262,11 +262,20 @@ ResolvedByOwner ==
 RepliesAgree ==
   \A r \in replies : r.status \in {"accepted", "resolved"} => r.res = dec[r.id].res
 
-\* The owner of a closed decision is never told "rejected" (which would
-\* invite its model to retry a dead decision with another choice).
+\* Action property: the owner of a decision is told "rejected" only while
+\* the decision is open; once closed it always gets the stored resolution
+\* (a "rejected" would invite its model to retry a dead decision). Stated
+\* at the moment the reply is sent: an earlier "rejected" for an illegal
+\* choice stays valid after the decision later closes (SPEC_NOTES R1-F1).
 NoRejectAfterResolve ==
-  \A r \in replies :
-    (r.status = "rejected" /\ r.to = dec[r.id].player) => IsOpen(r.id)
+  [][\A r \in replies' \ replies :
+       (r.status = "rejected" /\ r.to = dec[r.id].player) => IsOpen(r.id)]_vars
+
+\* A turn never applies more than ActionsPerTurn actions.
+ActionsWithinLimit ==
+  \A t \in 1..MaxTurns :
+    Cardinality({i \in 1..Len(log) : log[i].choice = "act" /\ dec[log[i].id].turn = t})
+      <= ActionsPerTurn
 
 \* A timed-out turn move is recorded as a pass, and the turn ended there.
 TimeoutIsPass ==
@@ -275,7 +284,12 @@ TimeoutIsPass ==
       /\ dec[d].res.choice = "pass"
       /\ d < Len(dec) => dec[d + 1].turn = dec[d].turn + 1
 
-\* Pi Durable requestId dedup: one model run per decision, across crashes.
+\* ASSUMPTION, not a verified property: Pi Durable's requestId dedup gives
+\* one model run per decision across crashes. It holds by construction
+\* (StartRun's guard IS the dedup, and `runs` is durable); the invariant
+\* only guards against modelling the dedup in volatile memory (SPEC_NOTES
+\* AS-F4). The client model is not connected to Send, which lets any client
+\* send anything: none of the server-side properties depend on it.
 AgentSingleRun == \A d \in Ids : runCount[d] <= 1
 
 \* Action property: a recorded resolution never changes, decisions are
@@ -287,7 +301,10 @@ ResolutionImmutable ==
 
 (***************************************************************************)
 (* Liveness, under server-only fairness: holds even if every client is    *)
-(* dead forever and every message is lost.                                *)
+(* dead forever and every message is lost, PROVIDED every player has a   *)
+(* deadline (NoDeadline = {}). With a no-deadline player only the safety *)
+(* properties hold; liveness then also needs that player to act, which   *)
+(* is not assumed (ActionSubmit_nodeadline.cfg shows the violation).     *)
 (***************************************************************************)
 EveryDecisionResolved == \A d \in Ids : IsOpen(d) ~> ~IsOpen(d)
 EveryTurnEnds == \A t \in 1..MaxTurns : (turn = t /\ ~over) ~> (turn > t \/ over)
