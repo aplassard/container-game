@@ -1,0 +1,287 @@
+# Spec development notes
+
+This is the log of what TLC actually reported while the specs in `specs/`
+were being written. Every specification piece started from the natural
+(naive) formulation; each counterexample below is a real TLC run (TLC 2.19,
+`tla2tools.jar` v1.7.4). Traces are condensed to the essential steps; the
+state numbers are TLC's. Nothing here is reconstructed after the fact.
+
+Each finding is classified as one of:
+
+- **Design-level**: changes or pins down the protocol the implementation
+  must follow (also listed as an obligation in `specs/README.md`).
+- **Design-confirming**: the naive version fails exactly as the design
+  anticipated; the design already prescribes the fix, and the trace shows why
+  it is needed.
+- **Spec slip**: a mistake in writing the spec itself (wrong formula, too weak
+  an invariant, vacuous constants). Fixed in the spec; no protocol change.
+
+Where TLC found nothing, this says so.
+
+## ActionSubmit
+
+### AS-F1: submissions without decision ids (design-confirming)
+
+First formulation: a submission is `(player, choice)`; the server applies it
+to the sender's currently open decision. A ghost field records the decision
+the client meant to answer.
+
+- Run 1 (clients may send for any decision): `NoStaleResolution` violated,
+  4 states. (2) the timer resolves decision 1 (player 1) as a pass and issues
+  decision 2 to player 2; (3) player 2 sends `act`, meant for decision 1;
+  (4) the server applies it to player 2's open decision 2.
+- Run 2 (clients restricted to their own decisions): `NoStaleResolution`
+  violated, 4 states. (2) player 1 sends `act` for decision 1; (3) it is
+  applied, decision 2 is issued to player 1 for its second action; (4) the
+  network delivers the same message again and it is applied to decision 2.
+- Root cause: without an id, a duplicate or late submission cannot be told
+  from a fresh one.
+- Fix: every submission names the decision id it answers.
+
+### AS-F2: ids, but no "already resolved" check (design-confirming)
+
+The server looked the decision up by id and applied any legal choice.
+
+- `AtMostOnce` violated, 4 states. (2) the timer resolves decision 1 as a
+  pass; the turn passes to player 2 (decision 2); (3) player 1's late `act`
+  for decision 1 arrives; (4) the server resolves decision 1 again: the event
+  log holds id 1 twice and the turn state is corrupt.
+- Fix: a decision that is not open is never resolved again.
+
+### AS-F3: closed decision answered with "rejected" (design-confirming)
+
+The server rejected submissions for closed decisions instead of echoing the
+stored resolution. `NoRejectAfterResolve` violated, 4 states: timeout, then a
+late `act` for decision 1 gets "rejected". Note: this invariant was written
+to encode the design's rule, so TLC only confirmed the naive version breaks
+it. The reason the rule matters: a "rejected" reply tells the model its
+choice was illegal, so it tries another choice for a decision that is already
+dead.
+
+### AS-F4: agent-side dedup in volatile memory (design-confirming)
+
+The agent remembered in memory which decisions it had started a model run
+for. `AgentSingleRun` violated, 7 states: read view, start run for decision 1,
+crash, restart, read view, start a second run for decision 1. Fix: the
+dedup key is Pi Durable's `requestId = decisionId`, stored durably. A
+second `submit` with the same `requestId` returns the existing submission.
+
+### AS-F5: no ownership check (design-level; plus a spec slip)
+
+With AS-F1 to AS-F4 fixed, TLC passed (215,217 states). The pass was too
+early: no invariant said that only the decision's owner may resolve it (spec
+slip: invariant set too weak). After adding `ResolvedByOwner`, TLC reported
+a violation in 3 states: (2) player 2 sends `act` for decision 1, which
+belongs to player 1; (3) the server applies it.
+
+- Root cause: the server rules in the design (open and legal → apply;
+  resolved → stored resolution; illegal → reject; unknown → reject) never
+  check that the sender is `decision.player`.
+- Fix (design change): the first check is ownership. A submission from
+  anyone but the decision's player is rejected and discloses nothing. See
+  DA-F1 for why it must be *first*.
+
+### AS-F6: asynchronous timer without compare-and-set (design-level)
+
+An implementation's deadline timer runs apart from request handling, so the
+spec split it into `TimerFire` (sees decision d open) and `TimerApply`
+(writes the default).
+
+- `AtMostOnce` violated, 5 states. (2) the timer fires for decision 1;
+  (3)-(4) player 1's `act` for decision 1 arrives and is accepted; (5) the
+  timer applies `pass` to decision 1 too.
+- Fix (design change): the timeout transaction must re-check, in the same
+  atomic transaction, that the decision is still open (compare-and-set on
+  the decision's status). The final spec keeps the two-step timer with the
+  re-check.
+
+### Final model
+
+All invariants and liveness properties pass: 177,633 distinct states.
+Liveness held with fairness only on the timer, including with every client
+dead and every message lost. Nothing else was found.
+
+## DeliveryAuction
+
+### DA-F1: the design's check order leaks a sealed bid (design-level)
+
+The first version followed the design's order of checks literally: resolved
+→ echo stored resolution; else ownership and legality. Replies were kept in a
+history with the phase they were sent in.
+
+- `SealedReplies` violated, 4 states. (2) bidder 3's bid decision (id 2)
+  times out and is recorded as $0; (3) the seller sends a submission for
+  id 2; (4) the server replies "resolved" with bidder 3's resolution
+  (`[amt |-> 0, loan |-> FALSE]`) to the seller during the bid phase.
+- Root cause: echoing the stored resolution before checking who asked
+  discloses one bidder's sealed bid to anyone who names the decision id.
+- Fix (design change): check ownership before anything else (as in
+  AS-F5). A stored resolution is only ever echoed to its owner.
+
+### DA-F2: a stuck seller decision (spec slip)
+
+`AuctionResolves` violated: the behaviour stutters forever in phase
+`seller`. Root cause: the settlement formula assigned `supply'` twice (once
+for the loan, once for the subsidy). With a non-zero price the two
+assignments contradict, so `Timeout` of the seller decision was never
+enabled. Fixed the formula. The liveness check caught a bug that no
+invariant would.
+
+### DA-F3: views showed running totals during the runoff (spec slip that becomes a redaction rule)
+
+The view revealed each bidder's total (initial + runoff) once the bid phase
+had closed. `SealedBids` violated, 6 states: (2)-(3) both bids time out at
+$0, which is a tie, so a runoff starts; (4)-(5) bidder 2's runoff bid of $1
+is accepted; (6) the seller's view shows bidder 2's total as 1 while bidder
+3's runoff decision is still open. Fix: show other bidders' initial bids
+after the bid phase closes, and their runoff bids only after the runoff
+closes.
+
+### DA-F4: buyout the seller cannot afford (design-level rule)
+
+`NonNegative` violated, 6 states: (2) bidder 3 times out; (3)-(4) bidder 2
+bids $2 using a loan; (5)-(6) the seller (hand $1) buys out at $2, hand -1.
+At the time the rulebook gave no rule for this. The rules audit has since
+ruled the same way (R-RULE-5f). Fix: a buyout is legal only if the seller's
+cash, including loans taken in the same decision, covers the winning bid
+(R-AUC-5).
+
+### DA-F5: the view history blew up the state space (modelling note, no counterexample)
+
+With clients able to pull a view at any time, the history of views sent
+multiplied the state space. Measured on the escrow-free variant, invariants
+only, SendBudget 2: 1,186,757 distinct states with pulls versus 7,145
+without. With liveness and SendBudget 3 the run did not finish in several
+minutes. Fix: the server pushes every party a fresh view after each
+committed transaction, and a pull returns the same content until the next
+commit. So recording the pushed views at each commit (`sent' = sent \cup
+Broadcast'`) records every view that can ever be sent, and the history stays
+cheap. The privacy property is unchanged.
+
+### DA-F6: bids not escrowed (design-level)
+
+Before adopting escrow I checked the escrow-free formulation (bids recorded,
+cash stays in hand until settlement, each bid validated against the hand)
+on the same model. `BidsCovered` violated, 7 states: (2)-(3) bidder 2 bids
+$1 (hand $1); (4)-(5) bidder 3 bids $1, which is a tie, so a runoff starts;
+(6)-(7) bidder 2's runoff bid of $1 is validated against an unchanged hand
+of $1 and accepted, for a total of $2 against $1 of cash. Settlement would
+then drive the hand negative. Fix: an accepted bid moves cash from hand to
+escrow at once (`held`). A runoff bid is validated against what is left.
+
+### Final model
+
+All properties pass: 110,886 distinct states. Mutation testing then found
+one more slip (DA-F7).
+
+### DA-F7: `MissedIsZero` was vacuous (spec slip, found by mutation)
+
+The invariant compared a timed-out bid with the operator `MissedBid`, the
+very definition under test. So a mutated default (`MissedBid == $1`) still
+satisfied it. It now states the literal `[amt |-> 0, loan |-> FALSE]`. The
+same review added `SellerTimeoutDefault` for the seller's timeout default.
+
+## BankAuction
+
+### BA-F1: interest paid into the lot holding the token (implementation obligation)
+
+The first Bank-payment function distributed over lots I, II, III without
+skipping. `TokenLotFrozen` violated, 6 states: (4) player 1 starts an
+auction on cash lot I with 1 container; (5)-(6) at player 2's turn start,
+$1 of interest goes into cash lot I, which carries the token. The rule is in
+the rulebook (pg. 14 c); the naive formula missed it. Fix: skip every lot of
+that kind that carries a token, for every payment (interest, bid payment,
+default seizure).
+
+### BA-F2: storage limit ignoring reserve tokens (implementation obligation)
+
+`StorageLimits` violated, 15 states: player 1 bids its factory container on
+cash lot I (1 reserve token), then produces up to the limit counting only the
+physical containers: factory 2 + 1 reserve > limit 2. If outbid, the
+container comes back to a full district. Fix: count reserve tokens against
+the limit (pg. 13).
+
+### BA-F3: a vacuous configuration (spec slip)
+
+With BA-F1 and BA-F2 fixed, a run with tile cash still not escrowed found
+**no** violation (2,425 states). The reason was the constants, not the
+spec: with $1 of starting cash and $1 of interest every turn, nobody ever had
+cash left to place a cash bid. StartCash is now 2.
+
+### BA-F4: bid-tile cash spent (implementation obligation)
+
+`NonNegative` violated, 10 states: (4) player 1 bids $1 on container lot I
+(cash still counted in hand); (5) player 1 buys a container for $1, hand 0;
+(9) player 2 triggers the game end; (10) game-end resolution charges player
+1's $1 bid, hand -1. Fix: the bid moves cash from hand to the tile
+(escrow). Outbids return it; the win pays from the tile (pg. 12: tile cash
+"can't" be spent "for any purpose").
+
+### BA-F5: default never reached (coverage, no counterexample)
+
+Probe invariants ("this never happens") showed that in the main
+configuration a default with seizable containers is never reached, and so
+is a seizure while a container lot holds the token. A second configuration,
+`BankAuction_default.cfg` (2 loans and $3 each at the start), reaches both.
+TLC reports both probes as reachable there. All properties pass on both
+configurations.
+
+TLC found nothing else for the Bank auction lifecycle: outbid returns, win
+at the holder's own turn start after interest, and game-end resolution all
+held as first written.
+
+## Mutation checks
+
+For each headline property: break the guard that protects it, confirm that
+TLC reports the violation, then revert. These runs used a scratch copy of
+the spec with the mutation applied; the committed specs are unchanged. The
+"first property reported" column is what TLC stopped on: TLC checks
+invariants in config order and reports the first violated one.
+
+| ID | Spec | Mutation | Target | First property reported | Trace |
+|---|---|---|---|---|---|
+| AS-1 | ActionSubmit | drop the "already resolved" check | AtMostOnce | AtMostOnce | 5 |
+| AS-2 | ActionSubmit | drop the ownership check | ResolvedByOwner | ResolvedByOwner | 3 |
+| AS-3 | ActionSubmit | apply a submission to the sender's open decision, not the named id | NoStaleResolution | NoStaleResolution | 5 |
+| AS-4 | ActionSubmit | echo the resubmitted choice, not the stored resolution | RepliesAgree | RepliesAgree | 5 |
+| AS-5 | ActionSubmit | answer a closed decision with "rejected" | NoRejectAfterResolve | NoRejectAfterResolve | 5 |
+| AS-6 | ActionSubmit | timer applies without re-checking open | AtMostOnce | AtMostOnce | 5 |
+| AS-7 | ActionSubmit | timeout records a forfeited action as "act" | TimeoutIsPass | TimeoutIsPass | 3 |
+| AS-8 | ActionSubmit | agent run dedup lost on crash | AgentSingleRun | AgentSingleRun | 7 |
+| AS-9 | ActionSubmit | no fairness on the timer | EveryDecisionResolved | temporal properties violated | 10 |
+| AS-10 | ActionSubmit | cfg `NoDeadline = {1}` (a player with no deadline) | EveryDecisionResolved | temporal properties violated | 11 |
+| DA-1 | DeliveryAuction | subsidy not taken from the supply | MoneyConserved | MoneyConserved | 5 |
+| DA-2 | DeliveryAuction | bids not escrowed | BidsCovered | EscrowMatchesBids (BidsCovered: see DA-F6) | 4 |
+| DA-3 | DeliveryAuction | drop the "already resolved" check | ResolutionImmutable | ResolutionImmutable | 4 |
+| DA-4 | DeliveryAuction | views show other bids in the bid phase | SealedBids | SealedBids (initial state) | 1 |
+| DA-5 | DeliveryAuction | views show runoff bids during the runoff | SealedBids | SealedBids | 3 |
+| DA-6 | DeliveryAuction | resolved check before ownership check | SealedBids | SealedBids | 4 |
+| DA-7 | DeliveryAuction | buyout without enough cash | NonNegative | NonNegative | 6 |
+| DA-8 | DeliveryAuction | seller may pick any bidder | SettlementCorrect | SettlementCorrect | 6 |
+| DA-9 | DeliveryAuction | missed bid defaults to $1 | MissedIsZero | MissedIsZero (after DA-F7) | 2 |
+| DA-10 | DeliveryAuction | buyout puts the containers nowhere | ContainersConserved | ContainersConserved | 6 |
+| DA-11 | DeliveryAuction | no fairness on the timer | AuctionResolves | temporal properties violated | 8 |
+| DA-12 | DeliveryAuction | missed seller decision picks the last tied bidder | SellerTimeoutDefault | SellerTimeoutDefault | 6 |
+| BA-1 | BankAuction | outbid cash not returned | MoneyConserved | MoneyConserved | 12 |
+| BA-2 | BankAuction | outbid containers not returned | ContainersConserved | ContainersConserved | 9 |
+| BA-3 | BankAuction | outbid player's reserve tokens kept | ReserveTokensMatchTile | ReserveTokensMatchTile | 9 |
+| BA-4 | BankAuction | Bank cash payments do not skip the token lot | TokenLotFrozen | TokenLotFrozen | 9 |
+| BA-5 | BankAuction (default cfg) | default seizures do not skip the token lot | TokenLotFrozen | TokenLotFrozen | 12 |
+| BA-6 | BankAuction | start allowed while an auction is active | AtMostOneAuction | AtMostOneAuction | 8 |
+| BA-7 | BankAuction | Produce ignores reserve tokens | StorageLimits | StorageLimits | 15 |
+| BA-8 | BankAuction | Call Bank allowed in the turn an auction was won | CallBankRestrictions | CallBankRestrictions | 14 |
+| BA-9 | BankAuction | $0 opening bid allowed | BidsWellFormed | BidsWellFormed | 4 |
+| BA-10 | BankAuction | bid-tile cash not escrowed | NonNegative | NonNegative | 10 |
+| BA-11 | BankAuction | no fairness on EndTurn (turn deadline) | AuctionResolves | temporal properties violated | 10 |
+
+Notes on the harness (not spec findings):
+
+- DA-9 first used "missed bid takes a loan", which TLC reported as `TypeOK`
+  (loans above the maximum). Switched to "$1". That mutation is what exposed
+  DA-F7.
+- BA-6 first only removed the `auctions = {}` guard. TLC then reported
+  `MoneyConserved`, because `StartCashBid` still replaced the auction set and
+  so dropped the old tile's cash. The final mutation also keeps the old
+  auction.
+- BA-9 first changed only the guard. TLC reported no error because `Next`
+  only generates amounts from 1. The final mutation widens that range too.
