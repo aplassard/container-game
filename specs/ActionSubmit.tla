@@ -32,7 +32,7 @@ CONSTANTS
   TIMEOUT,        \* model value: the `by` of a resolution made by the deadline timer
   NONE,           \* model value: the `by` of a decision that is still open
   NumPlayers,     \* players 1..NumPlayers, seated in that turn order
-  NoDeadline,     \* players with no deadline (e.g. a human so configured); {} in the model
+  NoDeadline,     \* players with no deadline (the human by default); {} in the main configs
   ActionsPerTurn, \* 2 in the rules (pg. 7)
   MaxTurns,       \* model bound: the game is cut off after this many turns
   MaxCrashes,     \* adversary bound: crashes per client

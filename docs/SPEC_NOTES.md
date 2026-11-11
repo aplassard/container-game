@@ -226,9 +226,11 @@ is a seizure while a container lot holds the token. A second configuration,
 TLC reports both probes as reachable there. All properties pass on both
 configurations.
 
-TLC found nothing else for the Bank auction lifecycle: outbid returns, win
-at the holder's own turn start after interest, and game-end resolution all
-held as first written.
+TLC reported nothing else for the Bank auction lifecycle in this first
+round. That was **not** evidence that the win rule, interest, forced loans,
+default and minimum raises were right. Review round 1 showed that no
+property checked them: mutations breaking each of them passed. See Review
+round 1 below.
 
 ## Mutation checks
 
@@ -236,7 +238,10 @@ For each headline property: break the guard that protects it, confirm that
 TLC reports the violation, then revert. These runs used a scratch copy of
 the spec with the mutation applied; the committed specs are unchanged. The
 "first property reported" column is what TLC stopped on: TLC checks
-invariants in config order and reports the first violated one.
+invariants in config order and reports the first violated one. The table
+shows the results of re-running every mutation on the specs as changed in
+review round 1 (below), which is why a few trace lengths and one property
+name differ from the first round.
 
 | ID | Spec | Mutation | Target | First property reported | Trace |
 |---|---|---|---|---|---|
@@ -244,11 +249,11 @@ invariants in config order and reports the first violated one.
 | AS-2 | ActionSubmit | drop the ownership check | ResolvedByOwner | ResolvedByOwner | 3 |
 | AS-3 | ActionSubmit | apply a submission to the sender's open decision, not the named id | NoStaleResolution | NoStaleResolution | 5 |
 | AS-4 | ActionSubmit | echo the resubmitted choice, not the stored resolution | RepliesAgree | RepliesAgree | 5 |
-| AS-5 | ActionSubmit | answer a closed decision with "rejected" | NoRejectAfterResolve | NoRejectAfterResolve | 5 |
+| AS-5 | ActionSubmit | answer a closed decision with "rejected" | NoRejectAfterResolve | NoRejectAfterResolve (action property since R1-F1) | 5 |
 | AS-6 | ActionSubmit | timer applies without re-checking open | AtMostOnce | AtMostOnce | 5 |
 | AS-7 | ActionSubmit | timeout records a forfeited action as "act" | TimeoutIsPass | TimeoutIsPass | 3 |
 | AS-8 | ActionSubmit | agent run dedup lost on crash | AgentSingleRun | AgentSingleRun | 7 |
-| AS-9 | ActionSubmit | no fairness on the timer | EveryDecisionResolved | temporal properties violated | 10 |
+| AS-9 | ActionSubmit | no fairness on the timer | EveryDecisionResolved | temporal properties violated | 11 |
 | AS-10 | ActionSubmit | cfg `NoDeadline = {1}` (a player with no deadline) | EveryDecisionResolved | temporal properties violated | 11 |
 | DA-1 | DeliveryAuction | subsidy not taken from the supply | MoneyConserved | MoneyConserved | 5 |
 | DA-2 | DeliveryAuction | bids not escrowed | BidsCovered | EscrowMatchesBids (BidsCovered: see DA-F6) | 4 |
@@ -263,16 +268,16 @@ invariants in config order and reports the first violated one.
 | DA-11 | DeliveryAuction | no fairness on the timer | AuctionResolves | temporal properties violated | 8 |
 | DA-12 | DeliveryAuction | missed seller decision picks the last tied bidder | SellerTimeoutDefault | SellerTimeoutDefault | 6 |
 | BA-1 | BankAuction | outbid cash not returned | MoneyConserved | MoneyConserved | 12 |
-| BA-2 | BankAuction | outbid containers not returned | ContainersConserved | ContainersConserved | 9 |
+| BA-2 | BankAuction | outbid containers not returned | ContainersConserved | ContainersConserved | 12 |
 | BA-3 | BankAuction | outbid player's reserve tokens kept | ReserveTokensMatchTile | ReserveTokensMatchTile | 9 |
-| BA-4 | BankAuction | Bank cash payments do not skip the token lot | TokenLotFrozen | TokenLotFrozen | 9 |
+| BA-4 | BankAuction | Bank cash payments do not skip the token lot | TokenLotFrozen | TokenLotFrozen | 6 |
 | BA-5 | BankAuction (default cfg) | default seizures do not skip the token lot | TokenLotFrozen | TokenLotFrozen | 12 |
-| BA-6 | BankAuction | start allowed while an auction is active | AtMostOneAuction | AtMostOneAuction | 8 |
+| BA-6 | BankAuction | start allowed while an auction is active | AuctionLimits | AuctionLimits (was AtMostOneAuction) | 8 |
 | BA-7 | BankAuction | Produce ignores reserve tokens | StorageLimits | StorageLimits | 15 |
 | BA-8 | BankAuction | Call Bank allowed in the turn an auction was won | CallBankRestrictions | CallBankRestrictions | 14 |
 | BA-9 | BankAuction | $0 opening bid allowed | BidsWellFormed | BidsWellFormed | 4 |
-| BA-10 | BankAuction | bid-tile cash not escrowed | NonNegative | NonNegative | 10 |
-| BA-11 | BankAuction | no fairness on EndTurn (turn deadline) | AuctionResolves | temporal properties violated | 10 |
+| BA-10 | BankAuction | bid-tile cash not escrowed | NonNegative | NonNegative | 11 |
+| BA-11 | BankAuction | no fairness on EndTurn (turn deadline) | AuctionResolves | temporal properties violated | 14 |
 
 Notes on the harness (not spec findings):
 
@@ -285,3 +290,74 @@ Notes on the harness (not spec findings):
   auction.
 - BA-9 first changed only the guard. TLC reported no error because `Next`
   only generates amounts from 1. The final mutation widens that range too.
+
+## Review round 1 (2026-11-11)
+
+An independent review mutated the specs and found guards whose breakage no
+property detected. For each finding below: what was untested, the property
+or config added, and the mutation that now fails, with its trace length.
+
+Every new property passes on the committed spec. Every mutation was
+re-applied in a scratch copy and re-run against the new properties. The
+original mutation table above was re-run on the changed specs too, and
+every entry still fails, with the property and trace length now listed
+there. A few traces changed by one to four steps, because of the new
+game-end `resolve` step.
+
+### Findings and fixes
+
+| Finding | What was untested | Added | Reviewer's mutation, now | Trace |
+|---|---|---|---|---|
+| B1a | the win at the holder's own turn start: liveness was discharged by the turn cutoff and the game-end collection | invariant `WinsAtOwnTurn` | M1 (WinAuction never collects): `WinsAtOwnTurn` violated | 13 |
+| B1b | *when* an auction may leave the board | action property `AuctionExits` (outbid, holder's own turn start, game end) | M7 (auction won at any player's turn start): `AuctionExits` violated | 7 |
+| B1c | liveness independent of the cutoff | `BankAuction_endless.cfg` (no game end) with `AuctionResolves` (per kind) and `HolderResolved` | M1 with `WinsAtOwnTurn` disabled, endless config: temporal properties violated | 53 |
+| B2 | interest, forced loan, default seizure | action property `InterestCorrect` | M8 (tile holder pays no interest): violated, 12. M10 (default seizes nothing, default config): violated, 11. M11 (no forced loan): violated, 12 | 11–12 |
+| B3 | minimum raise | action property `RaisesStrictly` | M5 (outbid with equal cash): violated, 8. M9 (equal container count): violated, 8 | 8 |
+| B4 | `SealedBids` was stated over the spec's own `phase` | disclosures record `roundOpen` (some decision of that round still open); `SealedBids == \A f \in sent : ~f.roundOpen` | D3 (bid phase closes after the first bid), only `SealedBids` checked: `SealedBids` violated | 2 |
+| B5 (i) | the actions-per-turn limit: `SendBudget = 2` cannot reach a third action | invariant `ActionsWithinLimit`; `ActionSubmit_actions.cfg` (1 turn, 3 submissions, no crashes) | A1 (Legal ignores actions left): `ActionsWithinLimit` violated | 7 |
+| B5 (ii) | partial ties: with 2 bidders every tie includes everyone | invariant `RunoffOnlyTied`; `DeliveryAuction_4p.cfg` (3 bidders, 2 submissions) | D4 (runoff to all bidders), 4-player config: `RunoffOnlyTied` violated. On the 3-player config D4 still passes, as expected | 6 |
+| B6 | a no-deadline player only appeared as a mutation | `ActionSubmit_nodeadline.cfg`, which `scripts/tlc.sh` requires to violate liveness with no safety violation | A10 (timer ignores `NoDeadline`) makes that config pass TLC, so `scripts/tlc.sh` reports FAIL | – |
+| N2 | the kind check on choices: `Send` gave each decision only right-kind choices | one record shape for all choices; owners may send one canonical wrong-kind choice; invariant `ChoicesMatchKind` | D1 (bid legality skips the kind check): `ChoicesMatchKind` violated | 4 |
+| N7 | 5 players, two auction tokens | parametric `AuctionLimits` (replaces `AtMostOneAuction`); `ResolveAtEnd` resolves every active auction in any order; `BankAuction_5p.cfg` | 5 players, cash payments without the token skip: `TokenLotFrozen` violated, 17. A second auction of the same kind: `AuctionLimits` violated, 8 | 8–17 |
+
+Notes:
+
+- **Self-outbid (reviewer M6) still passes `RaisesStrictly`.** The state is
+  unreachable: a tile's holder only acts again after winning it at its
+  own turn start, and Call Bank is once per turn.
+- **5-player reachability.** In the 5-player config, probes confirm that
+  two auctions are active at once, that a win happens with two auctions on
+  the board, and that the game ends with two active.
+
+### R1-F1: `NoRejectAfterResolve` was mis-stated (spec slip, found by the new config)
+
+`ActionSubmit_actions.cfg` reported `NoRejectAfterResolve` violated,
+9 states:
+
+- (2)-(5) player 1 takes both actions; decision 3 is issued with no actions
+  left;
+- (6) the timer fires for decision 3;
+- (7)-(8) player 1 submits `act` for decision 3 and is correctly told
+  "rejected", because the choice is illegal and the decision is open;
+- (9) the timer applies `pass`. Decision 3 is now closed, and the
+  state invariant over the reply history now sees "a rejected reply to the
+  owner of a closed decision".
+
+The rule it encodes is about the moment a reply is sent; the history
+invariant wrongly applied it to every later state. The main config never
+reached this, because it has too few submissions. Fix: `NoRejectAfterResolve`
+is now an action property over newly sent replies. Mutation AS-5 (answer a
+closed decision with "rejected") still violates it, with trace 5.
+
+### Other review items
+
+- **N1.** `AgentSingleRun` is documented as an assumption about Pi Durable,
+  not a verified property (spec comment and `specs/README.md`).
+- **N3, B6.** Turn-start choices are now decisions with owners and
+  defaults (R-PROTO-8). The owner's human-deadline decision is recorded in
+  R-PROTO-3.
+- **N4.** Implementation obligations were added for re-arming deadlines on
+  boot, a single atomic commit, Pi Durable failed and busy runs, and the
+  untested escrow-redaction rule.
+- **N5.** `scripts/tlc.sh` exits 2 on a filter that matches no model.
+- **N6.** Quote elisions are now marked.

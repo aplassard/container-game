@@ -42,6 +42,20 @@ The repo owner decided these on 2026-11-11.
 - **Final scoring card 5** (Yellow $10, White $10/$5, Green $6, Red $4,
   Blue $2). Decided by owner, 2026-11-11: confirmed correct. See
   [Rules data](#rules-data).
+- **R-PROTO-3: deadlines for the human.** Decided by owner, 2026-11-11.
+  - Agents always have a deadline.
+  - By default the human has no deadline: the game waits for its human.
+  - Optionally, a human deadline can be configured. It applies the same
+    defaults: a missed turn move is a pass, a missed bid or runoff bid is $0,
+    and a missed seller decision accepts.
+  - **Consequence:** liveness is proved under server-only fairness when
+    every player has a deadline. When the human has none, liveness also
+    assumes that the human eventually acts. Without that, the game can wait
+    forever. TLC confirms this in `ActionSubmit_nodeadline.cfg`, which
+    `scripts/tlc.sh` requires to fail its liveness check. Safety holds either
+    way.
+
+There are no open owner decisions.
 
 ---
 
@@ -73,13 +87,14 @@ The repo owner decided these on 2026-11-11.
 ### R-PROTO-3: Deadlines and who has them
 - **Question:** Which decisions time out?
 - **Rulebook:** not in rulebook — digital adaptation.
-- **Ruling:**
+- **Ruling:** Decided by owner, 2026-11-11 (see [Owner decisions](#owner-decisions)).
   - Agents always have a deadline.
-  - The human may be configured with none.
-  - When an open decision's deadline passes, the server resolves it with the default for its kind, with `by: timeout`. The defaults are R-PROTO-4, R-AUC-2, R-AUC-3 and R-AUC-4.
+  - By default the human has none. A human deadline can be configured.
+  - When an open decision's deadline passes, the server resolves it with the default for its kind, with `by: timeout`. The defaults are R-PROTO-4, R-PROTO-8, R-AUC-2, R-AUC-3, R-AUC-4 and R-RULE-29.
 - **Rationale:**
-  - Progress must not depend on any client: the game advances even if every agent is dead.
-  - TLC confirms that with a no-deadline player, a decision can stay open forever (mutation AS-10). So a human without a deadline can stall the game; that is a configuration choice for the owner.
+  - Progress must not depend on any agent: the game advances even if every agent is dead.
+  - With a human who has no deadline, the game can only wait for that human. This is a pause, not a stuck protocol: every other decision still times out.
+  - TLC shows the decision can then stay open forever (`ActionSubmit_nodeadline.cfg`; mutation AS-10).
 
 ### R-PROTO-4: Missed turn move = pass
 - **Question:** What happens when the active player misses a turn-move deadline?
@@ -87,7 +102,7 @@ The repo owner decided these on 2026-11-11.
 - **Ruling:**
   - The decision is recorded as `pass` and the turn ends at once.
   - Remaining actions and free actions are forfeited.
-  - Turn-start steps (interest, Bank auction win) are server steps that need no decision, so they have already happened.
+  - The turn-start steps (interest, then the Bank auction win) come before the first turn move, so they have already happened. They are server steps. Where one of them needs a choice, it is a separate decision with its own owner and default (R-PROTO-8), resolved before the first turn move is issued.
 - **Rationale:** This is the only default that is always legal and needs no choice from the player.
 
 ### R-PROTO-5: The timeout is a compare-and-set
@@ -116,6 +131,21 @@ The repo owner decided these on 2026-11-11.
   - This keeps R-RULE-22 true: lot prices cannot change between seeing and buying.
   - It also keeps one total order of state changes.
   - Not modelled in TLA+, apart from the concurrent auction decisions in DeliveryAuction.
+
+### R-PROTO-8: Choices inside server steps
+- **Question:** Some server steps involve a player's choice. Default seizure (R-RULE-12c: the player on the right picks the container within a location and the colour for each lot), Bank payments in containers (R-RULE-8g: the Bank auction winner picks which container goes into which lot), and the outbid return (R-RULE-8f). Are these decisions, who owns them, and what is each one's default?
+- **Rulebook:** pg. 13, 15, 17 (who chooses). Timeouts: not in rulebook — digital adaptation.
+- **Ruling:** Each is a decision (R-PROTO-1), issued when the choice is real, that is, when more than one outcome is possible. The active player's next turn decision waits for it (R-PROTO-7).
+
+  | Decision | Owner | Timeout default |
+  |---|---|---|
+  | Which container the Bank seizes within a location, and which colour goes to each container lot (default) | the player on the defaulter's right (R-RULE-1) | take the container from the lowest-priced lot; break ties, and place colours into lots in payment order (R-RULE-8g), by the fixed colour order red, yellow, green, blue, white |
+  | Which container goes into which container lot when a Bank auction won with containers is paid | the auction winner | place in payment order, by the same fixed colour order |
+  | Where returned containers go after an outbid (R-RULE-8f) | the outbid player | back to the lots they came from (the reserve-token positions) |
+
+- **Rationale:**
+  - Colour choices never change counts. The specs model counts only, and every invariant holds whichever choice is made.
+  - The defaults are deterministic, so a replay of the event log reproduces them.
 
 ## Delivery auction (R-AUC)
 
@@ -202,7 +232,7 @@ The repo owner decided these on 2026-11-11.
 
 ### R-BANK-2: Bid tiles are escrow
 - **Question:** What happens to the cash and containers on a bid tile?
-- **Rulebook:** "you can't spend any cash you placed on the tile for any purpose (even to pay loan interest)" (pg. 12). Containers on the container bid tile leave reserve tokens that count against storage (pg. 13).
+- **Rulebook:** "you can't spend any cash you placed on the tile for any purpose (even to pay loan interest; …)" (pg. 12). Containers on the container bid tile leave reserve tokens that count against storage (pg. 13).
 - **Ruling:**
   - Placing a bid moves the cash or containers out of hand or district onto the tile.
   - An outbid returns them.
@@ -217,8 +247,16 @@ The repo owner decided these on 2026-11-11.
 - **Ruling:**
   - With 3–4 players, one active auction at a time.
   - With 5 players, one cash-lot auction and one container-lot auction.
-  - `specs/BankAuction.tla` models only 3–4 players. The 5-player case, where the skip rule matters when a bid payment goes into lots of the other auction's kind, is an implementation test obligation and not model-checked yet.
-- **Rationale:** A 5-player game is possible (1 human + 4 agents), so this gap is stated explicitly.
+  - `specs/BankAuction.tla` models both rules (`AuctionLimits`). `BankAuction_5p.cfg` checks two tokens on the board, so every Bank payment has to skip a token lot of its kind.
+- **Rationale:** A 5-player game is possible (1 human + 4 agents).
+
+### R-BANK-4: Game end with two active auctions
+- **Question:** With 5 players, two Bank auctions may be active when the game ends, and both "immediately" go to their high bidders (pg. 18). In which order? The order matters: the first payment must skip the other auction's lot if it is of the same kind.
+- **Rulebook:** not in rulebook — digital adaptation.
+- **Ruling:**
+  - The auctions resolve one at a time, in turn order starting with the active player (who triggered the end).
+  - Each payment skips any lot that still carries a token.
+- **Rationale:** The model resolves them in any order (`ResolveAtEnd`), and every invariant holds for every order. So any deterministic order is safe; turn order is the natural one.
 
 ---
 
@@ -301,7 +339,7 @@ These rulings come from the rulebook audit. Pages are printed pages.
 
 ### R-RULE-6: End of turn after a delivery auction
 - **Question:** Is anything allowed after a delivery auction? Is an earlier Call Bank in the same turn fine?
-- **Rulebook:** "your turns ends immediately. You may not take another action or use any free actions after the auction ends (including repaying Bank loans)" (pg. 15); "your turn ends immediately, even if you have not taken 2 actions" (pg. 11).
+- **Rulebook:** "your turns ends immediately. You may not take another action or use any free actions after the auction ends (including repaying Bank loans; …)" (pg. 15); "your turn ends immediately, even if you have not taken 2 actions" (pg. 11).
 - **Status:** Settled.
 - **Ruling:**
   - Nothing more is allowed after the auction: no actions, no free actions, no loan repayment.
@@ -552,7 +590,8 @@ See R-RULE-26 (purchases) and R-RULE-8a (Bank bids). Delivery bids may be $0 (R-
   - Defaults:
     - bid $0;
     - returned containers go back to the lots they came from;
-    - default choices by the player on the right: the lowest-value container or lot order. This default is arbitrary, so requiring the choice is preferable.
+    - default choices by the player on the right: the lowest-value container, then lot order (made concrete in R-PROTO-8). This default is arbitrary, so the choice is still prompted first and the default applies only on timeout;
+    - the Bank auction winner's container-per-lot placement: the fixed colour order of R-PROTO-8.
   - The active player's turn waits for these decisions (R-PROTO-7).
 
 ### R-RULE-30: Container identity and "never ship your own containers"

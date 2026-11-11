@@ -6,9 +6,9 @@ configuration(s).
 
 | Spec | Config(s) | Models |
 |---|---|---|
-| `ActionSubmit.tla` | `ActionSubmit.cfg` | decision / submit protocol for turn moves, under a hostile network and crashing clients |
-| `DeliveryAuction.tla` | `DeliveryAuction.cfg` | one delivery auction end to end: bids, reveal, runoff, seller decision, settlement |
-| `BankAuction.tla` | `BankAuction.cfg`, `BankAuction_default.cfg` | Off-Shore Bank auctions across turns, with interest, forced loans and default |
+| `ActionSubmit.tla` | `ActionSubmit.cfg`, `ActionSubmit_actions.cfg`, `ActionSubmit_nodeadline.cfg` (expected to fail liveness) | decision / submit protocol for turn moves, under a hostile network and crashing clients |
+| `DeliveryAuction.tla` | `DeliveryAuction.cfg`, `DeliveryAuction_4p.cfg` | one delivery auction end to end: bids, reveal, runoff, seller decision, settlement |
+| `BankAuction.tla` | `BankAuction.cfg`, `BankAuction_default.cfg`, `BankAuction_endless.cfg`, `BankAuction_5p.cfg` | Off-Shore Bank auctions across turns, with interest, forced loans and default; 3–5 players |
 
 Development history, counterexamples and mutation checks are in
 [`docs/SPEC_NOTES.md`](../docs/SPEC_NOTES.md). The rule interpretations the
@@ -25,9 +25,14 @@ TLA_JAR=/path/to/tla2tools.jar scripts/tlc.sh   # use an existing jar
 
 The script downloads `tla2tools.jar` v1.7.4 (TLC 2.19) to
 `~/.cache/tla/`, checks its sha256, runs each spec/config pair with
-`-workers auto`, and prints distinct states, depth and time per model. It
-never uses `-deadlock`. Every spec ends in explicit stuttering (`Done`), so
-TLC's deadlock check stays on and catches unintended stuck states.
+`-workers auto`, and prints distinct states, depth and time per model.
+
+- A filter that matches no model is an error.
+- `ActionSubmit_nodeadline.cfg` is a deliberate negative check. It passes
+  only if TLC reports a temporal-property violation and no safety violation.
+- The script never uses `-deadlock`. Every bounded model ends in explicit
+  stuttering (`Done`), so TLC's deadlock check stays on and catches
+  unintended stuck states. The endless BankAuction model never ends.
 
 To run one model by hand:
 
@@ -36,17 +41,22 @@ cd specs
 java -XX:+UseParallelGC -cp ~/.cache/tla/tla2tools-v1.7.4.jar tlc2.TLC -workers auto -config ActionSubmit.cfg ActionSubmit.tla
 ```
 
-Measured with `scripts/tlc.sh`, on 4 cores and pinned to 2 cores
-(`taskset -c 0,1`, about what a CI runner has):
+Measured with `scripts/tlc.sh`, pinned to 2 cores (`taskset -c 0,1`,
+about what a CI runner has):
 
-| Model | Distinct states | Depth | 4 cores | 2 cores |
-|---|---|---|---|---|
-| ActionSubmit | 177,633 | 23 | 30 s | 52 s |
-| DeliveryAuction | 110,886 | 9 | 17 s | 33 s |
-| BankAuction | 49,466 | 22 | 4 s | 6 s |
-| BankAuction_default | 45,740 | 22 | 4 s | 6 s |
+| Model | Distinct states | Depth | 2 cores |
+|---|---|---|---|
+| ActionSubmit | 177,633 | 23 | 38 s |
+| ActionSubmit_actions | 19,107 | 18 | 5 s |
+| ActionSubmit_nodeadline | (liveness violated, as required) | – | 1 s |
+| DeliveryAuction | 143,668 | 9 | 34 s |
+| DeliveryAuction_4p | 35,630 | 10 | 14 s |
+| BankAuction | 82,510 | 24 | 9 s |
+| BankAuction_default | 75,046 | 24 | 8 s |
+| BankAuction_endless | 7,586 | 55 | 3 s |
+| BankAuction_5p | 11,357 | 25 | 4 s |
 
-Total on 2 cores: about 1 min 37 s, including JVM start-up.
+Total on 2 cores: about 1 min 57 s, including JVM start-up.
 
 No config uses symmetry sets: TLC's liveness checking is unsound with them.
 
@@ -77,6 +87,12 @@ The rest of the model:
   issued id, its own or not, current or long closed, up to `SendBudget`
   submissions. This over-approximates an honest agent that changes its mind
   after a crash, a replayed tool call, and a forging client.
+- **The agent-side model is an assumption.** `ReadView`/`StartRun`/`runs`
+  describe Pi Durable's `requestId` dedup. `AgentSingleRun` holds by
+  construction (the `StartRun` guard *is* the dedup, and `runs` is durable),
+  and the client model is not connected to `Send`. The invariant only rules
+  out the mistake of keeping the dedup in volatile memory (SPEC_NOTES AS-F4).
+  No server-side property depends on it.
 - **Fairness.** Only on `TimerFire` and `TimerApply`.
 
 **Not modelled:**
@@ -101,16 +117,41 @@ The rest of the model:
 | `NoStaleResolution` | invariant | a player's resolution of d came from that player's submission naming d |
 | `ResolvedByOwner` | invariant | only the decision's player resolves it |
 | `RepliesAgree` | invariant | every accepted / already-resolved reply carries the recorded resolution |
-| `NoRejectAfterResolve` | invariant | the owner of a closed decision is never told "rejected" |
+| `ActionsWithinLimit` | invariant | no turn applies more than `ActionsPerTurn` actions |
 | `TimeoutIsPass` | invariant | a timed-out move is recorded as `pass` and the turn ended there |
-| `AgentSingleRun` | invariant | at most one model run per decision id, across crashes |
+| `AgentSingleRun` | invariant | at most one model run per decision id across crashes: an **assumption** about Pi Durable (see above) |
 | `ResolutionImmutable` | action property | recorded resolutions never change; the decision table and log only grow |
+| `NoRejectAfterResolve` | action property | a "rejected" reply to a decision's owner is only ever sent while the decision is open |
 | `EveryDecisionResolved` | liveness | every issued decision is eventually resolved |
 | `EveryTurnEnds`, `GameEnds` | liveness | every turn ends; the game ends |
 
-**Constants (`ActionSubmit.cfg`).** 2 players, 2 actions per turn,
-2 turns (at most 6 decisions), `NoDeadline = {}`, `MaxCrashes = 1` per
-client, `SendBudget = 2` submissions in total.
+**Constants:**
+
+| | `ActionSubmit.cfg` | `ActionSubmit_actions.cfg` | `ActionSubmit_nodeadline.cfg` |
+|---|---|---|---|
+| Players | 2 | 2 | 2 |
+| Actions per turn | 2 | 2 | 2 |
+| Turns | 2 (≤ 6 decisions) | 1 | 2 |
+| `NoDeadline` | {} | {} | {1} |
+| `MaxCrashes` | 1 per client | 0 | 0 |
+| `SendBudget` | 2 | 3 | 1 |
+| Purpose | the full adversary | reach a third action attempt in one turn: the main config's 2 submissions cannot (review finding B5) | player 1 has no deadline; liveness must fail, safety must hold |
+
+**Which liveness properties hold under which assumption.**
+
+- With every player having a deadline (`ActionSubmit.cfg`,
+  `ActionSubmit_actions.cfg`), `EveryDecisionResolved`, `EveryTurnEnds` and
+  `GameEnds` hold under fairness for the server's timer only, with no
+  fairness for clients or the network.
+- With a player who has no deadline (the default for the human, owner
+  decision R-PROTO-3), only the safety properties are proved.
+  `ActionSubmit_nodeadline.cfg` shows liveness fails: that player's decision
+  can stay open forever. Liveness then additionally needs that player to
+  eventually submit a legal choice that is delivered. This is not assumed in
+  any model.
+- The same split applies to DeliveryAuction and BankAuction. Their configs
+  give every party a deadline (DeliveryAuction `NoDeadline = {}`), and
+  BankAuction's turn deadline is the weak fairness of `EndTurn`.
 
 ## DeliveryAuction
 
@@ -134,14 +175,22 @@ Further details:
 - **Timeouts.** They apply R-AUC-2/3/4 atomically.
 - **Clients.** The same adversary as ActionSubmit, for bidders and seller
   alike. A crash is a client that sends nothing; a restart with lost memory
-  is a client that sends a different choice. A submission for someone
-  else's decision uses one canonical choice, which is sound because it is
-  rejected before its choice is read.
+  is a client that sends a different choice.
+  - All choices share one record shape, and the owner may submit any choice
+    of the decision's kind or a choice of the wrong kind, so the server's
+    kind check is exercised.
+  - One canonical wrong-kind choice per decision, and one canonical choice
+    for someone else's decision, stand for all such choices. This is sound
+    because both are rejected before any other field is read.
 - **Privacy.** `sent` is a history of what the server disclosed: entries
-  `[to, about, kind, phase]`. The server pushes every party its view after
-  each commit, and a pull returns the same view until the next commit, so
-  `sent' = sent \cup Broadcast'` at each commit records every view that can
-  be sent. Echoed stored resolutions are recorded too.
+  `[to, about, kind, roundOpen]`. `roundOpen` is ground truth, not the
+  spec's `phase`: whether any decision of that bidding round (initial bids,
+  or runoff bids) was still open when the disclosure was made.
+  - The server pushes every party its view after each commit, and a pull
+    returns the same view until the next commit. So
+    `sent' = sent \cup Broadcast'` at each commit records every view that
+    can be sent.
+  - Echoed stored resolutions are recorded too.
 
 **Not modelled:**
 
@@ -163,20 +212,30 @@ Further details:
 | `BidsCovered` | invariant | a bidder's total never exceeds its cash plus loans |
 | `MissedIsZero` | invariant | a missed bid or runoff bid is $0 with no loan |
 | `SellerTimeoutDefault` | invariant | a missed seller decision accepts the earliest tied finalist after the seller |
-| `SealedBids` | invariant | no disclosure of another bidder's initial bid before the bid phase closes, or of its runoff bid before the runoff closes; this covers the seller |
+| `SealedBids` | invariant | no message disclosing a bidder's initial (resp. runoff) amount to anyone else, the seller included, is sent while any initial-bid (resp. runoff) decision is still open |
+| `RunoffOnlyTied` | invariant | runoff decisions go only to bidders tied for the highest initial bid |
+| `ChoicesMatchKind` | invariant | only choices of the decision's own kind are ever applied |
 | `SettlementCorrect` | invariant | winner is a highest total bidder; on accept, seller +2×bid, winner −bid, supply −bid, containers to the winner; on buyout, seller −bid, bank +bid, containers to the seller; losers whole |
 | `AllResolvedWhenDone` | invariant | settlement only after every decision is resolved |
 | `ResolutionImmutable` | action property | resolutions never change |
 | `AuctionResolves` | liveness | every auction settles |
 
-**Constants (`DeliveryAuction.cfg`).** 3 players (seller + 2 bidders), $1
-each, loans of $1 (max 1), 1 container, supply $10, bank $6,
-`SendBudget = 3`.
+**Constants.** Both configs: $1 each, loans of $1 (max 1), 1 container,
+supply $10, bank $6.
+
+| | `DeliveryAuction.cfg` | `DeliveryAuction_4p.cfg` |
+|---|---|---|
+| Players | 3 (seller + 2 bidders) | 4 (seller + 3 bidders) |
+| `SendBudget` | 3 | 2 |
+| Why | full adversary; every tie includes all bidders | ties can be partial: a runoff among 2 of 3 bidders (review finding B5) |
+
+Both configs check every property, liveness included.
 
 ## BankAuction
 
-**What it models.** Turns of 3 players (`NumPlayers` may be 3 or 4). Each
-turn runs these steps:
+**What it models.** Turns of 3–5 players. With 3–4 players one Bank
+auction may be active at a time; with 5, one cash-lot and one container-lot
+auction (two auction tokens, pg. 14). Each turn runs these steps:
 
 1. **Interest** (`PayInterest`, a server step): $1 per loan into the cash
    lots, skipping the token lot. A forced loan if short; default at the loan
@@ -195,12 +254,12 @@ turn runs these steps:
    - trigger the game end (abstracts the Produce that empties a second
      colour; not in a Call Bank turn, R-RULE-7a).
 4. **EndTurn** (weakly fair, because the turn deadline forces it): either
-   the next player's turn, or game over, where every active auction is won
-   at once (pg. 18).
+   the next player's turn, or game end. At game end `ResolveAtEnd` (weakly
+   fair) resolves every active auction for its holder, one at a time in any
+   order (R-BANK-4), then the game is over (pg. 18).
 
 **Not modelled:**
 
-- the 5-player rule of two concurrent auctions (R-BANK-3);
 - container colours and lot prices;
 - union wages;
 - the once-per-turn limit on Produce;
@@ -232,27 +291,50 @@ seizable containers (SPEC_NOTES BA-F5).
 | `NonNegative` | invariant | no negative cash or container count |
 | `ReserveTokensMatchTile` | invariant | a player's reserve tokens = its containers on the tile, per district |
 | `StorageLimits` | invariant | district contents + reserve tokens ≤ limit |
-| `AtMostOneAuction` | invariant | 3–4 players: at most one active auction |
+| `AuctionLimits` | invariant | ≤ 1 active auction per kind, ≤ number of auction tokens in all (3–4 players: 1; 5: 2), ≤ 1 tile per player |
 | `BidsWellFormed` | invariant | opening minimum respected; the tile matches the lot kind |
 | `CallBankRestrictions` | invariant | no Call Bank in a winning or game-ending turn |
-| `TokenLotFrozen` | action property | a lot holding the token never changes while its auction lives |
-| `AuctionResolves` | liveness | every started auction is eventually resolved |
-| `GameEnds` | liveness | the game ends |
+| `WinsAtOwnTurn` | invariant | once the active player's actions begin, it holds no tile it did not take this turn: tiles are won at the holder's own turn start |
+| `TokenLotFrozen` | action property | a lot holding a token never changes while its auction lives |
+| `AuctionExits` | action property | an auction leaves the board only by an outbid on the same lot, its holder's own turn-start win, or game-end resolution |
+| `RaisesStrictly` | action property | a new holder's bid beats the old by ≥ $1 / ≥ 1 container; a holder never changes its own bid |
+| `InterestCorrect` | action property | interest step: exactly `loans` dollars into the cash lots, less unpaid default; exactly one forced loan when short and below the limit; one container seized per unpaid dollar (holding → harbor → factory) while one is seizable; tiles and reserve tokens untouched |
+| `AuctionResolves` | liveness | for each kind, an active auction of that kind is eventually resolved |
+| `HolderResolved` | liveness | a player holding a tile eventually holds none (wins it or is outbid) |
+| `GameEnds` | liveness | the game ends (bounded configs only) |
+
+**What the liveness properties do and do not show.**
+
+- In the bounded configs (`BankAuction.cfg`, `_default`, `_5p`), every
+  auction is also resolved by the game-end step that follows the turn
+  cutoff. So `AuctionResolves` and `HolderResolved` there are discharged by
+  the cutoff, and alone they say nothing about the win rule.
+- There, the win rule is pinned by the safety properties `WinsAtOwnTurn`
+  and `AuctionExits`. Review mutations M1 (the win never collects) and M7 (a
+  tile won at any player's turn start) now fail these.
+- `BankAuction_endless.cfg` has no game end (`MaxTurns = 0`). Its liveness
+  properties are discharged only by the holder's own turn-start win (or an
+  outbid), under fairness for the server's turn steps and the turn
+  deadline. With the win disabled, TLC reports `HolderResolved` violated.
+- The endless model must stay finite without a turn counter, so it has no
+  containers to bid or produce. It therefore checks cash-for-container
+  auctions only.
 
 **Constants:**
 
-| | `BankAuction.cfg` | `BankAuction_default.cfg` |
-|---|---|---|
-| Players | 3 | 3 |
-| Cash each | $2 | $3 |
-| Loans at start | 1 | 2 |
-| Max loans | 2 | 2 |
-| Loan amount | $1 | $1 |
-| Factory containers each | 1 | 1 |
-| Factory limit | 2 | 2 |
-| Harbor limit | 1 | 1 |
-| Supply | $20, 5 containers | $20, 5 containers |
-| Turns at most | 4 | 4 |
+| | `BankAuction.cfg` | `_default.cfg` | `_endless.cfg` | `_5p.cfg` |
+|---|---|---|---|---|
+| Players | 3 | 3 | 3 | 5 |
+| Cash each | $2 | $3 | $4 | $2 |
+| Loans at start | 1 | 2 | 1 | 0 |
+| Max loans | 2 | 2 | 2 | 2 |
+| Loan amount | $1 | $1 | $1 | $1 |
+| Factory containers each | 1 | 1 | 0 | 1 |
+| Factory limit | 2 | 2 | 2 | 2 |
+| Harbor limit | 1 | 1 | 0 | 0 |
+| Supply | $20, 5 containers | $20, 5 containers | $20, 0 containers | $20, 0 containers |
+| Turns at most | 4 | 4 | unbounded (no game end) | 6 |
+| Purpose | forced loans | default seizure with a token on the board | liveness without the cutoff | two tokens: payments skip a token lot of their kind |
 
 Bank lots start as in setup: cash $1/$2/$3, containers 2/1/0.
 
@@ -261,15 +343,38 @@ Bank lots start as in setup: cash $1/$2/$3, containers 2/1/0.
 | Bound | Value | Where |
 |---|---|---|
 | Client crashes | ≤ 1 per client | ActionSubmit `MaxCrashes` |
-| Distinct submissions on the network | ≤ 2 | ActionSubmit `SendBudget` |
-| Distinct submissions on the network | ≤ 3 | DeliveryAuction `SendBudget` |
+| Distinct submissions on the network | ≤ 2 (`_actions`: 3; `_nodeadline`: 1) | ActionSubmit `SendBudget` |
+| Distinct submissions on the network | ≤ 3 (`_4p`: 2) | DeliveryAuction `SendBudget` |
 | Message duplication, delay, reordering, loss | unbounded | history sets: any message can be delivered any number of times, or never |
 | Turns | 2 | ActionSubmit |
-| Turns | 4 | BankAuction |
+| Turns | 4 (`_5p`: 6; `_endless`: unbounded) | BankAuction |
 | Money | $1–$3 per player, loans of $1 | DeliveryAuction, BankAuction |
 
 The bounds limit how many distinct messages the adversary can create, not
 how often they are delivered.
+
+## What is not composed across specs
+
+Each spec checks one piece. These combinations are not model-checked
+together; they are implementation obligations and integration tests.
+
+- **Several open decisions.** ActionSubmit's `OneOpenDecision` holds for
+  turn moves. DeliveryAuction has several bid decisions open at once.
+  Out-of-turn decisions (R-PROTO-7, R-PROTO-8) may be open during someone
+  else's turn. No spec has turn moves, auction bids and out-of-turn
+  decisions in one model. In particular, "an out-of-turn decision blocks
+  the active player's next decision" (R-PROTO-7) is not checked anywhere.
+- **The two-step timer.** It is checked only in ActionSubmit.
+  DeliveryAuction uses an atomic compare-and-set timeout.
+- **Loans.** They are folded into decisions in DeliveryAuction (one per
+  decision) and into the interest step in BankAuction. Voluntary loans and
+  repayment on one's own turn are not modelled.
+- **Bank lot distribution of a delivery buyout.** DeliveryAuction pays the
+  Bank as a single total. The distribution rule itself is checked in
+  BankAuction.
+- **The delivery auction inside a turn.** It ends the seller's turn
+  (R-RULE-6), but its interaction with Bank auctions and interest is not
+  modelled.
 
 ## Mapping to the implementation
 
@@ -297,18 +402,23 @@ Each item becomes a conformance or property test.
    stored resolution, no state change), then legality (Rejected; the
    decision stays open), then apply. Never echo a stored resolution to
    anyone but its owner.
-3. **One transaction per resolution.** The decision status, event-log
-   append, state change and next decision(s) are committed atomically.
-   Phase closes and reveals happen in the transaction that resolves the
-   phase's last decision.
+3. **One transaction per resolution.** The decision table row, the
+   event-log append, the state change and the next decision(s) are
+   committed in one atomic commit. Phase closes and reveals happen in the
+   transaction that resolves the phase's last decision.
 4. **Timeouts are compare-and-set.** The deadline transaction re-checks that
    the decision is still open and is otherwise a no-op. Defaults:
    - turn move: `pass`, which ends the turn;
    - bid and runoff bid: $0 with no loan;
    - seller: accept, with a tie going to the earliest tied bidder after the
      seller.
-5. **Every decision has a deadline**, unless the human is explicitly
-   configured without one. Liveness depends on this.
+5. **Deadlines.**
+   - Every agent decision has a deadline. The human has none by default;
+     a human deadline is optional (owner decision R-PROTO-3). Liveness
+     depends on deadlines.
+   - On server boot, every open decision's deadline is re-armed from the
+     persisted decision table. A deadline that passed while the server was
+     down fires at once. The specs' timer fairness assumes this.
 6. **Replies are idempotent.** Resubmitting any (id, choice), with a
    different choice too, after resolution returns the stored resolution, and
    never "rejected" to the owner.
@@ -322,7 +432,9 @@ Each item becomes a conformance or property test.
    - Before the bid phase closes, no message to anyone but the bidder
      (seller included) contains that bidder's amount.
    - Runoff amounts are hidden until the runoff closes.
-   - Escrow moves are not public events before the reveal.
+   - Escrow moves are not public events before the reveal. This is **not**
+     model-checked (the specs have no event log of public events) and must
+     be covered by a redaction test.
    - Cash totals are never shown to others (R-RULE-13).
 9. **Buyout affordability.** A buyout is legal only if the seller's hand
    plus loans taken in the same decision covers the winning total.
@@ -337,7 +449,20 @@ Each item becomes a conformance or property test.
 13. **Turn start.** Interest is paid (forced loan, or default per unpaid $1),
     then Bank auctions are won, then actions follow. Winnings never pay this
     turn's interest. Tile containers are not seizable.
-14. **Agent side.** Use `requestId = decisionId` for every model run. The
-    server must not rely on it.
+14. **Agent side (Pi Durable).**
+    - Use `requestId = decisionId` for every model run. The server must
+      not rely on it.
+    - After a failed run (model error, `interrupted`, `restart_limit`),
+      queued inputs wait for the next input unless
+      `settings.afterFailedRun` is `"continue"`. Set it, or start the next
+      decision explicitly, so one failure does not silence the agent.
+    - A busy conversation queues later inputs behind a long run, which can
+      push them past their deadline. Before handing a decision to the
+      model, and when a run finishes, the agent re-reads its view. It
+      aborts or skips any run for a decision the server reports resolved,
+      and never queues a new decision behind a stale run.
+    - However the agent fails, the outcome degrades to the timeout defaults
+      ($0 bids, passes, the seller accepting). It never leaves the game
+      stuck, because the server's deadlines do not depend on the agent.
 15. **Out-of-turn decisions** (outbid re-placement, default choices) block
     the active player's next decision until they are resolved (R-PROTO-7).
