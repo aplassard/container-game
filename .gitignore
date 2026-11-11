@@ -1,0 +1,8 @@
+# TLC scratch output
+states/
+*.out
+*_TTrace_*
+*.bin
+# downloaded tools
+.cache/
+tla2tools.jar
