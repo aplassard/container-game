@@ -103,7 +103,9 @@ export function endTurn(draft: GameState): GameEvent[] {
  * The game-end sequence (pg. 18, R-RULE-15): no further turns and no interest; active Bank
  * auctions go to their holders (in turn order from the active player, R-BANK-4); then final
  * scoring (pg. 18-19). This is the seam where the Bank auction and final scoring work plugs in.
- * In this engine version no Bank auction can exist, and final scoring is not implemented yet.
+ * With auctions to resolve, the game will pass through phase "ending" while their bankPlacement
+ * decisions are open. In this engine version no Bank auction can exist, so the game goes straight
+ * from "playing" to "finished"; final scoring is not implemented yet.
  */
 export function endGame(draft: GameState): GameEvent[] {
   if (draft.bank.auctions.length > 0) {

@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { type GameState, resolve, validate } from "../src/index.js";
 import { configArb, seedArb } from "./arbitraries.js";
 import { playRandomGame, Rng, randomTurnChoice } from "./driver.js";
-import { deepFreeze } from "./helpers.js";
+import { deepFreeze } from "./fixtures.js";
 
 /** Some mid-game states, reached by random play. */
 const STATES: GameState[] = fc

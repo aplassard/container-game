@@ -53,4 +53,34 @@ describe("prng", () => {
       }),
     );
   });
+
+  it("draws every ordering of a 3-element shuffle equally often", () => {
+    const counts = new Map<string, number>();
+    let state = seedPrng(2026);
+    const draws = 30_000;
+    for (let i = 0; i < draws; i++) {
+      const drawn = shuffle(state, ["a", "b", "c"]);
+      state = drawn.state;
+      const key = drawn.value.join("");
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    expect([...counts.keys()].sort()).toEqual(["abc", "acb", "bac", "bca", "cab", "cba"]);
+    // Expected 5000 each, standard deviation about 65; a biased shuffle is off by hundreds.
+    for (const count of counts.values()) expect(Math.abs(count - draws / 6)).toBeLessThan(300);
+  });
+
+  it("is uniform for a bound that needs rejection sampling", () => {
+    // 2^32 mod 3*2^30 = 2^30, so plain modulo would put half the draws below 2^30, not a third.
+    const bound = 3 * 2 ** 30;
+    let state = seedPrng(99);
+    let low = 0;
+    const draws = 6000;
+    for (let i = 0; i < draws; i++) {
+      const drawn = randomInt(state, bound);
+      state = drawn.state;
+      expect(drawn.value).toBeLessThan(bound);
+      if (drawn.value < 2 ** 30) low += 1;
+    }
+    expect(Math.abs(low / draws - 1 / 3)).toBeLessThan(0.03);
+  });
 });

@@ -1,260 +1,235 @@
-import { describe, expect, it } from "vitest";
-import { createGame, resolve, UNAVAILABLE_MOVES, validate } from "../src/index.js";
+import { describe, it } from "vitest";
+import { createGame, type GameState, type SeizureLocation } from "../src/index.js";
 import {
-  counts,
-  deepFreeze,
-  expectRejected,
-  factory,
-  fixture,
-  harbor,
-  openId,
+  addAuction,
+  expectOnly,
+  expectValid,
+  game,
+  openOnly,
   player,
-  structuredCloneJson,
+  tileOf,
+  withContainerBid,
 } from "./helpers.js";
 
-describe("validate: decisions", () => {
-  it("rejects unknown and malformed decision ids", () => {
-    const state = fixture();
-    for (const id of [1, -1, 0.5, "0", null, {}, Number.NaN]) {
-      expectRejected(state, { kind: "endTurn" }, "is not open", id);
-    }
-    expect(validate(state, undefined, { kind: "endTurn" })).toEqual({
-      ok: false,
-      reason: "decision null is not open",
-    });
+describe("game phases", () => {
+  it("accepts a finished game with no open decisions", () => {
+    const state = openOnly(game());
+    state.phase = "finished";
+    expectValid(state);
   });
 
-  it("rejects decision kinds this engine version never opens", () => {
-    const state = fixture();
-    state.openDecisions = [{ id: 0, kind: "deliveryBid", player: 1 }];
-    expectRejected(
-      state,
-      { kind: "deliveryBid", amount: 0 },
-      "deliveryBid decisions are not available",
-    );
+  it("rejects a finished game with an open decision", () => {
+    const state = game();
+    state.phase = "finished";
+    expectOnly(state, "decisions");
   });
 
-  it("rejects a choice of another decision kind", () => {
-    const state = fixture();
-    expectRejected(
-      state,
-      { kind: "deliveryBid", amount: 3 },
-      "resolves a deliveryBid decision, but decision 0 is a turn decision",
-    );
-    expectRejected(
-      state,
-      { kind: "seller", action: "accept" },
-      "resolves a sellerDecision decision",
-    );
-    expectRejected(
-      state,
-      { kind: "bankPlacement", paymentOrder: [] },
-      "resolves a bankPlacement decision",
-    );
+  it("accepts the game-end sequence waiting for a Bank placement", () => {
+    const state = openOnly(withContainerBid(game()), { id: 1, kind: "bankPlacement", player: 2 });
+    state.phase = "ending";
+    expectValid(state);
+  });
+
+  it("rejects the game-end sequence with a turn decision or with nothing open", () => {
+    const withTurn = game();
+    withTurn.phase = "ending";
+    expectOnly(withTurn, "decisions");
+    const empty = openOnly(game());
+    empty.phase = "ending";
+    expectOnly(empty, "decisions");
   });
 });
 
-describe("the scope gate", () => {
-  it("has one entry per unavailable move", () => {
-    expect(UNAVAILABLE_MOVES).toHaveLength(5);
+describe("turn state", () => {
+  it("accepts Produce and Call Bank as the two actions", () => {
+    const state = game();
+    Object.assign(state.turn, { actionsUsed: 2, produced: true, calledBank: true });
+    expectValid(state);
   });
 
-  it("rejects Call Bank, loans and sailing to Container Island as not available", () => {
-    const state = fixture();
-    expectRejected(
-      state,
-      { kind: "callBank", lotKind: "container", lot: 0, cash: 1 },
-      "Call Bank is not available",
-    );
-    expectRejected(state, { kind: "takeLoan", count: 1 }, "taking a loan is not available");
-    expectRejected(state, { kind: "repayLoan", count: 1 }, "repaying a loan is not available");
-    player(state, 0).ship.location = "ocean";
-    expectRejected(
-      state,
-      { kind: "sail", to: "island" },
-      "Container Island (delivery auctions) is not available",
-    );
+  it("rejects Produce or Call Bank without a used action", () => {
+    const produced = game();
+    produced.turn.produced = true;
+    expectOnly(produced, "turn");
+    const both = game();
+    Object.assign(both.turn, { actionsUsed: 1, produced: true, calledBank: true });
+    expectOnly(both, "turn");
   });
 
-  it("rejects loans riding along with a move, and accepts loans: 0", () => {
-    const state = fixture();
-    expectRejected(
-      state,
-      { kind: "build", building: "warehouse", loans: 1 },
-      "taking loans with a move is not available",
-    );
-    expectRejected(
-      state,
-      { kind: "sail", to: { harbor: 1 }, purchase: { bought: harbor(), loans: 2 } },
-      "taking loans with a move is not available",
-    );
-    expect(validate(state, 0, { kind: "build", building: "warehouse", loans: 0 })).toEqual({
-      ok: true,
+  it("rejects actions taken before the actions step", () => {
+    const state = openOnly(game(), {
+      id: 1,
+      kind: "seizure",
+      player: 2,
+      defaulter: 0,
+      locations: ["factory"],
     });
-    expectRejected(
-      state,
-      { kind: "build", building: "warehouse", loans: -1 },
-      "must not be negative",
-    );
-    expectRejected(state, { kind: "build", building: "warehouse", loans: 0.5 }, "whole number");
+    player(state, 0).loans = 2;
+    Object.assign(state.turn, { step: "interest", actionsUsed: 1 });
+    expectOnly(state, "turn");
+  });
+
+  it("rejects a turn decision before the actions step", () => {
+    const state = game();
+    state.turn.step = "bankAuctions";
+    expectOnly(state, "decisions");
+  });
+
+  it("rejects Call Bank in a turn that won a Bank auction", () => {
+    const state = game();
+    Object.assign(state.turn, { actionsUsed: 1, calledBank: true, wonBankAuction: true });
+    expectOnly(state, "turn");
+  });
+
+  it("rejects one player holding both bid tiles (5 players)", () => {
+    const state = createGame({ players: 5, length: "short", seed: 4 });
+    const p = player(state, 1);
+    const color = p.factories[0] ?? "red";
+    p.factoryLots[1][color] -= 1;
+    p.reserveTokens.factory[1] = 1;
+    const containers = tileOf();
+    containers.factory[1][color] = 1;
+    addAuction(state, { lotKind: "cash", lot: 0, holder: 1, containers });
+    p.cash -= 2;
+    addAuction(state, { lotKind: "container", lot: 0, holder: 1, cash: 2 });
+    expectOnly(state, "bankAuctions");
+    const ok = state.bank.auctions[1];
+    if (ok) ok.holder = 2;
+    player(state, 2).cash -= 2;
+    p.cash += 2;
+    expectValid(state);
   });
 });
 
-describe("validate: choice shapes", () => {
-  const state = fixture();
-  const cases: [string, unknown, string][] = [
-    ["a non-object", "endTurn", "must be an object"],
-    ["an array", [], "must be an object"],
-    ["null", null, "must be an object"],
-    ["no kind", {}, "choice.kind is missing"],
-    ["an unknown kind", { kind: "teleport" }, 'unknown turn choice kind "teleport"'],
-    ["a numeric kind", { kind: 3 }, "unknown turn choice kind 3"],
-    ["an inherited kind", { kind: "toString" }, "unknown turn choice kind"],
-    ["an extra field", { kind: "endTurn", reasoning: "x" }, 'unexpected field "reasoning"'],
-    [
-      "an unknown colour",
-      { kind: "build", building: "factory", color: "purple" },
-      "choice.color must be one of",
-    ],
-    ["a missing colour", { kind: "build", building: "factory" }, "choice.color is missing"],
-    [
-      "a colour on a warehouse",
-      { kind: "build", building: "warehouse", color: "red" },
-      "only for building a factory",
-    ],
-    ["an unknown building", { kind: "build", building: "castle" }, "choice.building must be"],
-    [
-      "colors not an array",
-      { kind: "produce", colors: "red", factoryLots: factory() },
-      "choice.colors must be an array",
-    ],
-    [
-      "a repeated colour",
-      { kind: "produce", colors: ["red", "red"], factoryLots: factory() },
-      "lists red twice",
-    ],
-    [
-      "too few lots",
-      { kind: "produce", colors: [], factoryLots: [counts(), counts()] },
-      "exactly 4 lots, got 2",
-    ],
-    [
-      "too many lots",
-      { kind: "reprice", district: "harbor", lots: [...harbor(), counts()] },
-      "exactly 5 lots, got 6",
-    ],
-    [
-      "a negative count",
-      { kind: "reprice", district: "factory", lots: factory({ 0: { red: -1 } }) },
-      "must not be negative",
-    ],
-    [
-      "a fractional count",
-      { kind: "reprice", district: "factory", lots: factory({ 0: { red: 0.5 } }) },
-      "whole number",
-    ],
-    [
-      "a huge count",
-      { kind: "reprice", district: "factory", lots: factory({ 0: { red: 1e12 } }) },
-      "too large",
-    ],
-    [
-      "an infinite count",
-      { kind: "reprice", district: "factory", lots: factory({ 0: { red: Infinity } }) },
-      "whole number",
-    ],
-    [
-      "a string count",
-      {
-        kind: "reprice",
-        district: "factory",
-        lots: factory({ 0: { red: "1" as unknown as number } }),
-      },
-      "whole number",
-    ],
-    [
-      "an unknown colour key",
-      { kind: "reprice", district: "factory", lots: [{ purple: 1 }, {}, {}, {}] },
-      'unexpected field "purple"',
-    ],
-    [
-      "a lot that is not an object",
-      { kind: "reprice", district: "factory", lots: [1, {}, {}, {}] },
-      "lots[0] must be an object",
-    ],
-    [
-      "an unknown district",
-      { kind: "reprice", district: "ship", lots: factory() },
-      "choice.district must be",
-    ],
-    ["an unknown destination", { kind: "sail", to: "moon" }, "choice.to must be"],
-    [
-      "a harbor with a bad id",
-      { kind: "sail", to: { harbor: "1" } },
-      "choice.to.harbor must be a whole number",
-    ],
-    [
-      "a harbor with an extra field",
-      { kind: "sail", to: { harbor: 1, x: 1 } },
-      'unexpected field "x"',
-    ],
-    ["a Bank sail without load", { kind: "sail", to: "bank" }, "choice.load is missing"],
-    [
-      "a purchase on an ocean sail",
-      { kind: "sail", to: "ocean", purchase: {} },
-      'unexpected field "purchase"',
-    ],
-    [
-      "a purchase without bought",
-      { kind: "sail", to: { harbor: 1 }, purchase: {} },
-      "choice.purchase.bought is missing",
-    ],
-    [
-      "a purchase seller with a negative id",
-      { kind: "factoryPurchase", from: -1, bought: factory(), harborLots: harbor() },
-      "must not be negative",
-    ],
-  ];
-  for (const [name, choice, reason] of cases) {
-    it(`rejects ${name}`, () => {
-      expectRejected(state, choice, reason);
-    });
+describe("bankPlacement decisions", () => {
+  it("accepts the container-tile holder at its turn start", () => {
+    const state = openOnly(withContainerBid(game()), { id: 1, kind: "bankPlacement", player: 2 });
+    Object.assign(state.turn, { activePlayer: 2, step: "bankAuctions" });
+    expectValid(state);
+  });
+
+  it("rejects an owner without the container bid tile", () => {
+    const state = openOnly(game(), { id: 1, kind: "bankPlacement", player: 0 });
+    state.turn.step = "bankAuctions";
+    expectOnly(state, "decisions");
+  });
+
+  it("rejects the holder outside its turn start", () => {
+    const state = openOnly(withContainerBid(game()), { id: 1, kind: "bankPlacement", player: 2 });
+    state.turn.step = "bankAuctions"; // player 0's turn start, not player 2's
+    expectOnly(state, "decisions");
+  });
+});
+
+describe("seizure decisions", () => {
+  /** Player 0 defaults with 2 loans; player 2, on its right, decides. */
+  function seizure(locations: SeizureLocation[]): GameState {
+    const state = openOnly(game(), { id: 1, kind: "seizure", player: 2, defaulter: 0, locations });
+    player(state, 0).loans = 2;
+    state.turn.step = "interest";
+    return state;
   }
+
+  it("accepts seizures in pg. 17 order, re-evaluated after each one", () => {
+    expectValid(seizure(["factory"]));
+    const state = seizure(["scoringArea", "factory"]);
+    state.supply.containers.white -= 1;
+    player(state, 0).scoringArea.white = 1;
+    expectValid(state);
+  });
+
+  it("rejects locations out of pg. 17 order or beyond what is there", () => {
+    const outOfOrder = seizure(["factory", "scoringArea"]);
+    outOfOrder.supply.containers.white -= 1;
+    player(outOfOrder, 0).scoringArea.white = 1;
+    expectOnly(outOfOrder, "decisions");
+    expectOnly(seizure(["factory", "factory"]), "decisions");
+    expectOnly(seizure(["ship"]), "decisions");
+    expectOnly(seizure([]), "decisions");
+  });
+
+  it("does not count tile containers as seizable (R-RULE-12d)", () => {
+    const state = openOnly(withContainerBid(game()), {
+      id: 1,
+      kind: "seizure",
+      player: 1,
+      defaulter: 2,
+      locations: ["factory"],
+    });
+    player(state, 2).loans = 2;
+    Object.assign(state.turn, { activePlayer: 2, step: "interest" });
+    expectOnly(state, "decisions");
+  });
+
+  it("rejects a defaulter below the loan limit, or an owner not on its right", () => {
+    const noLoans = seizure(["factory"]);
+    player(noLoans, 0).loans = 1;
+    expectOnly(noLoans, "decisions");
+    const wrongOwner = seizure(["factory"]);
+    const d = wrongOwner.openDecisions[0];
+    if (d) d.player = 1;
+    expectOnly(wrongOwner, "decisions");
+  });
+
+  it("rejects the reviewer probe: no loans, owned by the defaulter itself", () => {
+    const state = seizure(["factory"]);
+    player(state, 0).loans = 0;
+    const d = state.openDecisions[0];
+    if (d) d.player = 0;
+    expectOnly(state, "decisions");
+  });
+
+  it("rejects a seizure outside the defaulter's interest step", () => {
+    const state = seizure(["factory"]);
+    state.turn.step = "actions";
+    expectOnly(state, "decisions");
+  });
 });
 
-describe("resolve", () => {
-  it("never mutates its input (deep-frozen) and shares nothing with the caller's choice", () => {
-    const state = deepFreeze(fixture());
-    const choice = { kind: "produce", colors: ["red"], factoryLots: factory({ 1: { red: 2 } }) };
-    const result = resolve(state, 0, choice);
-    choice.factoryLots[1].red = 99;
-    expect(player(result.state, 0).factoryLots[1].red).toBe(2);
-    const produced = result.events.find((e) => e.type === "produced");
-    if (produced?.type !== "produced") throw new Error("no produced event");
-    produced.factoryLots[1].red = 77;
-    expect(player(result.state, 0).factoryLots[1].red).toBe(2);
+describe("returnPlacement decisions", () => {
+  /** Player 1 was outbid in player 0's turn; its red container is back in harbor lot $2. */
+  function returned(): GameState {
+    const state = game();
+    state.supply.containers.red -= 1;
+    player(state, 1).harborLots[0].red = 1;
+    const back = tileOf();
+    back.harbor[0].red = 1;
+    return openOnly(state, { id: 1, kind: "returnPlacement", player: 1, returned: back });
+  }
+
+  it("accepts the outbid player with the returned containers in its lots", () => {
+    expectValid(returned());
   });
 
-  it("is deterministic", () => {
-    const state = fixture();
-    const choice = { kind: "sail", to: { harbor: 2 } };
-    expect(resolve(state, 0, choice)).toEqual(resolve(structuredCloneJson(state), 0, choice));
+  it("rejects returned containers that are not in the owner's lots", () => {
+    const state = returned();
+    player(state, 1).harborLots[0].red = 0;
+    player(state, 1).harborLots[1].red = 1;
+    expectOnly(state, "decisions");
   });
 
-  it("tags every event as public and records no choice in decisionResolved", () => {
-    const { events } = resolve(fixture(), 0, { kind: "build", building: "warehouse" });
-    for (const e of events) expect(e.visibility).toEqual({ to: "all" });
-    expect(events[0]).toEqual({
-      type: "decisionResolved",
-      decisionId: 0,
-      player: 0,
-      visibility: { to: "all" },
+  it("rejects the active player as owner, or nothing returned", () => {
+    const own = returned();
+    own.turn.activePlayer = 1;
+    expectOnly(own, "decisions");
+    const nothing = openOnly(game(), {
+      id: 1,
+      kind: "returnPlacement",
+      player: 1,
+      returned: tileOf(),
     });
+    expectOnly(nothing, "decisions");
   });
+});
 
-  it("works from createGame", () => {
-    const state = createGame({ players: 4, length: "short", seed: 3 });
-    const next = resolve(state, openId(state), { kind: "endTurn" }).state;
-    expect(next.turn.activePlayer).toBe((state.firstPlayer + 1) % 4);
+describe("decision bookkeeping", () => {
+  it("rejects duplicate ids and owners who are not players", () => {
+    expectOnly(
+      openOnly(game(), { id: 1, kind: "turn", player: 0 }, { id: 1, kind: "turn", player: 0 }),
+      "decisions",
+    );
+    const state = game();
+    state.openDecisions = [{ id: 0, kind: "turn", player: 7 }];
+    expectOnly(state, "decisions");
   });
 });

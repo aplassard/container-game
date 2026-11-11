@@ -18,6 +18,7 @@ import {
   ONCE_PER_TURN_ACTIONS,
   SCORING_CARDS,
   SCORING_VALUES,
+  SEIZURE_ORDER,
   SETUP_TABLE,
   SHIP_CAPACITY,
   STARTING_CASH,
@@ -115,5 +116,49 @@ describe("rules tables", () => {
     expect(LEFTOVER_VALUE).toEqual({ ship: 3, holdingArea: 3, harbor: 2, factory: 0 });
     expect(ACTIONS_PER_TURN).toBe(2);
     expect([...ONCE_PER_TURN_ACTIONS]).toEqual(["produce", "callBank"]);
+  });
+});
+
+describe("rules data is frozen", () => {
+  const tables = {
+    COLORS,
+    FACTORY_LOT_PRICES,
+    HARBOR_LOT_PRICES,
+    FACTORY_BUILD_COSTS,
+    WAREHOUSE_BUILD_COSTS,
+    BANK_STARTING_CASH_LOTS,
+    BANK_STARTING_CONTAINER_LOTS,
+    LEFTOVER_VALUE,
+    SCORING_VALUES,
+    SCORING_CARDS,
+    SETUP_TABLE,
+    ONCE_PER_TURN_ACTIONS,
+    SEIZURE_ORDER,
+  };
+
+  function expectDeepFrozen(value: unknown, path: string): void {
+    if (typeof value !== "object" || value === null) return;
+    expect(Object.isFrozen(value), path).toBe(true);
+    for (const [key, item] of Object.entries(value)) expectDeepFrozen(item, `${path}.${key}`);
+  }
+
+  it.each(Object.entries(tables))("%s", (name, table) => {
+    expectDeepFrozen(table, name);
+  });
+
+  it("throws on an attempt to change a table", () => {
+    expect(() => {
+      (SETUP_TABLE[3].containersPerColor as { short: number }).short = 99;
+    }).toThrow(TypeError);
+    expect(() => {
+      (SCORING_CARDS[0] as { ten: string }).ten = "red";
+    }).toThrow(TypeError);
+    expect(SETUP_TABLE[3].containersPerColor.short).toBe(9);
+  });
+});
+
+describe("seizure order", () => {
+  it("is scoring area, ship, holding area, harbor, factory (pg. 17)", () => {
+    expect([...SEIZURE_ORDER]).toEqual(["scoringArea", "ship", "holdingArea", "harbor", "factory"]);
   });
 });

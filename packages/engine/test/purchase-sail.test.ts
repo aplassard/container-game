@@ -16,7 +16,7 @@ import {
   player,
   setBuildings,
   setCash,
-} from "./helpers.js";
+} from "./fixtures.js";
 
 /** Player 1 has 2 green at $1 and 1 green at $4; player 0 has 3 warehouses. */
 function purchaseFixture() {

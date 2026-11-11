@@ -20,7 +20,7 @@ import {
   playAll,
   player,
   setSupply,
-} from "./helpers.js";
+} from "./fixtures.js";
 
 const END = { kind: "endTurn" } as const;
 const WAREHOUSE = { kind: "build", building: "warehouse" } as const;

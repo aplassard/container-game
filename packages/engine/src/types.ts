@@ -50,7 +50,7 @@ export interface PlayerState {
   /** Cash in hand. Excludes cash on a bid tile and delivery escrow (R-BANK-2, R-AUC-1). Secret. */
   cash: number;
   /** Id of the dealt final scoring card (SCORING_CARDS). Secret. */
-  scoringCard: number;
+  scoringCard: ScoringCardId;
   /** Factory colours in build order; slot i cost FACTORY_BUILD_COSTS[i]. */
   factories: Color[];
   warehouses: number;
@@ -124,7 +124,7 @@ export interface DeliveryBidder {
   player: PlayerId;
   /** Sealed initial bid; null until the bidder's decision is resolved. */
   bid: number | null;
-  /** Sealed runoff addition; null unless the bidder is in the runoff and has resolved it. */
+  /** Sealed runoff addition; null unless the bidder is a runoff bidder and has resolved it. */
   runoffBid: number | null;
   /** Cash moved out of hand by the accepted bids: always bid + runoffBid (R-AUC-1). */
   escrow: number;
@@ -132,17 +132,29 @@ export interface DeliveryBidder {
 
 /**
  * A delivery auction in progress (pg. 15-16). The containers stay on the seller's ship until
- * settlement. `finalists` are the bidders tied for the highest initial bid (runoff) or still tied
- * after it (seller picks), empty while bidding.
+ * settlement, and the auction ends with it: `delivery` is null outside an auction.
+ *
+ * - `bidding`: every opponent has an open `deliveryBid` decision until its `bid` is set.
+ *   `runoffBidders` and `finalists` are empty.
+ * - `runoff`: every bid is set and at least 2 bidders tied for the highest one. `runoffBidders`
+ *   is exactly that tie (pg. 16, R-RULE-5c); each has an open `runoffBid` decision until its
+ *   `runoffBid` is set. `finalists` is empty.
+ * - `sellerDecision`: every bid (and every runoff bid) is set. `finalists` is exactly the bidders
+ *   with the highest total (bid + runoffBid): one entry means the winner is known; several mean
+ *   the runoff left a tie and the seller picks among them. `runoffBidders` is empty when there
+ *   was no runoff, in which case `finalists` has one entry.
  */
 export interface DeliveryAuctionState {
   seller: PlayerId;
   phase: "bidding" | "runoff" | "sellerDecision";
   bidders: DeliveryBidder[];
+  /** Bidders who took part in the runoff; empty if there was none (yet). */
+  runoffBidders: PlayerId[];
+  /** Bidders with the highest total; set only in the `sellerDecision` phase. */
   finalists: PlayerId[];
 }
 
-/** Seizure locations in default order (pg. 17). */
+/** Where a default seizes a container from (pg. 17); the order is `SEIZURE_ORDER`. */
 export type SeizureLocation = "scoringArea" | "ship" | "holdingArea" | "harbor" | "factory";
 
 export interface DecisionBase {
@@ -178,9 +190,11 @@ export interface ReturnPlacementDecision extends DecisionBase {
   returned: TileContainers;
 }
 /**
- * In a default, the player on the defaulter's right picks the seized containers (R-RULE-12c).
- * `locations` is the location of each seized container in order; it depends only on counts, so
- * the engine knows it in advance (pg. 17 re-evaluates the list after each seizure).
+ * In a default, the player on the defaulter's right (the previous seat, R-RULE-1) picks the seized
+ * containers (R-RULE-12c). The defaulter is the active player, in the interest step, at the loan
+ * limit (R-RULE-12a). `locations` is the location of each seized container in order: each is the
+ * first location in pg. 17 order (`SEIZURE_ORDER`) still holding a seizable container after the
+ * earlier seizures. It depends only on counts, so the engine knows it in advance.
  */
 export interface SeizureDecision extends DecisionBase {
   kind: "seizure";
@@ -188,12 +202,12 @@ export interface SeizureDecision extends DecisionBase {
   locations: SeizureLocation[];
 }
 /**
- * The Bank auction winner orders the paid containers into the Bank container lots (pg. 15,
- * R-RULE-8g). The containers stay on the bid tile until this is resolved.
+ * The Bank auction winner orders the containers of its bid into the Bank container lots (pg. 15,
+ * R-RULE-8g). The containers are those on the container bid tile the owner holds; they stay there
+ * until this is resolved. Open at the owner's turn start (step `bankAuctions`) or at game end.
  */
 export interface BankPlacementDecision extends DecisionBase {
   kind: "bankPlacement";
-  containers: ColorCounts;
 }
 
 export type Decision =
@@ -332,15 +346,21 @@ export interface ChoiceByDecisionKind {
   bankPlacement: BankPlacementChoice;
 }
 
-/** Who may see an event: everyone, or one player only (R-RULE-13, R-AUC-7). */
+/**
+ * Who may see an event: everyone, or one player only (R-RULE-13, R-AUC-7).
+ *
+ * Rule for every event: an event visible `{ to: "all" }` never contains a player's cash in hand,
+ * scoring card, or an unrevealed delivery or runoff bid or escrow amount (specs/README.md
+ * obligation 8). Such values go only in events visible to the one player they belong to. That is
+ * why `decisionResolved` carries no choice: what a choice did is told by the events that follow
+ * it, each with its own visibility.
+ */
 export type Visibility = { to: "all" } | { to: "player"; player: PlayerId };
 
 /**
  * What happened, for the event log, the UI animations and the agents' context. Besides the two
- * decision events, every state change has a semantic event: `decisionResolved` does not carry the
- * choice, so the semantic events are the record of what happened. A public event never contains a
- * player's cash in hand, scoring card or unrevealed bid; cash transfers (wages, prices, build
- * costs) are public (R-RULE-13).
+ * decision events, every state change has a semantic event. Cash transfers (wages, prices, build
+ * costs) are public at the table (R-RULE-13); cash-in-hand totals are not.
  */
 export type GameEventBody =
   | { type: "decisionOpened"; decision: Decision }
@@ -385,7 +405,12 @@ export type GameEvent = GameEventBody & { visibility: Visibility };
 /** mulberry32 state: one unsigned 32-bit integer. */
 export type PrngState = number;
 
-export type GamePhase = "playing" | "finished";
+/**
+ * `playing`: turns are being taken. `ending`: the game-end sequence (pg. 18, R-RULE-15) is
+ * resolving active Bank auctions, so only `bankPlacement` decisions are open. `finished`: final
+ * scoring is done and nothing is open.
+ */
+export type GamePhase = "playing" | "ending" | "finished";
 
 export interface GameState {
   config: GameConfig;
@@ -403,8 +428,10 @@ export interface GameState {
   prng: PrngState;
 }
 
+export type ScoringCardId = 1 | 2 | 3 | 4 | 5;
+
 export interface ScoringCard {
-  id: number;
+  id: ScoringCardId;
   ten: Color;
   /** Scores $10 each if the scoring area held all 5 colours before the discard, else $5 (pg. 18). */
   twoValue: Color;

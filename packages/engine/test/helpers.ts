@@ -1,46 +1,40 @@
-// Hand-built states and assertions for the decision-loop tests. Every `give*` helper moves the
-// difference from or to the supply, so the states it builds keep every invariant.
-
 import { expect } from "vitest";
 import {
+  type BankAuction,
   type Color,
-  type ColorCounts,
   checkInvariants,
   createGame,
-  emptyCounts,
   emptyFactoryLots,
   emptyHarborLots,
-  type FactoryLots,
-  type GameEvent,
+  findViolations,
   type GameState,
-  type HarborLots,
-  IllegalMoveError,
+  type InvariantName,
+  InvariantViolation,
   type PlayerState,
-  resolve,
-  validate,
+  type TileContainers,
 } from "../src/index.js";
 
-export const COLOR_LIST: readonly Color[] = ["red", "yellow", "green", "blue", "white"];
-
-export function counts(partial: Partial<ColorCounts> = {}): ColorCounts {
-  return { ...emptyCounts(), ...partial };
-}
-
-/** Factory lots from a sparse map: `factory({ 1: { red: 2 } })` puts 2 red in the $2 lot. */
-export function factory(
-  partial: Partial<Record<0 | 1 | 2 | 3, Partial<ColorCounts>>> = {},
-): FactoryLots {
-  const lots = emptyFactoryLots();
-  for (const [i, c] of Object.entries(partial)) lots[Number(i)] = counts(c);
-  return lots;
-}
-
-export function harbor(
-  partial: Partial<Record<0 | 1 | 2 | 3 | 4, Partial<ColorCounts>>> = {},
-): HarborLots {
-  const lots = emptyHarborLots();
-  for (const [i, c] of Object.entries(partial)) lots[Number(i)] = counts(c);
-  return lots;
+/**
+ * A 3-player game in player 0's turn; player 0 has a red factory, player 1 green, player 2 blue,
+ * each with one container of that colour in its $2 factory lot.
+ */
+export function game(): GameState {
+  const state = createGame({ players: 3, length: "standard", seed: 11 });
+  const colors: Color[] = ["red", "green", "blue"];
+  state.players.forEach((p, i) => {
+    const color = colors[i] ?? "red";
+    const old = p.factories[0] ?? "red";
+    state.supply.factories[old] += 1;
+    state.supply.factories[color] -= 1;
+    state.supply.containers[old] += 1;
+    state.supply.containers[color] -= 1;
+    p.factories = [color];
+    p.factoryLots = emptyFactoryLots();
+    p.factoryLots[1][color] = 1;
+  });
+  state.turn.activePlayer = 0;
+  state.openDecisions = [{ id: 0, kind: "turn", player: 0 }];
+  return state;
 }
 
 export function player(state: GameState, id: number): PlayerState {
@@ -49,137 +43,83 @@ export function player(state: GameState, id: number): PlayerState {
   return p;
 }
 
-function totals(lots: readonly ColorCounts[]): ColorCounts {
-  const t = emptyCounts();
-  for (const lot of lots) for (const c of COLOR_LIST) t[c] += lot[c];
-  return t;
+export function violated(state: GameState): InvariantName[] {
+  return [...new Set(findViolations(state).map((v) => v.invariant))].sort();
 }
 
-/** Replaces a container location, moving the colour differences from/to the supply. */
-function swap(state: GameState, before: ColorCounts, after: ColorCounts): void {
-  for (const c of COLOR_LIST) state.supply.containers[c] -= after[c] - before[c];
+export function expectValid(state: GameState): void {
+  expect(findViolations(state)).toEqual([]);
 }
 
-export function giveFactoryLots(state: GameState, id: number, lots: FactoryLots): void {
-  const p = player(state, id);
-  swap(state, totals(p.factoryLots), totals(lots));
-  p.factoryLots = lots;
+export function expectOnly(state: GameState, ...names: InvariantName[]): void {
+  expect(violated(state)).toEqual([...names].sort());
+  expect(() => checkInvariants(state)).toThrow(InvariantViolation);
 }
 
-export function giveHarborLots(state: GameState, id: number, lots: HarborLots): void {
-  const p = player(state, id);
-  swap(state, totals(p.harborLots), totals(lots));
-  p.harborLots = lots;
+export function tileOf(): TileContainers {
+  return { factory: emptyFactoryLots(), harbor: emptyHarborLots() };
 }
 
-export function giveCargo(state: GameState, id: number, cargo: Partial<ColorCounts>): void {
-  const p = player(state, id);
-  swap(state, p.ship.cargo, counts(cargo));
-  p.ship.cargo = counts(cargo);
+export function addAuction(state: GameState, auction: BankAuction): void {
+  state.bank.auctionTokens -= 1;
+  state.bank.auctions.push(auction);
 }
 
-export function giveHolding(state: GameState, id: number, holding: Partial<ColorCounts>): void {
-  const p = player(state, id);
-  swap(state, p.holdingArea, counts(holding));
-  p.holdingArea = counts(holding);
-}
-
-export function setCash(state: GameState, id: number, cash: number): void {
-  const p = player(state, id);
-  state.supply.cash -= cash - p.cash;
-  p.cash = cash;
-}
-
-/** Sets a player's factories (taking them from the supply) and warehouse count. */
-export function setBuildings(
-  state: GameState,
-  id: number,
-  factories: Color[],
-  warehouses = 1,
-): void {
-  const p = player(state, id);
-  for (const c of p.factories) state.supply.factories[c] += 1;
-  for (const c of factories) state.supply.factories[c] -= 1;
-  p.factories = [...factories];
-  state.supply.warehouses -= warehouses - p.warehouses;
-  p.warehouses = warehouses;
-}
-
-/** Leaves exactly `n` containers of `color` in the supply (the rest go to a Bank container lot). */
-export function setSupply(state: GameState, color: Color, n: number): void {
-  const moved = state.supply.containers[color] - n;
-  state.supply.containers[color] = n;
-  state.bank.containerLots[2][color] += moved;
-}
-
-/**
- * A 3-player standard game where player 0 is first and owns a red factory, player 1 green and
- * player 2 blue, each with 1 container in the $2 factory lot, $20 cash and 1 warehouse.
- */
-export function fixture(): GameState {
-  const state = createGame({ players: 3, length: "standard", seed: 11 });
-  const colors: Color[] = ["red", "green", "blue"];
-  colors.forEach((color, id) => {
-    setBuildings(state, id, [color]);
-    giveFactoryLots(state, id, factory({ 1: { [color]: 1 } }));
-  });
-  state.firstPlayer = 0;
-  state.turn.activePlayer = 0;
-  state.openDecisions = [{ id: 0, kind: "turn", player: 0 }];
-  checkInvariants(state);
+/** Player 2 bids its blue factory container (lot $2) on cash lot III. */
+export function withContainerBid(state: GameState): GameState {
+  const p = player(state, 2);
+  p.factoryLots[1].blue -= 1;
+  p.reserveTokens.factory[1] = 1;
+  const containers = tileOf();
+  containers.factory[1].blue = 1;
+  addAuction(state, { lotKind: "cash", lot: 2, holder: 2, containers });
   return state;
 }
 
-export function openId(state: GameState): number {
-  const [decision] = state.openDecisions;
-  if (!decision) throw new Error("no open decision");
-  return decision.id;
+/** Replaces every open decision with `decisions` and moves the id counter past them. */
+export function openOnly(state: GameState, ...decisions: GameState["openDecisions"]): GameState {
+  state.openDecisions = decisions;
+  state.nextDecisionId = Math.max(0, ...decisions.map((d) => d.id)) + 1;
+  return state;
 }
 
-/** Resolves the open decision; the choice must be legal. Checks invariants on the result. */
-export function play(state: GameState, choice: unknown): { state: GameState; events: GameEvent[] } {
-  const id = openId(state);
-  const verdict = validate(state, id, choice);
-  if (!verdict.ok) throw new Error(`expected a legal choice, got: ${verdict.reason}`);
-  const result = resolve(deepFreeze(structuredCloneJson(state)), id, choice);
-  checkInvariants(result.state);
-  return result;
+/**
+ * Player 0, made active, has sailed 2 white containers to Container Island; every opponent has an
+ * open delivery bid decision.
+ */
+export function withDelivery(state: GameState): GameState {
+  const seller = player(state, 0);
+  state.supply.containers.white -= 2;
+  seller.ship = { location: "island", cargo: { ...seller.ship.cargo, white: 2 } };
+  state.turn.activePlayer = 0;
+  const opponents = state.players.slice(1).map((p) => p.id);
+  state.delivery = {
+    seller: 0,
+    phase: "bidding",
+    bidders: opponents.map((id) => ({ player: id, bid: null, runoffBid: null, escrow: 0 })),
+    runoffBidders: [],
+    finalists: [],
+  };
+  return openOnly(
+    state,
+    ...opponents.map((id) => ({ id, kind: "deliveryBid" as const, player: id })),
+  );
 }
 
-/** Plays a sequence of choices from `state`. */
-export function playAll(state: GameState, choices: unknown[]): GameState {
-  return choices.reduce<GameState>((s, c) => play(s, c).state, state);
-}
-
-/** The choice is rejected by validate with a reason matching `reason`, resolve throws, nothing changes. */
-export function expectRejected(
+/**
+ * Sets the delivery bids (players 1, 2, ... in order) and runoff bids, escrowing each from hand.
+ * `null` leaves a bid unmade.
+ */
+export function setBids(
   state: GameState,
-  choice: unknown,
-  reason: string | RegExp,
-  decisionId: unknown = openId(state),
-): void {
-  const before = structuredCloneJson(state);
-  const verdict = validate(state, decisionId, choice);
-  expect(verdict.ok).toBe(false);
-  if (verdict.ok) return;
-  if (typeof reason === "string") expect(verdict.reason).toContain(reason);
-  else expect(verdict.reason).toMatch(reason);
-  expect(() => resolve(state, decisionId, choice)).toThrow(IllegalMoveError);
-  expect(state).toEqual(before);
-}
-
-export function structuredCloneJson<T>(value: T): T {
-  return JSON.parse(JSON.stringify(value)) as T;
-}
-
-export function deepFreeze<T>(value: T): T {
-  if (typeof value === "object" && value !== null && !Object.isFrozen(value)) {
-    Object.freeze(value);
-    for (const item of Object.values(value)) deepFreeze(item);
-  }
-  return value;
-}
-
-export function eventTypes(events: GameEvent[]): string[] {
-  return events.map((e) => e.type);
+  bids: readonly (number | null)[],
+  runoffBids: readonly (number | null)[] = [],
+): GameState {
+  state.delivery?.bidders.forEach((b, i) => {
+    b.bid = bids[i] ?? null;
+    b.runoffBid = runoffBids[i] ?? null;
+    b.escrow = (b.bid ?? 0) + (b.runoffBid ?? 0);
+    player(state, b.player).cash -= b.escrow;
+  });
+  return state;
 }

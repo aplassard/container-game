@@ -12,7 +12,7 @@ import {
 } from "../src/index.js";
 import { configArb, seedArb } from "./arbitraries.js";
 import { everyCandidateChoice, playRandomGame, Rng } from "./driver.js";
-import { COLOR_LIST, fixture, openId, player, structuredCloneJson } from "./helpers.js";
+import { COLOR_LIST, fixture, openId, player, structuredCloneJson } from "./fixtures.js";
 
 /** Choices that legalMoves says are unavailable: each must be rejected. */
 function excludedChoices(state: GameState): TurnChoice[] {

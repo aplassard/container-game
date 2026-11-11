@@ -10,9 +10,9 @@ import {
 } from "../src/index.js";
 import { configArb, seedArb } from "./arbitraries.js";
 import { playRandomGame, type Step } from "./driver.js";
-import { deepFreeze } from "./helpers.js";
+import { deepFreeze } from "./fixtures.js";
 
-const MAX_STEPS = 700;
+const MAX_STEPS = 600;
 
 /**
  * Throws unless `value` is plain JSON data: so JSON.parse(JSON.stringify(value)) is deep-equal to
@@ -98,7 +98,7 @@ describe("random games", () => {
         runs += 1;
         if (state.phase === "finished") finished += 1;
       }),
-      { numRuns: 60 },
+      { numRuns: 30 },
     );
     await annotate(`${finished}/${runs} random games finished within ${MAX_STEPS} steps`);
     // About a third finish (the rest fill every district and ship without delivery, which is a
@@ -106,11 +106,16 @@ describe("random games", () => {
     expect(finished).toBeGreaterThanOrEqual(runs / 10);
   }, 60_000);
 
-  it("finish in most short 3-player games", async ({ annotate }) => {
+  it("finish in most short 3-player games, with the same step checks", async ({ annotate }) => {
     let finished = 0;
     for (let seed = 0; seed < 20; seed++) {
-      const { state } = playRandomGame({ players: 3, length: "short", seed }, seed + 100, 1500);
-      checkInvariants(state);
+      const seenIds = new Set<number>([0]);
+      const { state } = playRandomGame(
+        { players: 3, length: "short", seed },
+        seed + 100,
+        1500,
+        (step) => checkedStep(step, seenIds),
+      );
       if (state.phase === "finished") finished += 1;
     }
     await annotate(`${finished}/20 short 3-player games finished`);

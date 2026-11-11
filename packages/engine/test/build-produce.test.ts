@@ -13,7 +13,7 @@ import {
   setBuildings,
   setCash,
   setSupply,
-} from "./helpers.js";
+} from "./fixtures.js";
 
 describe("Build", () => {
   it("builds a factory: pays the next slot cost to the supply and takes the factory", () => {
