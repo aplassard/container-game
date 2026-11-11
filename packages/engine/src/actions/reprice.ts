@@ -1,4 +1,5 @@
 // Reprice action (pg. 10): rearrange the containers of one district among its lots (R-RULE-11).
+// Moving nothing, or repricing an empty district, is a legal wasted action (R-RULE-35).
 
 import { playerAt } from "../board.js";
 import { countsEqual, describeCounts, lotTotals } from "../lots.js";

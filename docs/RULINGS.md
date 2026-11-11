@@ -623,6 +623,13 @@ See R-RULE-26 (purchases) and R-RULE-8a (Bank bids). Delivery bids may be $0 (R-
 - **Status:** Settled.
 - **Ruling:** A bid tile is won only at its holder's own turn start (pg. 14–15), or at game end (R-RULE-15). This is modelled in `WinAuction`.
 
+### R-RULE-35: A Reprice that moves nothing
+- **Question:** Is a Reprice legal if it leaves every container where it is, or if the chosen district is empty?
+- **Rulebook:** "Choose 1 district on your board. Rearrange any number of your containers in that district to set new prices for them." (pg. 10)
+- **Status:** Settled by the rulebook ("any number" includes zero).
+- **Ruling:** Legal. It uses one action and changes nothing. The arrangement must hold exactly the district's containers.
+- **Rationale:** Like passing (R-RULE-25), a wasted action gives no advantage.
+
 ---
 
 ## Rules data
