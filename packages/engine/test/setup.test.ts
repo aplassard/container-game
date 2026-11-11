@@ -162,3 +162,20 @@ describe("createGame", () => {
     expect(() => createGame(config as GameConfig)).toThrow(message);
   });
 });
+
+describe("setup draw order", () => {
+  // Pinned so that any change to the order or number of PRNG draws fails: replays depend on it.
+  it.each([
+    [3, 1, ["red", "blue", "yellow"], [4, 3, 2]],
+    [4, 3, ["red", "blue", "yellow", "white"], [4, 3, 2, 5]],
+    [5, 0, ["red", "blue", "yellow", "white", "green"], [4, 3, 2, 5, 1]],
+  ] as const)("seed 2026, %i players", (players, firstPlayer, factories, cards) => {
+    const state = createGame({ players, length: "standard", seed: 2026 });
+    expect(state.firstPlayer).toBe(firstPlayer);
+    expect(state.players.map((p) => p.factories[0])).toEqual(factories);
+    expect(state.players.map((p) => p.scoringCard)).toEqual(cards);
+    expect(state.bank.containerLots[0]).toEqual({ ...emptyCounts(), yellow: 1, blue: 1 });
+    expect(state.bank.containerLots[1]).toEqual({ ...emptyCounts(), white: 1 });
+    expect(state.prng).toBe(2335521115);
+  });
+});
