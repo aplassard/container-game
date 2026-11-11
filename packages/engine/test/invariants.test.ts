@@ -209,9 +209,12 @@ describe("checkInvariants on corrupted states", () => {
 
   it("detects a Call Bank in the turn that triggered the game end", () => {
     const state = game();
-    state.turn.calledBank = true;
+    Object.assign(state.turn, { actionsUsed: 1, calledBank: true });
+    expect(findViolations(state)).toEqual([]);
     state.turn.gameEndTriggered = true;
-    expectOnly(state, "turn");
+    expect(findViolations(state).map((v) => v.message)).toEqual([
+      "Call Bank in a turn that won a Bank auction or triggered the game end (pg. 12, 18)",
+    ]);
   });
 });
 
