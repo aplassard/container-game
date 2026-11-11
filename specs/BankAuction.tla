@@ -32,6 +32,9 @@ CONSTANTS
   NumPlayers,    \* 3, 4 (1 auction token) or 5 (2 auction tokens)
   StartCash,     \* cash in hand at the start (scaled down from $20)
   StartFactory,  \* containers in each factory district at the start
+  StartHarbor,   \* containers in each harbor district at the start (setup: 0)
+  StartHolding,  \* containers in each Bank holding area at the start (setup: 0);
+                 \* non-zero only to reach defaults that seize from several locations
   FactoryLimit,  \* factory storage limit (2 per factory)
   HarborLimit,   \* harbor storage limit (1 per warehouse)
   StartLoans,    \* loans each player starts with (to exercise interest/default)
@@ -44,6 +47,7 @@ CONSTANTS
 ASSUME NumPlayers \in {3, 4, 5}
 ASSUME MaxTurns \in Nat
 ASSUME StartLoans <= MaxLoans
+ASSUME StartFactory <= FactoryLimit /\ StartHarbor <= HarborLimit
 ASSUME SupplyCash0 >= NumPlayers * MaxLoans * LoanAmount   \* loans never drain the supply
 
 Players   == 1..NumPlayers
@@ -119,8 +123,8 @@ Init ==
   /\ called = FALSE /\ won = FALSE /\ ending = FALSE
   /\ hand = [p \in Players |-> StartCash]
   /\ factory = [p \in Players |-> StartFactory]
-  /\ harbor = [p \in Players |-> 0]
-  /\ holding = [p \in Players |-> 0]
+  /\ harbor = [p \in Players |-> StartHarbor]
+  /\ holding = [p \in Players |-> StartHolding]
   /\ resF = [p \in Players |-> 0] /\ resH = [p \in Players |-> 0]
   /\ loans = [p \in Players |-> StartLoans]
   /\ cashLots = CashLots0 /\ contLots = ContLots0
@@ -330,7 +334,7 @@ MoneyConserved ==
 ContainersConserved ==
   Sum(factory, Players) + Sum(harbor, Players) + Sum(holding, Players) + TileConts
     + Lot3(contLots) + supplyCont
-    = NumPlayers * StartFactory + Lot3(ContLots0) + SupplyCont0
+    = NumPlayers * (StartFactory + StartHarbor + StartHolding) + Lot3(ContLots0) + SupplyCont0
 
 NonNegative ==
   /\ \A p \in Players : /\ hand[p] >= 0 /\ factory[p] >= 0 /\ harbor[p] >= 0

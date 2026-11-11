@@ -28,6 +28,7 @@ MODELS=(
   "DeliveryAuction:DeliveryAuction_4p.cfg"
   "BankAuction:BankAuction.cfg"
   "BankAuction:BankAuction_default.cfg"
+  "BankAuction:BankAuction_seize.cfg"
   "BankAuction:BankAuction_endless.cfg"
   "BankAuction:BankAuction_5p.cfg"
 )
