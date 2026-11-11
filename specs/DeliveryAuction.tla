@@ -304,7 +304,17 @@ BidsCovered == \A b \in Bidders : Total(b) <= StartCash + LoanAmount * loans[b]
 \* A missed bid or runoff bid is $0 (and takes no loan).
 MissedIsZero ==
   \A d \in 1..Len(dec) :
-    (dec[d].res.by = TIMEOUT /\ dec[d].kind # "seller") => dec[d].res.choice = MissedBid
+    (dec[d].res.by = TIMEOUT /\ dec[d].kind # "seller") =>
+      dec[d].res.choice = [amt |-> 0, loan |-> FALSE]   \* literal, not MissedBid
+
+\* A missed seller decision accepts, and a tie that survived the runoff
+\* goes to the tied bidder earliest in turn order after the seller.
+SellerTimeoutDefault ==
+  \A d \in 1..Len(dec) :
+    (dec[d].res.by = TIMEOUT /\ dec[d].kind = "seller") =>
+      /\ dec[d].res.choice.mode = "accept"
+      /\ dec[d].res.choice.winner = Min(Finalists)
+      /\ ~dec[d].res.choice.loan
 
 \* No message discloses another bidder's sealed amount before its phase closed.
 SealedBids ==
