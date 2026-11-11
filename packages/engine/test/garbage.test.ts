@@ -1,0 +1,100 @@
+import fc from "fast-check";
+import { describe, expect, it } from "vitest";
+import { type GameState, resolve, validate } from "../src/index.js";
+import { configArb, seedArb } from "./arbitraries.js";
+import { playRandomGame, Rng, randomTurnChoice } from "./driver.js";
+import { deepFreeze } from "./helpers.js";
+
+/** Some mid-game states, reached by random play. */
+const STATES: GameState[] = fc
+  .sample(fc.tuple(configArb, seedArb, fc.integer({ min: 0, max: 120 })), { numRuns: 12, seed: 7 })
+  .map(([config, seed, steps]) => deepFreeze(playRandomGame(config, seed, steps).state))
+  .filter((s) => s.phase === "playing");
+
+const stateArb = fc.constantFrom(...STATES);
+
+/** Replaces the value at a random path of a JSON value. */
+function mutate(value: unknown, path: number[], replacement: unknown): unknown {
+  if (path.length === 0 || typeof value !== "object" || value === null) return replacement;
+  const [step = 0, ...rest] = path;
+  if (Array.isArray(value)) {
+    if (value.length === 0) return replacement;
+    const i = step % value.length;
+    return value.map((item, j) => (j === i ? mutate(item, rest, replacement) : item));
+  }
+  const keys = Object.keys(value);
+  if (keys.length === 0) return replacement;
+  const key = keys[step % keys.length] as string;
+  return { ...value, [key]: mutate((value as Record<string, unknown>)[key], rest, replacement) };
+}
+
+/** validate never throws; a rejected choice makes resolve throw; nothing is ever mutated. */
+function checkUntrusted(state: GameState, decisionId: unknown, choice: unknown): void {
+  const before = JSON.stringify(state);
+  const verdict = validate(state, decisionId, choice);
+  expect(typeof verdict.ok).toBe("boolean");
+  if (verdict.ok) {
+    resolve(state, decisionId, choice);
+  } else {
+    expect(verdict.reason.length).toBeGreaterThan(0);
+    expect(() => resolve(state, decisionId, choice)).toThrow();
+  }
+  expect(JSON.stringify(state)).toBe(before);
+}
+
+describe("untrusted choices", () => {
+  it("random JSON never crashes validate or changes state", () => {
+    expect(STATES.length).toBeGreaterThan(5);
+    fc.assert(
+      fc.property(stateArb, fc.jsonValue(), fc.boolean(), (state, choice, rightId) => {
+        checkUntrusted(state, rightId ? state.openDecisions[0]?.id : 0, choice);
+      }),
+      { numRuns: 2000 },
+    );
+  });
+
+  it("random objects with a turn kind never crash validate", () => {
+    const kinds = [
+      "build",
+      "produce",
+      "factoryPurchase",
+      "harborPurchase",
+      "reprice",
+      "sail",
+      "endTurn",
+      "callBank",
+      "takeLoan",
+      "deliveryBid",
+    ];
+    fc.assert(
+      fc.property(
+        stateArb,
+        fc.constantFrom(...kinds),
+        fc.dictionary(fc.string({ maxLength: 12 }), fc.jsonValue()),
+        (state, kind, rest) => {
+          checkUntrusted(state, state.openDecisions[0]?.id, { ...rest, kind });
+        },
+      ),
+      { numRuns: 2000 },
+    );
+  });
+
+  it("legal choices with one field replaced by garbage never crash validate", () => {
+    fc.assert(
+      fc.property(
+        stateArb,
+        seedArb,
+        fc.array(fc.nat(), { maxLength: 5 }),
+        fc.oneof(
+          fc.jsonValue(),
+          fc.constantFrom(-1, 0.5, 1e9, Number.NaN, Infinity, "red", null, [], {}, true),
+        ),
+        (state, seed, path, replacement) => {
+          const { decisionId, choice } = randomTurnChoice(state, new Rng(seed));
+          checkUntrusted(state, decisionId, mutate(choice, path, replacement));
+        },
+      ),
+      { numRuns: 3000 },
+    );
+  });
+});
