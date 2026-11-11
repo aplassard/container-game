@@ -25,8 +25,9 @@
 (* is assumed only for the server's deadline timer.                       *)
 (*                                                                         *)
 (* Privacy: `sent` records, for every server message (view or reply),     *)
-(* which other bidder's sealed amounts it disclosed, to whom, and in      *)
-(* which phase.                                                            *)
+(* which other bidder's sealed amounts it disclosed, to whom, and whether *)
+(* a decision of that bidding round was still open at the time (ground    *)
+(* truth, not the spec's own `phase` variable).                            *)
 (***************************************************************************)
 EXTENDS Naturals, Integers, FiniteSets, Sequences
 
@@ -54,10 +55,12 @@ Bidders == 2..NumPlayers
 MaxAmt  == StartCash + LoanAmount * MaxLoans
 Amounts == 0..MaxAmt
 
-BidChoices    == [amt : Amounts, loan : BOOLEAN]
-SellerChoices == [mode : {"accept", "buyout"}, winner : Bidders, loan : BOOLEAN]
+\* All choices share one record shape, so that a client can submit a
+\* choice of the wrong kind and the server's kind check is exercised.
+BidChoices    == [mode : {"bid"}, amt : Amounts, winner : {NONE}, loan : BOOLEAN]
+SellerChoices == [mode : {"accept", "buyout"}, amt : {0}, winner : Bidders, loan : BOOLEAN]
 AllChoices    == BidChoices \cup SellerChoices
-MissedBid     == [amt |-> 0, loan |-> FALSE]     \* R-AUC-2, R-AUC-3
+MissedBid     == [mode |-> "bid", amt |-> 0, winner |-> NONE, loan |-> FALSE]  \* R-AUC-2, R-AUC-3
 NoRes         == [by |-> NONE, choice |-> NONE]
 MaxDec        == 2 * Cardinality(Bidders) + 1
 Ids           == 1..MaxDec
@@ -78,8 +81,9 @@ VARIABLES
   outcome,  \* settlement record [mode, winner, price]; NONE until settled
   net,      \* history of submissions [from, id, choice]
   sends,    \* submissions sent so far (adversary budget)
-  sent      \* disclosures [to, about, kind, phase]: `to` was shown bidder
-            \* `about`'s `kind` ("bid" or "runoff") amount during `phase`
+  sent      \* disclosures [to, about, kind, roundOpen]: `to` was shown bidder
+            \* `about`'s `kind` ("bid" or "runoff") amount while some
+            \* decision of that kind was (roundOpen) or was not still open
 
 state == <<phase, dec, hand, held, loans, bid, extra, supply, bank, ship, scoring, outcome>>
 vars  == <<state, net, sends, sent>>
@@ -94,6 +98,9 @@ Total(b)    == bid[b] + extra[b]
 Tied        == Top(Bidders, LAMBDA b : bid[b])      \* highest initial bids
 Finalists   == Top(Tied, Total)                      \* still tied after the runoff
 IsOpen(d)   == d \in 1..Len(dec) /\ dec[d].res = NoRes
+\* Ground truth for "the bidding round has not closed": some decision of
+\* that kind is still open (independent of the spec's `phase` variable).
+RoundOpen(kind) == \E d \in 1..Len(dec) : IsOpen(d) /\ dec[d].kind = kind
 LoanCash(c) == IF c.loan THEN LoanAmount ELSE 0
 
 (* Party q's private view: its own amounts always; another bidder's      *)
@@ -104,10 +111,10 @@ View(q) ==
    extras |-> [b \in Bidders |-> IF b = q \/ phase \in {"seller", "done"} THEN extra[b] ELSE HIDDEN]]
 
 Disclosed(q, v) ==
-  {[to |-> q, about |-> b, kind |-> "bid", phase |-> phase] :
+  {[to |-> q, about |-> b, kind |-> "bid", roundOpen |-> RoundOpen("bid")] :
      b \in {x \in Bidders \ {q} : v.bids[x] # HIDDEN}}
   \cup
-  {[to |-> q, about |-> b, kind |-> "runoff", phase |-> phase] :
+  {[to |-> q, about |-> b, kind |-> "runoff", roundOpen |-> RoundOpen("runoff")] :
      b \in {x \in Bidders \ {q} : v.extras[x] # HIDDEN}}
 
 \* Everything the views disclose in the current state. The server pushes
@@ -129,7 +136,7 @@ TypeOK ==
   /\ outcome \in {NONE} \cup [mode : {"accept", "buyout"}, winner : Bidders, price : Nat]
   /\ net \subseteq [from : Players, id : Ids, choice : AllChoices]
   /\ sends \in 0..SendBudget
-  /\ sent \subseteq [to : Players, about : Bidders, kind : {"bid", "runoff"}, phase : Phases]
+  /\ sent \subseteq [to : Players, about : Bidders, kind : {"bid", "runoff"}, roundOpen : BOOLEAN]
 
 Init ==
   /\ phase = "bid"
@@ -161,7 +168,7 @@ Legal(d, c) ==
 
 \* Seller default (R-AUC-4): accept; among still-tied bidders, the one
 \* earliest in turn order after the seller.
-SellerDefault == [mode |-> "accept", winner |-> Min(Finalists), loan |-> FALSE]
+SellerDefault == [mode |-> "accept", amt |-> 0, winner |-> Min(Finalists), loan |-> FALSE]
 
 \* Issue the next decisions once no decision of the current phase is open.
 \* `dd` and `bid1` are the decision table and bids after this step.
@@ -223,6 +230,14 @@ Resolve(d, r) ==
 
 -----------------------------------------------------------------------------
 
+\* Choices of d's own kind, and one canonical choice of the wrong kind: the
+\* server must reject a wrong-kind choice before reading its fields, so one
+\* stands for all of them (as with forged submissions below).
+KindChoices(d) == IF dec[d].kind = "seller" THEN SellerChoices ELSE BidChoices
+WrongKind(d) ==
+  IF dec[d].kind = "seller" THEN MissedBid
+  ELSE [mode |-> "accept", amt |-> 0, winner |-> CHOOSE b \in Bidders : TRUE, loan |-> FALSE]
+
 \* A client submits; over-approximates every client failure mode (see the
 \* header). A submission for someone else's decision is rejected before
 \* its choice is looked at, so one canonical choice stands for all of them.
@@ -230,7 +245,7 @@ Send(p, d, c) ==
   /\ sends < SendBudget
   /\ d \in 1..Len(dec)
   /\ IF p = dec[d].player
-       THEN c \in (IF dec[d].kind = "seller" THEN SellerChoices ELSE BidChoices)
+       THEN c \in KindChoices(d) \cup {WrongKind(d)}
        ELSE c = MissedBid
   /\ net' = net \cup {[from |-> p, id |-> d, choice |-> c]}
   /\ sends' = sends + 1
@@ -239,7 +254,7 @@ Send(p, d, c) ==
 \* Disclosure made by echoing the stored resolution of d to party q.
 EchoDisclosure(q, d) ==
   IF q # dec[d].player /\ dec[d].kind # "seller"
-    THEN {[to |-> q, about |-> dec[d].player, kind |-> dec[d].kind, phase |-> phase]}
+    THEN {[to |-> q, about |-> dec[d].player, kind |-> dec[d].kind, roundOpen |-> RoundOpen(dec[d].kind)]}
     ELSE {}
 
 \* Server handles one delivery of submission m. The order of the checks
@@ -305,7 +320,8 @@ BidsCovered == \A b \in Bidders : Total(b) <= StartCash + LoanAmount * loans[b]
 MissedIsZero ==
   \A d \in 1..Len(dec) :
     (dec[d].res.by = TIMEOUT /\ dec[d].kind # "seller") =>
-      dec[d].res.choice = [amt |-> 0, loan |-> FALSE]   \* literal, not MissedBid
+      dec[d].res.choice = [mode |-> "bid", amt |-> 0, winner |-> NONE, loan |-> FALSE]
+      \* (the literal, not MissedBid: see SPEC_NOTES DA-F7)
 
 \* A missed seller decision accepts, and a tie that survived the runoff
 \* goes to the tied bidder earliest in turn order after the seller.
@@ -316,11 +332,19 @@ SellerTimeoutDefault ==
       /\ dec[d].res.choice.winner = Min(Finalists)
       /\ ~dec[d].res.choice.loan
 
-\* No message discloses another bidder's sealed amount before its phase closed.
-SealedBids ==
-  \A f \in sent :
-    /\ f.kind = "bid"    => f.phase \in {"runoff", "seller", "done"}
-    /\ f.kind = "runoff" => f.phase \in {"seller", "done"}
+\* No message discloses a bidder's sealed amount to anyone else while any
+\* decision of that round (initial bids, resp. runoff bids) is still open.
+SealedBids == \A f \in sent : ~f.roundOpen
+
+\* Only the bidders tied for the highest initial bid get runoff decisions.
+RunoffOnlyTied ==
+  \A d \in 1..Len(dec) : dec[d].kind = "runoff" => dec[d].player \in Tied /\ Cardinality(Tied) > 1
+
+\* Only choices of the decision's own kind are ever applied.
+ChoicesMatchKind ==
+  \A d \in 1..Len(dec) :
+    dec[d].res # NoRes =>
+      dec[d].res.choice \in (IF dec[d].kind = "seller" THEN SellerChoices ELSE BidChoices)
 
 \* Settlement is correct.
 SettlementCorrect ==

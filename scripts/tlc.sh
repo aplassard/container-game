@@ -20,6 +20,7 @@ SPECS="$ROOT/specs"
 MODELS=(
   "ActionSubmit:ActionSubmit.cfg"
   "DeliveryAuction:DeliveryAuction.cfg"
+  "DeliveryAuction:DeliveryAuction_4p.cfg"
   "BankAuction:BankAuction.cfg"
   "BankAuction:BankAuction_default.cfg"
   "BankAuction:BankAuction_endless.cfg"
