@@ -6,3 +6,9 @@ states/
 # downloaded tools
 .cache/
 tla2tools.jar
+# Node
+node_modules/
+dist/
+coverage/
+*.sqlite
+*.sqlite-*

@@ -1,0 +1,373 @@
+// The engine's state, decision, choice and event types. Every value is plain JSON (no Map, Set,
+// class instance or undefined), so a state survives JSON.stringify/parse unchanged and the server
+// can persist and replay it.
+
+export type Color = "red" | "yellow" | "green" | "blue" | "white";
+/** A multiset of containers: how many of each colour. */
+export type ColorCounts = Record<Color, number>;
+
+/** Seat index 0..N-1. Turn order is seat order, starting at `firstPlayer` (pg. 6 clockwise). */
+export type PlayerId = number;
+export type PlayerCount = 3 | 4 | 5;
+export type GameLength = "short" | "standard" | "extended";
+
+export interface GameConfig {
+  players: PlayerCount;
+  length: GameLength;
+  /** Any safe integer; reduced to 32 bits for the PRNG. */
+  seed: number;
+}
+
+/** Lot index i holds the containers priced FACTORY_LOT_PRICES[i] ($1..$4). */
+export type FactoryLots = [ColorCounts, ColorCounts, ColorCounts, ColorCounts];
+/** Lot index i holds the containers priced HARBOR_LOT_PRICES[i] ($2..$6). */
+export type HarborLots = [ColorCounts, ColorCounts, ColorCounts, ColorCounts, ColorCounts];
+export type District = "factory" | "harbor";
+
+/** Bank lot index: 0 = lot I, 1 = lot II, 2 = lot III. */
+export type BankLotIndex = 0 | 1 | 2;
+export type Triple<T> = [T, T, T];
+
+export type ShipLocation = "ocean" | "island" | "bank" | { harbor: PlayerId };
+
+export interface Ship {
+  location: ShipLocation;
+  cargo: ColorCounts;
+}
+
+/**
+ * Reserve tokens left in a player's districts by containers on the container bid tile, by the lot
+ * each container came from (pg. 13, R-RULE-8f). They count against the district's storage limit,
+ * and their positions are where an outbid return puts the containers back by default.
+ */
+export interface ReserveTokens {
+  factory: [number, number, number, number];
+  harbor: [number, number, number, number, number];
+}
+
+export interface PlayerState {
+  id: PlayerId;
+  /** Cash in hand. Excludes cash on a bid tile and delivery escrow (R-BANK-2, R-AUC-1). Secret. */
+  cash: number;
+  /** Id of the dealt final scoring card (SCORING_CARDS). Secret. */
+  scoringCard: number;
+  /** Factory colours in build order; slot i cost FACTORY_BUILD_COSTS[i]. */
+  factories: Color[];
+  warehouses: number;
+  factoryLots: FactoryLots;
+  harborLots: HarborLots;
+  reserveTokens: ReserveTokens;
+  ship: Ship;
+  /** The player's holding area at the Off-Shore Bank (unlimited, R-RULE-9). */
+  holdingArea: ColorCounts;
+  /** The player's scoring area on Container Island. */
+  scoringArea: ColorCounts;
+  loans: number;
+}
+
+/**
+ * The general supply. Containers, factories and warehouses are the counted-out supply for this
+ * player count and length (pg. 2 #4); unused components are back in the box and not modelled.
+ *
+ * `cash` is a signed ledger, not a pile: the cash supply is unlimited (R-RULE-20), so it records
+ * the net amount the supply has received minus the amount it has paid out since the game began.
+ * It starts at 0 before setup, so after dealing the starting cash and the Bank cash lots it is
+ * -(20N + 6), and the sum of all cash everywhere (see `totalCash`) is always exactly 0.
+ */
+export interface Supply {
+  containers: ColorCounts;
+  factories: ColorCounts;
+  warehouses: number;
+  cash: number;
+}
+
+/** Containers on the container bid tile, by origin district and origin lot (pg. 12-13). */
+export interface TileContainers {
+  factory: FactoryLots;
+  harbor: HarborLots;
+}
+
+/**
+ * An active Bank auction: an auction token on one lot and the matching bid tile with the current
+ * high bid (pg. 12). A container lot takes the cash bid tile; a cash lot takes the container bid
+ * tile (R-RULE-8i). The bid on the tile is escrow (R-BANK-2).
+ */
+export type BankAuction =
+  | { lotKind: "container"; lot: BankLotIndex; holder: PlayerId; cash: number }
+  | { lotKind: "cash"; lot: BankLotIndex; holder: PlayerId; containers: TileContainers };
+
+export interface OffShoreBank {
+  containerLots: Triple<ColorCounts>;
+  cashLots: Triple<number>;
+  /** Auction tokens not on a lot. Tokens on lots are `auctions.length`. */
+  auctionTokens: number;
+  auctions: BankAuction[];
+}
+
+/** Turn-start steps then actions (pg. 6, R-RULE-8e). */
+export type TurnStep = "interest" | "bankAuctions" | "actions";
+
+export interface TurnState {
+  activePlayer: PlayerId;
+  step: TurnStep;
+  /** Regular actions taken this turn (at most ACTIONS_PER_TURN). */
+  actionsUsed: number;
+  produced: boolean;
+  calledBank: boolean;
+  /** Won a Bank auction at this turn's start: no Call Bank this turn (pg. 12). */
+  wonBankAuction: boolean;
+  /** The supply ran out of 2 colours this turn; the game ends after it (pg. 18, R-RULE-15). */
+  gameEndTriggered: boolean;
+}
+
+export interface DeliveryBidder {
+  player: PlayerId;
+  /** Sealed initial bid; null until the bidder's decision is resolved. */
+  bid: number | null;
+  /** Sealed runoff addition; null unless the bidder is in the runoff and has resolved it. */
+  runoffBid: number | null;
+  /** Cash moved out of hand by the accepted bids: always bid + runoffBid (R-AUC-1). */
+  escrow: number;
+}
+
+/**
+ * A delivery auction in progress (pg. 15-16). The containers stay on the seller's ship until
+ * settlement. `finalists` are the bidders tied for the highest initial bid (runoff) or still tied
+ * after it (seller picks), empty while bidding.
+ */
+export interface DeliveryAuctionState {
+  seller: PlayerId;
+  phase: "bidding" | "runoff" | "sellerDecision";
+  bidders: DeliveryBidder[];
+  finalists: PlayerId[];
+}
+
+/** Seizure locations in default order (pg. 17). */
+export type SeizureLocation = "scoringArea" | "ship" | "holdingArea" | "harbor" | "factory";
+
+export interface DecisionBase {
+  /** Unique and monotonic, never reused (R-PROTO-1). */
+  id: number;
+  /** The one player who may resolve it. */
+  player: PlayerId;
+}
+
+/** One move of the active player: an action, a free action, or ending the turn. */
+export interface TurnDecision extends DecisionBase {
+  kind: "turn";
+}
+/** An opponent's sealed delivery bid (R-AUC-1, R-RULE-28). */
+export interface DeliveryBidDecision extends DecisionBase {
+  kind: "deliveryBid";
+}
+/** A tied bidder's sealed runoff addition (pg. 16, R-RULE-5c). */
+export interface RunoffBidDecision extends DecisionBase {
+  kind: "runoffBid";
+}
+/** The delivering player accepts (picking among finalists) or buys out (R-RULE-5d). */
+export interface SellerDecision extends DecisionBase {
+  kind: "sellerDecision";
+}
+/**
+ * After an outbid on the container bid tile, the containers have already gone back to their origin
+ * lots (`returned`); the outbid player may re-place exactly these within their origin districts
+ * (pg. 13, R-RULE-8f). Resolving with the same placement changes nothing (the timeout default).
+ */
+export interface ReturnPlacementDecision extends DecisionBase {
+  kind: "returnPlacement";
+  returned: TileContainers;
+}
+/**
+ * In a default, the player on the defaulter's right picks the seized containers (R-RULE-12c).
+ * `locations` is the location of each seized container in order; it depends only on counts, so
+ * the engine knows it in advance (pg. 17 re-evaluates the list after each seizure).
+ */
+export interface SeizureDecision extends DecisionBase {
+  kind: "seizure";
+  defaulter: PlayerId;
+  locations: SeizureLocation[];
+}
+/**
+ * The Bank auction winner orders the paid containers into the Bank container lots (pg. 15,
+ * R-RULE-8g). The containers stay on the bid tile until this is resolved.
+ */
+export interface BankPlacementDecision extends DecisionBase {
+  kind: "bankPlacement";
+  containers: ColorCounts;
+}
+
+export type Decision =
+  | TurnDecision
+  | DeliveryBidDecision
+  | RunoffBidDecision
+  | SellerDecision
+  | ReturnPlacementDecision
+  | SeizureDecision
+  | BankPlacementDecision;
+export type DecisionKind = Decision["kind"];
+
+/** Loans taken before the payment or bid in the same choice (R-AUC-6, R-RULE-23). */
+export interface WithLoans {
+  loans?: number;
+}
+
+export type BuildChoice =
+  | ({ kind: "build"; building: "factory"; color: Color } & WithLoans)
+  | ({ kind: "build"; building: "warehouse" } & WithLoans);
+/** Produce: the colours produced and the full new factory district arrangement (pg. 8-9). */
+export interface ProduceChoice extends WithLoans {
+  kind: "produce";
+  colors: Color[];
+  factoryLots: FactoryLots;
+}
+/** Buy from one opponent's factory lots; `harborLots` is the full new harbor arrangement (pg. 9). */
+export interface FactoryPurchaseChoice extends WithLoans {
+  kind: "factoryPurchase";
+  from: PlayerId;
+  bought: FactoryLots;
+  harborLots: HarborLots;
+}
+/** Buy from the lots of the harbor the ship is docked at (pg. 10). */
+export interface HarborPurchaseChoice extends WithLoans {
+  kind: "harborPurchase";
+  bought: HarborLots;
+}
+/** The optional free Harbor Purchase on arrival at an opponent's harbor (pg. 11). */
+export interface AnchorPurchase extends WithLoans {
+  bought: HarborLots;
+}
+export type SailChoice =
+  | { kind: "sail"; to: "ocean" }
+  /** Opens the delivery auction (pg. 15); illegal with an empty ship (R-RULE-4). */
+  | { kind: "sail"; to: "island" }
+  /** Loads containers from the holding area on arrival (pg. 11, R-RULE-9). */
+  | { kind: "sail"; to: "bank"; load: ColorCounts }
+  | { kind: "sail"; to: { harbor: PlayerId }; purchase?: AnchorPurchase };
+export type RepriceChoice =
+  | { kind: "reprice"; district: "factory"; lots: FactoryLots }
+  | { kind: "reprice"; district: "harbor"; lots: HarborLots };
+/**
+ * Start an auction on a lot or outbid the current holder there (pg. 12-13). A container lot takes a
+ * cash bid; a cash lot takes containers from the factory and/or harbor districts, by origin lot.
+ */
+export type CallBankChoice =
+  | ({ kind: "callBank"; lotKind: "container"; lot: BankLotIndex; cash: number } & WithLoans)
+  | { kind: "callBank"; lotKind: "cash"; lot: BankLotIndex; containers: TileContainers };
+export interface TakeLoanChoice {
+  kind: "takeLoan";
+  count: number;
+}
+export interface RepayLoanChoice {
+  kind: "repayLoan";
+  count: number;
+}
+/** Ends the turn (R-RULE-25). A turn-move timeout applies this and the server records it as a pass. */
+export interface EndTurnChoice {
+  kind: "endTurn";
+}
+
+export type TurnChoice =
+  | BuildChoice
+  | ProduceChoice
+  | FactoryPurchaseChoice
+  | HarborPurchaseChoice
+  | SailChoice
+  | RepriceChoice
+  | CallBankChoice
+  | TakeLoanChoice
+  | RepayLoanChoice
+  | EndTurnChoice;
+
+export interface DeliveryBidChoice extends WithLoans {
+  kind: "deliveryBid";
+  amount: number;
+}
+export interface RunoffBidChoice extends WithLoans {
+  kind: "runoffBid";
+  amount: number;
+}
+export type SellerChoice =
+  /** `winner` is required only while finalists are still tied after the runoff (pg. 16). */
+  | { kind: "seller"; action: "accept"; winner?: PlayerId }
+  | ({ kind: "seller"; action: "buyout" } & WithLoans);
+/** Where the returned containers go, by lot, within their origin districts. */
+export interface ReturnPlacementChoice {
+  kind: "returnPlacement";
+  placement: TileContainers;
+}
+/** One seized container: its colour, and its lot when taken from the harbor or factory district. */
+export interface SeizedContainer {
+  color: Color;
+  lot: number | null;
+}
+/** The containers seized, one per location in the decision, and their payment order into the Bank. */
+export interface SeizureChoice {
+  kind: "seizure";
+  containers: SeizedContainer[];
+  paymentOrder: Color[];
+}
+/** The order in which the paid containers go into the Bank lots, from lot I, skipping token lots. */
+export interface BankPlacementChoice {
+  kind: "bankPlacement";
+  paymentOrder: Color[];
+}
+
+export type Choice =
+  | TurnChoice
+  | DeliveryBidChoice
+  | RunoffBidChoice
+  | SellerChoice
+  | ReturnPlacementChoice
+  | SeizureChoice
+  | BankPlacementChoice;
+
+/** The choices that resolve each decision kind. */
+export interface ChoiceByDecisionKind {
+  turn: TurnChoice;
+  deliveryBid: DeliveryBidChoice;
+  runoffBid: RunoffBidChoice;
+  sellerDecision: SellerChoice;
+  returnPlacement: ReturnPlacementChoice;
+  seizure: SeizureChoice;
+  bankPlacement: BankPlacementChoice;
+}
+
+/** Who may see an event: everyone, or one player only (R-RULE-13, R-AUC-7). */
+export type Visibility = { to: "all" } | { to: "player"; player: PlayerId };
+
+export type GameEventBody =
+  | { type: "decisionOpened"; decision: Decision }
+  | { type: "decisionResolved"; decisionId: number; player: PlayerId; choice: Choice };
+
+export type GameEvent = GameEventBody & { visibility: Visibility };
+
+/** mulberry32 state: one unsigned 32-bit integer. */
+export type PrngState = number;
+
+export type GamePhase = "playing" | "finished";
+
+export interface GameState {
+  config: GameConfig;
+  phase: GamePhase;
+  /** Indexed by seat: players[i].id === i. */
+  players: PlayerState[];
+  firstPlayer: PlayerId;
+  supply: Supply;
+  bank: OffShoreBank;
+  turn: TurnState;
+  delivery: DeliveryAuctionState | null;
+  openDecisions: Decision[];
+  /** The id the next decision gets; ids are never reused (R-PROTO-1). */
+  nextDecisionId: number;
+  prng: PrngState;
+}
+
+export interface ScoringCard {
+  id: number;
+  ten: Color;
+  /** Scores $10 each if the scoring area held all 5 colours before the discard, else $5 (pg. 18). */
+  twoValue: Color;
+  six: Color;
+  four: Color;
+  two: Color;
+}
