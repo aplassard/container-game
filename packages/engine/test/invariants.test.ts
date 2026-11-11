@@ -1,52 +1,23 @@
 import { describe, expect, it } from "vitest";
 import {
-  type BankAuction,
   checkInvariants,
   createGame,
-  emptyFactoryLots,
-  emptyHarborLots,
   findViolations,
   type GameState,
-  type InvariantName,
-  InvariantViolation,
-  type PlayerState,
-  type TileContainers,
   totalCash,
   totalContainers,
 } from "../src/index.js";
-
-/** A 3-player game; player 0 has a red factory, player 1 green, player 2 blue. */
-function game(): GameState {
-  const state = createGame({ players: 3, length: "standard", seed: 11 });
-  const colors = ["red", "green", "blue"] as const;
-  state.players.forEach((p, i) => {
-    const color = colors[i] ?? "red";
-    const old = p.factories[0] ?? "red";
-    state.supply.factories[old] += 1;
-    state.supply.factories[color] -= 1;
-    state.supply.containers[old] += 1;
-    state.supply.containers[color] -= 1;
-    p.factories = [color];
-    p.factoryLots = emptyFactoryLots();
-    p.factoryLots[1][color] = 1;
-  });
-  return state;
-}
-
-function player(state: GameState, id: number): PlayerState {
-  const p = state.players[id];
-  if (!p) throw new Error(`no player ${id}`);
-  return p;
-}
-
-function violated(state: GameState): InvariantName[] {
-  return [...new Set(findViolations(state).map((v) => v.invariant))].sort();
-}
-
-function expectOnly(state: GameState, ...names: InvariantName[]): void {
-  expect(violated(state)).toEqual([...names].sort());
-  expect(() => checkInvariants(state)).toThrow(InvariantViolation);
-}
+import {
+  addAuction,
+  expectOnly,
+  game,
+  openOnly,
+  player,
+  tileOf,
+  violated,
+  withContainerBid,
+  withDelivery,
+} from "./helpers.js";
 
 describe("checkInvariants on valid states", () => {
   it("accepts a fresh game", () => {
@@ -65,11 +36,6 @@ describe("checkInvariants on valid states", () => {
     const state = game();
     player(state, 1).cash -= 5;
     addAuction(state, { lotKind: "container", lot: 0, holder: 1, cash: 5 });
-    expect(findViolations(state)).toEqual([]);
-  });
-
-  it("accepts a delivery auction with escrowed bids", () => {
-    const state = withDelivery(game());
     expect(findViolations(state)).toEqual([]);
   });
 });
@@ -216,15 +182,6 @@ describe("checkInvariants on corrupted states", () => {
     expectOnly(state, "bankAuctions");
   });
 
-  it("detects delivery escrow that does not match the bids", () => {
-    const state = withDelivery(game());
-    const bidder = state.delivery?.bidders[0];
-    if (!bidder) throw new Error("no bidder");
-    bidder.escrow += 1;
-    state.supply.cash -= 1;
-    expectOnly(state, "deliveryAuction");
-  });
-
   it("detects a turn decision for a player who is not active", () => {
     const state = game();
     state.openDecisions = [{ id: 0, kind: "turn", player: (state.turn.activePlayer + 1) % 3 }];
@@ -258,42 +215,78 @@ describe("checkInvariants on corrupted states", () => {
   });
 });
 
-function tileOf(): TileContainers {
-  return { factory: emptyFactoryLots(), harbor: emptyHarborLots() };
-}
+/** Every place a container can be, with a way to put one red container there legally. */
+const CONTAINER_PLACES: [string, (s: GameState) => void][] = [
+  ["the supply", (s) => (s.supply.containers.red += 1)],
+  ["a holding area", (s) => (player(s, 0).holdingArea.red += 1)],
+  ["a scoring area", (s) => (player(s, 0).scoringArea.red += 1)],
+  ["a ship", (s) => (player(s, 0).ship.cargo.red += 1)],
+  ["Bank container lot I", (s) => (s.bank.containerLots[0].red += 1)],
+  ["Bank container lot II", (s) => (s.bank.containerLots[1].red += 1)],
+  ["Bank container lot III", (s) => (s.bank.containerLots[2].red += 1)],
+  ["a harbor lot", (s) => (player(s, 1).harborLots[2].red += 1)],
+  ["a factory lot", (s) => (player(s, 1).factoryLots[0].red += 1)],
+  [
+    "the container bid tile",
+    (s) => {
+      const containers = tileOf();
+      containers.harbor[0].red = 1;
+      player(s, 1).reserveTokens.harbor[0] = 1;
+      addAuction(s, { lotKind: "cash", lot: 0, holder: 1, containers });
+    },
+  ],
+];
 
-function addAuction(state: GameState, auction: BankAuction): void {
-  state.bank.auctionTokens -= 1;
-  state.bank.auctions.push(auction);
-}
+describe.each(CONTAINER_PLACES)("container conservation: %s", (_, put) => {
+  it("counts a container moved there", () => {
+    const state = game();
+    player(state, 0).factoryLots[1].red -= 1;
+    put(state);
+    expect(findViolations(state)).toEqual([]);
+  });
 
-/** Player 2 bids its blue factory container (lot $2) on cash lot III. */
-function withContainerBid(state: GameState): GameState {
-  const p = player(state, 2);
-  p.factoryLots[1].blue -= 1;
-  p.reserveTokens.factory[1] = 1;
-  const containers = tileOf();
-  containers.factory[1].blue = 1;
-  addAuction(state, { lotKind: "cash", lot: 2, holder: 2, containers });
-  return state;
-}
+  it("detects a container that appears there from nothing", () => {
+    const state = game();
+    put(state);
+    expectOnly(state, "containerConservation");
+  });
+});
 
-/** Player 0 delivers 2 containers; player 1 has bid $4, player 2 has not bid yet. */
-function withDelivery(state: GameState): GameState {
-  const seller = player(state, 0);
-  state.supply.containers.green -= 2;
-  seller.ship = { location: "island", cargo: { ...seller.ship.cargo, green: 2 } };
-  player(state, 1).cash -= 4;
-  state.delivery = {
-    seller: 0,
-    phase: "bidding",
-    bidders: [
-      { player: 1, bid: 4, runoffBid: null, escrow: 4 },
-      { player: 2, bid: null, runoffBid: null, escrow: 0 },
-    ],
-    finalists: [],
-  };
-  state.openDecisions = [{ id: 1, kind: "deliveryBid", player: 2 }];
-  state.nextDecisionId = 3;
-  return state;
-}
+/** Every place cash can be, with a way to put $n there legally. */
+const CASH_PLACES: [string, (s: GameState, n: number) => void][] = [
+  ["the supply ledger", (s, n) => (s.supply.cash += n)],
+  ["a hand", (s, n) => (player(s, 0).cash += n)],
+  [
+    "the cash bid tile",
+    (s, n) => addAuction(s, { lotKind: "container", lot: 0, holder: 1, cash: n }),
+  ],
+  ["Bank cash lot I", (s, n) => (s.bank.cashLots[0] += n)],
+  ["Bank cash lot II", (s, n) => (s.bank.cashLots[1] += n)],
+  ["Bank cash lot III", (s, n) => (s.bank.cashLots[2] += n)],
+  [
+    "delivery escrow",
+    (s, n) => {
+      withDelivery(s);
+      const bidder = s.delivery?.bidders[0];
+      if (!bidder) throw new Error("no bidder");
+      bidder.bid = n;
+      bidder.escrow = n;
+      openOnly(s, { id: 2, kind: "deliveryBid", player: 2 });
+    },
+  ],
+];
+
+describe.each(CASH_PLACES)("cash conservation: %s", (_, put) => {
+  it("counts cash moved there", () => {
+    const state = game();
+    player(state, 2).cash -= 3;
+    put(state, 3);
+    expect(findViolations(state)).toEqual([]);
+  });
+
+  it("detects cash that appears there from nothing", () => {
+    const state = game();
+    put(state, 3);
+    expectOnly(state, "cashConservation");
+  });
+});

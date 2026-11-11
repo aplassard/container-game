@@ -9,12 +9,21 @@ import {
   MAX_FACTORIES,
   MAX_LOANS,
   MAX_WAREHOUSES,
+  SEIZURE_ORDER,
   SETUP_TABLE,
   SHIP_CAPACITY,
   STORAGE_PER_FACTORY,
   STORAGE_PER_WAREHOUSE,
 } from "./rules.js";
-import type { Color, ColorCounts, GameState, PlayerState, TileContainers } from "./types.js";
+import type {
+  Color,
+  ColorCounts,
+  GameState,
+  PlayerState,
+  SeizureDecision,
+  SeizureLocation,
+  TileContainers,
+} from "./types.js";
 
 export type InvariantName =
   | "players"
@@ -332,20 +341,25 @@ function checkBankAuctions(state: GameState, fail: Fail): void {
 function checkDelivery(state: GameState, fail: Fail): void {
   const delivery = state.delivery;
   if (!delivery) return;
+  if (state.phase !== "playing")
+    fail("deliveryAuction", `a delivery auction in phase ${state.phase}`);
   const seller = state.players[delivery.seller];
   if (!seller) {
     fail("deliveryAuction", `seller ${delivery.seller} is not a player`);
     return;
   }
+  if (delivery.seller !== state.turn.activePlayer) {
+    fail("deliveryAuction", `seller ${delivery.seller} is not the active player (pg. 15)`);
+  }
   if (seller.ship.location !== "island" || sumCounts(seller.ship.cargo) === 0) {
     fail("deliveryAuction", "the seller's ship must be at Container Island with cargo (R-RULE-4)");
   }
-  const bidderIds = delivery.bidders.map((b) => b.player).sort((x, y) => x - y);
   const opponents = state.players.map((p) => p.id).filter((id) => id !== delivery.seller);
-  if (bidderIds.join() !== opponents.join()) {
+  const bidderIds = delivery.bidders.map((b) => b.player);
+  if (sorted(bidderIds) !== opponents.join()) {
     fail(
       "deliveryAuction",
-      `bidders [${bidderIds.join()}] must be every opponent of the seller (R-RULE-28)`,
+      `bidders [${bidderIds}] must be every opponent of the seller (R-RULE-28)`,
     );
   }
   for (const b of delivery.bidders) {
@@ -355,13 +369,68 @@ function checkDelivery(state: GameState, fail: Fail): void {
         `bidder ${b.player} escrow ${b.escrow} is not bid + runoff bid (R-AUC-1)`,
       );
     }
-    if (b.runoffBid !== null && !delivery.finalists.includes(b.player)) {
-      fail("deliveryAuction", `bidder ${b.player} has a runoff bid but is not a finalist`);
+    if (b.runoffBid !== null && !delivery.runoffBidders.includes(b.player)) {
+      fail("deliveryAuction", `bidder ${b.player} has a runoff bid but was not in the runoff`);
     }
   }
-  if (delivery.phase === "bidding" && delivery.finalists.length > 0) {
-    fail("deliveryAuction", "finalists are only known after the bid phase closes");
+
+  if (delivery.phase === "bidding") {
+    if (delivery.runoffBidders.length > 0 || delivery.finalists.length > 0) {
+      fail(
+        "deliveryAuction",
+        "runoff bidders and finalists are only known after the bid phase closes",
+      );
+    }
+    return;
   }
+  const bids = delivery.bidders.map((b) => b.bid);
+  if (bids.some((bid) => bid === null)) {
+    fail("deliveryAuction", `phase ${delivery.phase} before every bid is made`);
+    return;
+  }
+  const highestBid = Math.max(...bids.map((bid) => bid ?? 0));
+  const topTie = delivery.bidders.filter((b) => b.bid === highestBid).map((b) => b.player);
+  const runoff = sorted(delivery.runoffBidders);
+
+  if (delivery.phase === "runoff") {
+    if (topTie.length < 2 || runoff !== sorted(topTie)) {
+      fail(
+        "deliveryAuction",
+        `runoff bidders [${delivery.runoffBidders}] must be the tie for the highest bid [${topTie}], at least 2 (R-RULE-5c)`,
+      );
+    }
+    if (delivery.finalists.length > 0)
+      fail("deliveryAuction", "finalists are set during the runoff");
+    return;
+  }
+
+  // sellerDecision: a runoff happened exactly when the highest initial bid was tied.
+  const expectedRunoff = topTie.length >= 2 ? sorted(topTie) : "";
+  if (runoff !== expectedRunoff) {
+    fail(
+      "deliveryAuction",
+      `runoff bidders [${delivery.runoffBidders}] must be [${expectedRunoff}] for highest-bid tie [${topTie}]`,
+    );
+  }
+  if (
+    delivery.bidders.some((b) => delivery.runoffBidders.includes(b.player) && b.runoffBid === null)
+  ) {
+    fail("deliveryAuction", "a runoff bidder has no runoff bid in the seller decision phase");
+  }
+  const total = (b: (typeof delivery.bidders)[number]): number => (b.bid ?? 0) + (b.runoffBid ?? 0);
+  const highestTotal = Math.max(...delivery.bidders.map(total));
+  const leaders = delivery.bidders.filter((b) => total(b) === highestTotal).map((b) => b.player);
+  if (sorted(delivery.finalists) !== sorted(leaders)) {
+    fail(
+      "deliveryAuction",
+      `finalists [${delivery.finalists}] must be the bidders with the highest total [${leaders}]`,
+    );
+  }
+}
+
+/** A canonical string of a set of player ids, for comparisons. */
+function sorted(ids: readonly number[]): string {
+  return [...ids].sort((x, y) => x - y).join();
 }
 
 function checkTurn(state: GameState, fail: Fail): void {
@@ -374,13 +443,35 @@ function checkTurn(state: GameState, fail: Fail): void {
   if (turn.actionsUsed < 0 || turn.actionsUsed > ACTIONS_PER_TURN) {
     fail("turn", `${turn.actionsUsed} actions used this turn, at most ${ACTIONS_PER_TURN}`);
   }
-  // R-RULE-7a: Call Bank and the game-end trigger never share a turn; nor do a Bank win and Call Bank.
+  // Produce and Call Bank are actions, so each one taken uses one of the turn's actions.
+  const onceActions = Number(turn.produced) + Number(turn.calledBank);
+  if (turn.actionsUsed < onceActions) {
+    fail(
+      "turn",
+      `${turn.actionsUsed} actions used, but Produce/Call Bank account for ${onceActions}`,
+    );
+  }
+  if (turn.step !== "actions" && turn.actionsUsed > 0) {
+    fail("turn", `actions were taken before the actions step (step ${turn.step})`);
+  }
+  // Call Bank never shares a turn with a Bank auction win (pg. 12) or the game-end trigger (R-RULE-7a).
   if (turn.calledBank && (turn.gameEndTriggered || turn.wonBankAuction)) {
     fail(
       "turn",
       "Call Bank in a turn that won a Bank auction or triggered the game end (pg. 12, 18)",
     );
   }
+}
+
+/** How many seizable containers the player has in each default location (pg. 17, R-RULE-12d). */
+function seizable(p: PlayerState): Record<SeizureLocation, number> {
+  return {
+    scoringArea: sumCounts(p.scoringArea),
+    ship: sumCounts(p.ship.cargo),
+    holdingArea: sumCounts(p.holdingArea),
+    harbor: sumLots(p.harborLots),
+    factory: sumLots(p.factoryLots),
+  };
 }
 
 function checkDecisions(state: GameState, fail: Fail): void {
@@ -403,8 +494,11 @@ function checkDecisions(state: GameState, fail: Fail): void {
     if (open.length > 0) fail("decisions", "a finished game has open decisions");
     return;
   }
-  // A game in play always waits for someone (R-PROTO-1: state changes only by resolving decisions).
-  if (open.length === 0) fail("decisions", "a game in play has no open decision");
+  // The game always waits for someone (R-PROTO-1: state changes only by resolving decisions).
+  if (open.length === 0) fail("decisions", `a game in phase ${state.phase} has no open decision`);
+  if (state.phase === "ending" && open.some((d) => d.kind !== "bankPlacement")) {
+    fail("decisions", "only bankPlacement decisions may be open during the game-end sequence");
+  }
 
   const turnDecisions = open.filter((d) => d.kind === "turn");
   if (turnDecisions.length > 0) {
@@ -418,24 +512,103 @@ function checkDecisions(state: GameState, fail: Fail): void {
     }
     if (state.turn.step !== "actions")
       fail("decisions", "a turn decision is open before the actions step");
-    if (state.delivery) fail("decisions", "a turn decision is open during a delivery auction");
   }
 
-  const delivery = state.delivery;
+  checkDeliveryDecisions(state, fail);
+
+  const { activePlayer, step } = state.turn;
   for (const d of open) {
-    if (d.kind === "deliveryBid") {
-      const bidder = delivery?.bidders.find((b) => b.player === d.player);
-      if (delivery?.phase !== "bidding" || !bidder || bidder.bid !== null) {
-        fail("decisions", `deliveryBid ${d.id} is not for a bidder still to bid in a bid phase`);
+    if (d.kind === "bankPlacement") {
+      const holdsContainerTile = state.bank.auctions.some(
+        (a) => a.lotKind === "cash" && a.holder === d.player,
+      );
+      const atTurnStart = step === "bankAuctions" && d.player === activePlayer;
+      if (!holdsContainerTile || !(state.phase === "ending" || atTurnStart)) {
+        fail(
+          "decisions",
+          `bankPlacement ${d.id}: its owner must hold the container bid tile and be winning it at turn start or game end`,
+        );
       }
-    } else if (d.kind === "runoffBid") {
-      if (delivery?.phase !== "runoff" || !delivery.finalists.includes(d.player)) {
-        fail("decisions", `runoffBid ${d.id} is not for a finalist in a runoff`);
-      }
-    } else if (d.kind === "sellerDecision") {
-      if (delivery?.phase !== "sellerDecision" || delivery.seller !== d.player) {
-        fail("decisions", `sellerDecision ${d.id} is not for the seller after the bids`);
+    } else if (d.kind === "seizure") {
+      checkSeizure(state, d, fail);
+    } else if (d.kind === "returnPlacement") {
+      const owner = state.players[d.player];
+      const fits = (have: readonly ColorCounts[], returned: readonly ColorCounts[]): boolean =>
+        returned.every((lot, i) => COLORS.every((c) => lot[c] <= (have[i]?.[c] ?? 0)));
+      const returned = tileContainerCount(d.returned);
+      if (
+        !owner ||
+        d.player === activePlayer ||
+        step !== "actions" ||
+        returned === 0 ||
+        !fits(owner.factoryLots, d.returned.factory) ||
+        !fits(owner.harborLots, d.returned.harbor)
+      ) {
+        fail(
+          "decisions",
+          `returnPlacement ${d.id}: must be an opponent of the active player, with the returned containers in its lots (R-RULE-8f)`,
+        );
       }
     }
+  }
+}
+
+function checkSeizure(state: GameState, d: SeizureDecision, fail: Fail): void {
+  const defaulter = state.players[d.defaulter];
+  const n = state.players.length;
+  const problems: string[] = [];
+  if (!defaulter) {
+    fail("decisions", `seizure ${d.id}: defaulter ${d.defaulter} is not a player`);
+    return;
+  }
+  if (d.defaulter !== state.turn.activePlayer || state.turn.step !== "interest") {
+    problems.push("the defaulter must be the active player in the interest step");
+  }
+  // Default happens only at the loan limit (R-RULE-12a), decided by the player on the right (R-RULE-1).
+  if (defaulter.loans !== MAX_LOANS) problems.push(`the defaulter has ${defaulter.loans} loans`);
+  if (d.player !== (d.defaulter + n - 1) % n)
+    problems.push("the owner is not the defaulter's right");
+  if (d.locations.length < 1 || d.locations.length > MAX_LOANS) {
+    problems.push(`${d.locations.length} containers seized, 1-${MAX_LOANS} allowed`);
+  }
+  const left = seizable(defaulter);
+  for (const location of d.locations) {
+    const first = SEIZURE_ORDER.find((l) => left[l] > 0);
+    if (location !== first) {
+      problems.push(`seizes from ${location}, but pg. 17 order gives ${first ?? "nothing"}`);
+      break;
+    }
+    left[location] -= 1;
+  }
+  for (const problem of problems) fail("decisions", `seizure ${d.id}: ${problem}`);
+}
+
+/** During a delivery auction the open decisions are exactly those of its phase (R-AUC-8). */
+function checkDeliveryDecisions(state: GameState, fail: Fail): void {
+  const delivery = state.delivery;
+  const deliveryKinds: readonly string[] = ["deliveryBid", "runoffBid", "sellerDecision"];
+  if (!delivery) {
+    for (const d of state.openDecisions) {
+      if (deliveryKinds.includes(d.kind))
+        fail("decisions", `${d.kind} ${d.id} without a delivery auction`);
+    }
+    return;
+  }
+  let expected: string[];
+  if (delivery.phase === "bidding") {
+    expected = delivery.bidders.filter((b) => b.bid === null).map((b) => `deliveryBid:${b.player}`);
+  } else if (delivery.phase === "runoff") {
+    expected = delivery.bidders
+      .filter((b) => delivery.runoffBidders.includes(b.player) && b.runoffBid === null)
+      .map((b) => `runoffBid:${b.player}`);
+  } else {
+    expected = [`sellerDecision:${delivery.seller}`];
+  }
+  const actual = state.openDecisions.map((d) => `${d.kind}:${d.player}`);
+  if ([...actual].sort().join() !== [...expected].sort().join()) {
+    fail(
+      "decisions",
+      `in the ${delivery.phase} phase the open decisions must be [${expected}], not [${actual}]`,
+    );
   }
 }
