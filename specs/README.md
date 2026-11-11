@@ -29,7 +29,12 @@ The script downloads `tla2tools.jar` v1.7.4 (TLC 2.19) to
 
 - A filter that matches no model is an error.
 - `ActionSubmit_nodeadline.cfg` is a deliberate negative check. It passes
-  only if TLC reports a temporal-property violation and no safety violation.
+  only if all three of these hold:
+  - TLC explores the complete state space with no safety violation;
+  - TLC then reports a temporal-property violation;
+  - that violation is the expected one. TLC does not name the violated
+    temporal property, so the cfg lists exactly one liveness property,
+    `NoDeadlineDecisionsResolved`, and the violation must be that one.
 - The script never uses `-deadlock`. Every bounded model ends in explicit
   stuttering (`Done`), so TLC's deadlock check stays on and catches
   unintended stuck states. The endless BankAuction model never ends.
@@ -134,8 +139,8 @@ The rest of the model:
 | Turns | 2 (≤ 6 decisions) | 1 | 2 |
 | `NoDeadline` | {} | {} | {1} |
 | `MaxCrashes` | 1 per client | 0 | 0 |
-| `SendBudget` | 2 | 3 | 1 |
-| Purpose | the full adversary | reach a third action attempt in one turn: the main config's 2 submissions cannot (review finding B5) | player 1 has no deadline; liveness must fail, safety must hold |
+| `SendBudget` | 2 | 3 | 2 |
+| Purpose | the full adversary | reach a third action attempt in one turn: the main config's 2 submissions cannot (review finding B5) | player 1 has no deadline. `NoDeadlineDecisionsResolved` must fail. Safety must hold, and the timer/submission race on player 2's decisions is reachable |
 
 **Which liveness properties hold under which assumption.**
 
@@ -145,8 +150,10 @@ The rest of the model:
   fairness for clients or the network.
 - With a player who has no deadline (the default for the human, owner
   decision R-PROTO-3), only the safety properties are proved.
-  `ActionSubmit_nodeadline.cfg` shows liveness fails: that player's decision
-  can stay open forever. Liveness then additionally needs that player to
+  `ActionSubmit_nodeadline.cfg` shows `NoDeadlineDecisionsResolved` fails:
+  that player's decision can stay open forever. The deadline players'
+  liveness is not checked separately there; their turns never come while
+  the game waits. Liveness then additionally needs that player to
   eventually submit a legal choice that is delivered. This is not assumed in
   any model.
 - The same split applies to DeliveryAuction and BankAuction. Their configs
@@ -315,26 +322,32 @@ seizable containers (SPEC_NOTES BA-F5).
 - `BankAuction_endless.cfg` has no game end (`MaxTurns = 0`). Its liveness
   properties are discharged only by the holder's own turn-start win (or an
   outbid), under fairness for the server's turn steps and the turn
-  deadline. With the win disabled, TLC reports `HolderResolved` violated.
+  deadline. With the win disabled, TLC reports a temporal-property violation.
+  TLC does not say which property failed; the counterexample is a tile that
+  stays held forever.
 - The endless model must stay finite without a turn counter, so it has no
   containers to bid or produce. It therefore checks cash-for-container
   auctions only.
 
 **Constants:**
 
-| | `BankAuction.cfg` | `_default.cfg` | `_endless.cfg` | `_5p.cfg` |
-|---|---|---|---|---|
-| Players | 3 | 3 | 3 | 5 |
-| Cash each | $2 | $3 | $4 | $2 |
-| Loans at start | 1 | 2 | 1 | 0 |
-| Max loans | 2 | 2 | 2 | 2 |
-| Loan amount | $1 | $1 | $1 | $1 |
-| Factory containers each | 1 | 1 | 0 | 1 |
-| Factory limit | 2 | 2 | 2 | 2 |
-| Harbor limit | 1 | 1 | 0 | 0 |
-| Supply | $20, 5 containers | $20, 5 containers | $20, 0 containers | $20, 0 containers |
-| Turns at most | 4 | 4 | unbounded (no game end) | 6 |
-| Purpose | forced loans | default seizure with a token on the board | liveness without the cutoff | two tokens: payments skip a token lot of their kind |
+| | `BankAuction.cfg` | `_default.cfg` | `_seize.cfg` | `_endless.cfg` | `_5p.cfg` |
+|---|---|---|---|---|---|
+| Players | 3 | 3 | 3 | 3 | 5 |
+| Cash each | $2 | $3 | $1 | $4 | $2 |
+| Loans at start | 1 | 2 | 2 | 1 | 0 |
+| Max loans | 2 | 2 | 2 | 2 | 2 |
+| Loan amount | $1 | $1 | $1 | $1 | $1 |
+| Containers each at start (factory / harbor / holding) | 1 / 0 / 0 | 1 / 0 / 0 | 1 / 1 / 1 | 0 / 0 / 0 | 1 / 0 / 0 |
+| Factory limit | 2 | 2 | 2 | 2 | 2 |
+| Harbor limit | 1 | 1 | 1 | 0 | 0 |
+| Supply | $20, 5 containers | $20, 5 containers | $20, 5 containers | $20, 0 containers | $20, 0 containers |
+| Turns at most | 4 | 4 | 3 | unbounded (no game end) | 6 |
+| Purpose | forced loans | default seizure with a token on the board | default seizure order: holding area, then harbor, then factory, with all three occupied | liveness without the cutoff | two tokens: payments skip a token lot of their kind |
+
+The default-seizure order in the rulebook (pg. 17) is: scoring area, ship,
+holding area, harbor, factory. BankAuction models no scoring area or ship,
+so it checks only the last three, in that order.
 
 Bank lots start as in setup: cash $1/$2/$3, containers 2/1/0.
 
@@ -352,6 +365,27 @@ Bank lots start as in setup: cash $1/$2/$3, containers 2/1/0.
 
 The bounds limit how many distinct messages the adversary can create, not
 how often they are delivered.
+
+## Known coverage limits
+
+- **`BankAuction_5p.cfg` has no loans.** So no interest or default payment
+  has to skip a token there. With two tokens, only bid payments and
+  game-end payments are checked to skip. Interest and seizure skipping is
+  checked with one token, in `BankAuction.cfg`, `_default` and `_seize`.
+- **Non-cutoff liveness covers cash-for-container auctions only.** The
+  endless config has no containers. For container-for-cash auctions, the
+  timing of the win is checked only as safety, by `WinsAtOwnTurn` and
+  `AuctionExits` in the bounded configs.
+- **`NoRejectAfterResolve` has a blind spot.** `replies` is a set, so a
+  "rejected" reply byte-identical to an earlier, legitimate one adds nothing
+  new to the set, and `NoRejectAfterResolve` cannot see it. A re-sent
+  rejection of the same illegal choice after the decision closed is
+  therefore invisible. Mutation N9, which rejects closed and illegal
+  submissions, is still caught (review round 2), but via a reply that
+  differs from any earlier one.
+- **Bounded adversary.** The adversary is bounded by `SendBudget` and
+  `MaxCrashes`, and the money and container amounts are small (see
+  [Adversary and model bounds](#adversary-and-model-bounds)).
 
 ## What is not composed across specs
 

@@ -139,7 +139,7 @@ There are no open owner decisions.
 
   | Decision | Owner | Timeout default |
   |---|---|---|
-  | Which container the Bank seizes within a location, and which colour goes to each container lot (default) | the player on the defaulter's right (R-RULE-1) | take the container from the lowest-priced lot; break ties, and place colours into lots in payment order (R-RULE-8g), by the fixed colour order red, yellow, green, blue, white |
+  | Which container the Bank seizes within a location, and which colour goes to each container lot (default) | the player on the defaulter's right (R-RULE-1) | in the harbor and factory districts, take the container from the lowest-priced lot, breaking ties by the fixed colour order red, yellow, green, blue, white. In the scoring area, ship and holding area there are no lot prices, so the colour order alone decides. Place colours into lots in payment order (R-RULE-8g), by the same colour order. In the scoring area this choice can change the defaulter's final score; it is only a timeout default, and the player on the right is prompted first |
   | Which container goes into which container lot when a Bank auction won with containers is paid | the auction winner | place in payment order, by the same fixed colour order |
   | Where returned containers go after an outbid (R-RULE-8f) | the outbid player | back to the lots they came from (the reserve-token positions) |
 
@@ -251,12 +251,12 @@ There are no open owner decisions.
 - **Rationale:** A 5-player game is possible (1 human + 4 agents).
 
 ### R-BANK-4: Game end with two active auctions
-- **Question:** With 5 players, two Bank auctions may be active when the game ends, and both "immediately" go to their high bidders (pg. 18). In which order? The order matters: the first payment must skip the other auction's lot if it is of the same kind.
+- **Question:** With 5 players, two Bank auctions may be active when the game ends, and both "immediately" go to their high bidders (pg. 18). In which order? Each lot under a token is frozen and every payment skips it, so both winners receive the same in either order; only the leftover contents of the other Bank lots differ, and those do not affect scoring.
 - **Rulebook:** not in rulebook — digital adaptation.
 - **Ruling:**
   - The auctions resolve one at a time, in turn order starting with the active player (who triggered the end).
   - Each payment skips any lot that still carries a token.
-- **Rationale:** The model resolves them in any order (`ResolveAtEnd`), and every invariant holds for every order. So any deterministic order is safe; turn order is the natural one.
+- **Rationale:** A fixed order keeps the event log reproducible. The model resolves the auctions in any order (`ResolveAtEnd`), and every invariant holds for every order.
 
 ---
 

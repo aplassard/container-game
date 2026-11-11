@@ -361,3 +361,27 @@ closed decision with "rejected") still violates it, with trace 5.
   untested escrow-redaction rule.
 - **N5.** `scripts/tlc.sh` exits 2 on a filter that matches no model.
 - **N6.** Quote elisions are now marked.
+
+## Review round 2 (2026-11-11)
+
+The re-review confirmed every round-1 fix by running TLC. Two of its new
+mutations survived, and it raised five smaller points. As before, each new
+property passes on the committed spec, and each mutation was re-applied in
+a scratch copy.
+
+| Item | What was untested | Added | Mutation, now | Trace |
+|---|---|---|---|---|
+| 1 | `RunoffOnlyTied` checked one direction only: a tied bidder could get no runoff decision | invariant `RunoffAllTied` (each tied bidder gets exactly one runoff decision), in both DeliveryAuction configs | N3 (one tied bidder dropped from the runoff), 4-player config: `RunoffAllTied` violated | 4 |
+| 2 | default-seizure order between the holding area and the harbor: no config reached a default with both occupied, so N2 left the state count unchanged | constants `StartHarbor` and `StartHolding` (0 in the setup-like configs); `BankAuction_seize.cfg`, where every player starts at the loan limit with a container in each of holding area, harbor and factory | N2 (seize from the harbor before the holding area), seize config: `InterestCorrect` violated | 2 |
+| 3 | the no-deadline config had one submission and no crashes, so its safety check was nearly powerless: the timer/submission race was unreachable, and a broken compare-and-set (AS-6) still passed `scripts/tlc.sh` | `ActionSubmit_nodeadline.cfg` now allows 2 submissions, so player 1 can end its turn and player 2 (who has a deadline) can still race its timer. Its only liveness property is the new `NoDeadlineDecisionsResolved`, so the expected temporal violation is that one. `tlc.sh` also requires the complete state space to be explored before that violation | AS-6 (no compare-and-set), no-deadline config: `AtMostOnce` violated, so `tlc.sh` reports FAIL. A10 (timer ignores `NoDeadline`) still makes the config pass TLC, so `tlc.sh` also reports FAIL there | 7 |
+| 4 | `specs/README.md` claimed TLC names `HolderResolved` as violated | wording corrected: TLC only reports that temporal properties were violated | – | – |
+| 5 | R-BANK-4 overstated why the game-end order matters | it now says both winners receive the same in either order; only leftover Bank lot contents differ, and they do not affect scoring | – | – |
+| 6 | R-PROTO-8's "lowest-priced lot" has no meaning for the scoring area, ship and holding area | there the colour order alone decides; the choice can change the defaulter's score; it is only a timeout default | – | – |
+| 7 | coverage limits were not stated | new "Known coverage limits" section in `specs/README.md`: no loans in the 5-player config; non-cutoff liveness for cash-for-container auctions only; the set-valued `replies` blind spot of `NoRejectAfterResolve` | – | – |
+
+The re-review's other mutations were already caught: N1, N5a/b, N6 and N9.
+N4 (seller kind check removed) is benign, as the reviewer noted. A buyout
+choice with `winner = NONE` still fails the `Finalists` check, and the
+model's seller choices otherwise carry a valid winner.
+
+No new counterexample against the committed specs was found in this round.
