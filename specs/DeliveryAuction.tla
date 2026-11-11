@@ -340,6 +340,12 @@ SealedBids == \A f \in sent : ~f.roundOpen
 RunoffOnlyTied ==
   \A d \in 1..Len(dec) : dec[d].kind = "runoff" => dec[d].player \in Tied /\ Cardinality(Tied) > 1
 
+\* Conversely, every tied bidder gets exactly one runoff decision.
+RunoffAllTied ==
+  (phase # "bid" /\ Cardinality(Tied) > 1) =>
+    \A b \in Tied :
+      Cardinality({d \in 1..Len(dec) : dec[d].kind = "runoff" /\ dec[d].player = b}) = 1
+
 \* Only choices of the decision's own kind are ever applied.
 ChoicesMatchKind ==
   \A d \in 1..Len(dec) :
