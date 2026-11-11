@@ -501,3 +501,7 @@ Each item becomes a conformance or property test.
       stuck, because the server's deadlines do not depend on the agent.
 15. **Out-of-turn decisions** (outbid re-placement, default choices) block
     the active player's next decision until they are resolved (R-PROTO-7).
+16. **The seed and PRNG state are secret.** `config.seed` and the engine's
+    `prng` state never appear in a player view, event, log line or API
+    response during a game. Setup is deterministic from the seed, so the seed
+    reveals every player's scoring card (R-RULE-13).

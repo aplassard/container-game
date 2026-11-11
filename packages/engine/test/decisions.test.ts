@@ -1,5 +1,5 @@
-import { describe, it } from "vitest";
-import { createGame, type GameState, type SeizureLocation } from "../src/index.js";
+import { describe, expect, it } from "vitest";
+import { createGame, findViolations, type GameState, type SeizureLocation } from "../src/index.js";
 import {
   addAuction,
   expectOnly,
@@ -77,8 +77,12 @@ describe("turn state", () => {
 
   it("rejects Call Bank in a turn that won a Bank auction", () => {
     const state = game();
-    Object.assign(state.turn, { actionsUsed: 1, calledBank: true, wonBankAuction: true });
-    expectOnly(state, "turn");
+    Object.assign(state.turn, { actionsUsed: 1, calledBank: true });
+    expectValid(state);
+    state.turn.wonBankAuction = true;
+    expect(findViolations(state).map((v) => v.message)).toEqual([
+      "Call Bank in a turn that won a Bank auction or triggered the game end (pg. 12, 18)",
+    ]);
   });
 
   it("rejects one player holding both bid tiles (5 players)", () => {
@@ -114,6 +118,12 @@ describe("bankPlacement decisions", () => {
     expectOnly(state, "decisions");
   });
 
+  it("rejects the holder in its own actions step", () => {
+    const state = openOnly(withContainerBid(game()), { id: 1, kind: "bankPlacement", player: 2 });
+    state.turn.activePlayer = 2; // step stays "actions"
+    expectOnly(state, "decisions");
+  });
+
   it("rejects the holder outside its turn start", () => {
     const state = openOnly(withContainerBid(game()), { id: 1, kind: "bankPlacement", player: 2 });
     state.turn.step = "bankAuctions"; // player 0's turn start, not player 2's
@@ -144,6 +154,11 @@ describe("seizure decisions", () => {
     player(outOfOrder, 0).scoringArea.white = 1;
     expectOnly(outOfOrder, "decisions");
     expectOnly(seizure(["factory", "factory"]), "decisions");
+    // Three containers: more than the 2 loans whose interest can go unpaid.
+    const three = seizure(["scoringArea", "scoringArea", "factory"]);
+    three.supply.containers.white -= 2;
+    player(three, 0).scoringArea.white = 2;
+    expectOnly(three, "decisions");
     expectOnly(seizure(["ship"]), "decisions");
     expectOnly(seizure([]), "decisions");
   });
