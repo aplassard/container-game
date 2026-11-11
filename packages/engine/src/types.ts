@@ -335,9 +335,50 @@ export interface ChoiceByDecisionKind {
 /** Who may see an event: everyone, or one player only (R-RULE-13, R-AUC-7). */
 export type Visibility = { to: "all" } | { to: "player"; player: PlayerId };
 
+/**
+ * What happened, for the event log, the UI animations and the agents' context. Besides the two
+ * decision events, every state change has a semantic event: `decisionResolved` does not carry the
+ * choice, so the semantic events are the record of what happened. A public event never contains a
+ * player's cash in hand, scoring card or unrevealed bid; cash transfers (wages, prices, build
+ * costs) are public (R-RULE-13).
+ */
 export type GameEventBody =
   | { type: "decisionOpened"; decision: Decision }
-  | { type: "decisionResolved"; decisionId: number; player: PlayerId; choice: Choice };
+  | { type: "decisionResolved"; decisionId: number; player: PlayerId }
+  | { type: "turnStarted"; player: PlayerId }
+  | { type: "turnEnded"; player: PlayerId; actionsUsed: number }
+  /** Build paid `cost` to the supply (pg. 8). */
+  | { type: "built"; player: PlayerId; building: "factory"; color: Color; cost: number }
+  | { type: "built"; player: PlayerId; building: "warehouse"; cost: number }
+  /** Union wages, paid to the player on the right (pg. 8, R-RULE-1). */
+  | { type: "wagePaid"; from: PlayerId; to: PlayerId; amount: number }
+  /** Containers taken from the supply and the new factory district arrangement (pg. 8). */
+  | { type: "produced"; player: PlayerId; colors: Color[]; factoryLots: FactoryLots }
+  | {
+      type: "factoryPurchased";
+      buyer: PlayerId;
+      seller: PlayerId;
+      bought: FactoryLots;
+      price: number;
+      harborLots: HarborLots;
+    }
+  /** `anchor`: taken as the free anchor action of a Sail (pg. 11), not as a regular action. */
+  | {
+      type: "harborPurchased";
+      buyer: PlayerId;
+      seller: PlayerId;
+      bought: HarborLots;
+      price: number;
+      anchor: boolean;
+    }
+  | { type: "repriced"; player: PlayerId; district: "factory"; lots: FactoryLots }
+  | { type: "repriced"; player: PlayerId; district: "harbor"; lots: HarborLots }
+  | { type: "sailed"; player: PlayerId; from: ShipLocation; to: ShipLocation }
+  /** Loaded from the holding area at the Off-Shore Bank (pg. 11, R-RULE-9). */
+  | { type: "loaded"; player: PlayerId; containers: ColorCounts }
+  /** The supply ran out of a second colour; the game ends after this turn (pg. 18). */
+  | { type: "gameEndTriggered"; player: PlayerId; emptyColors: Color[] }
+  | { type: "gameFinished" };
 
 export type GameEvent = GameEventBody & { visibility: Visibility };
 

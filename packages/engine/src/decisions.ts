@@ -1,0 +1,210 @@
+// The decision loop: the engine is a pure state machine over decisions (R-PROTO-1). Clients see
+// the open decisions, submit a choice for one, and the engine validates it and resolves it into
+// a new state plus the events that describe what happened.
+
+import { applyBuild, checkBuild } from "./actions/build.js";
+import { applyProduce, checkProduce } from "./actions/produce.js";
+import {
+  applyFactoryPurchase,
+  applyHarborPurchase,
+  checkFactoryPurchase,
+  checkHarborPurchase,
+  dockedAt,
+} from "./actions/purchase.js";
+import { applyReprice, checkReprice } from "./actions/reprice.js";
+import { applySail, checkSail } from "./actions/sail.js";
+import { playerAt } from "./board.js";
+import { cloneJson } from "./lots.js";
+import { parseTurnChoice } from "./parse.js";
+import { ACTIONS_PER_TURN } from "./rules.js";
+import { unavailableDecision, unavailableMove } from "./scope.js";
+import { endTurn, openTurnDecision, publicEvent } from "./turn.js";
+import type {
+  Choice,
+  ChoiceByDecisionKind,
+  Decision,
+  GameEvent,
+  GameEventBody,
+  GameState,
+  TurnChoice,
+  TurnDecision,
+} from "./types.js";
+
+export type Validation = { ok: true } | { ok: false; reason: string };
+
+export interface Resolution {
+  state: GameState;
+  events: GameEvent[];
+}
+
+/** `resolve` was given a decision that is not open or a choice that `validate` rejects. */
+export class IllegalMoveError extends Error {
+  readonly decisionId: unknown;
+  readonly reason: string;
+
+  constructor(decisionId: unknown, reason: string) {
+    super(`decision ${String(decisionId)}: ${reason}`);
+    this.name = "IllegalMoveError";
+    this.decisionId = decisionId;
+    this.reason = reason;
+  }
+}
+
+export function openDecisions(state: GameState): Decision[] {
+  return cloneJson(state.openDecisions);
+}
+
+/** Choice kinds that resolve decisions other than `turn`. */
+const OTHER_CHOICE_KINDS: Record<string, keyof ChoiceByDecisionKind> = {
+  deliveryBid: "deliveryBid",
+  runoffBid: "runoffBid",
+  seller: "sellerDecision",
+  returnPlacement: "returnPlacement",
+  seizure: "seizure",
+  bankPlacement: "bankPlacement",
+};
+
+/** The regular actions: each uses 1 of the turn's 2 actions (pg. 6-7). */
+const ACTION_KINDS: readonly TurnChoice["kind"][] = [
+  "build",
+  "produce",
+  "factoryPurchase",
+  "harborPurchase",
+  "sail",
+  "reprice",
+];
+
+type Checked =
+  | { ok: true; decision: TurnDecision; choice: TurnChoice }
+  | { ok: false; reason: string };
+
+function findOpen(state: GameState, decisionId: unknown): Decision | null {
+  if (typeof decisionId !== "number") return null;
+  return state.openDecisions.find((d) => d.id === decisionId) ?? null;
+}
+
+function check(state: GameState, decisionId: unknown, raw: unknown): Checked {
+  const decision = findOpen(state, decisionId);
+  if (!decision) {
+    const id = typeof decisionId === "number" ? decisionId : JSON.stringify(decisionId ?? null);
+    return { ok: false, reason: `decision ${id} is not open` };
+  }
+  if (decision.kind !== "turn") {
+    return { ok: false, reason: unavailableDecision(decision.kind) ?? "not available" };
+  }
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return { ok: false, reason: "choice must be an object with a kind" };
+  }
+  const fields = raw as Record<string, unknown>;
+  const kind = fields.kind;
+  if (typeof kind === "string" && Object.hasOwn(OTHER_CHOICE_KINDS, kind)) {
+    return {
+      ok: false,
+      reason: `a ${kind} choice resolves a ${OTHER_CHOICE_KINDS[kind]} decision, but decision ${decision.id} is a turn decision`,
+    };
+  }
+  const gated = unavailableMove(fields);
+  if (gated) return { ok: false, reason: gated };
+  const parsed = parseTurnChoice(raw);
+  if (!parsed.ok) return parsed;
+  const problem = checkTurnChoice(state, parsed.value);
+  return problem ? { ok: false, reason: problem } : { ok: true, decision, choice: parsed.value };
+}
+
+/** The rules check for a well-formed turn choice of the active player. */
+function checkTurnChoice(state: GameState, choice: TurnChoice): string | null {
+  const player = playerAt(state, state.turn.activePlayer);
+  if (ACTION_KINDS.includes(choice.kind) && state.turn.actionsUsed >= ACTIONS_PER_TURN) {
+    return `you have taken your ${ACTIONS_PER_TURN} actions this turn; end your turn (pg. 6)`;
+  }
+  switch (choice.kind) {
+    case "build":
+      return checkBuild(state, player, choice);
+    case "produce":
+      return checkProduce(state, player, choice);
+    case "factoryPurchase":
+      return checkFactoryPurchase(state, player, choice);
+    case "harborPurchase":
+      return checkHarborPurchase(state, player, choice.bought);
+    case "reprice":
+      return checkReprice(player, choice);
+    case "sail":
+      return checkSail(state, player, choice);
+    case "endTurn":
+      return null;
+    default:
+      // callBank, takeLoan, repayLoan: rejected by the scope gate before parsing.
+      return `${choice.kind} is not available`;
+  }
+}
+
+/** Whether `choice` may resolve the open decision `decisionId`. Never throws. */
+export function validate(state: GameState, decisionId: unknown, choice: unknown): Validation {
+  const checked = check(state, decisionId, choice);
+  return checked.ok ? { ok: true } : { ok: false, reason: checked.reason };
+}
+
+/**
+ * Resolves an open decision. Pure: the input state is not changed. Throws IllegalMoveError if
+ * `validate` would reject the choice.
+ */
+export function resolve(state: GameState, decisionId: unknown, choice: unknown): Resolution {
+  const checked = check(state, decisionId, choice);
+  if (!checked.ok) throw new IllegalMoveError(decisionId, checked.reason);
+  const draft = cloneJson(state);
+  const { decision } = checked;
+  draft.openDecisions = draft.openDecisions.filter((d) => d.id !== decision.id);
+  const events: GameEvent[] = [
+    publicEvent({
+      type: "decisionResolved",
+      decisionId: decision.id,
+      player: decision.player,
+    }),
+  ];
+  if (checked.choice.kind === "endTurn") {
+    events.push(...endTurn(draft));
+  } else {
+    events.push(...applyAction(draft, checked.choice).map(publicEvent));
+    draft.turn.actionsUsed += 1;
+    events.push(openTurnDecision(draft));
+  }
+  // Events and state must not share objects with each other or with the caller's choice.
+  return { state: draft, events: cloneJson(events) };
+}
+
+function applyAction(draft: GameState, choice: TurnChoice): GameEventBody[] {
+  const id = draft.turn.activePlayer;
+  switch (choice.kind) {
+    case "build":
+      return applyBuild(draft, id, choice);
+    case "produce":
+      return applyProduce(draft, id, choice);
+    case "factoryPurchase":
+      return applyFactoryPurchase(draft, id, choice);
+    case "harborPurchase": {
+      const seller = dockedAt(playerAt(draft, id));
+      if (seller === null) throw new Error("harbor purchase without a docked ship");
+      return applyHarborPurchase(draft, id, seller, choice.bought, false);
+    }
+    case "reprice":
+      return applyReprice(draft, id, choice);
+    case "sail":
+      return applySail(draft, id, choice);
+    default:
+      throw new Error(`${choice.kind} cannot be applied`);
+  }
+}
+
+/**
+ * What a timeout applies (R-PROTO-3). A missed turn move is a pass: the turn ends (R-PROTO-4,
+ * R-RULE-25).
+ */
+export function defaultChoice(state: GameState, decisionId: unknown): Choice {
+  const decision = findOpen(state, decisionId);
+  if (!decision)
+    throw new IllegalMoveError(decisionId, `decision ${String(decisionId)} is not open`);
+  if (decision.kind !== "turn") {
+    throw new IllegalMoveError(decisionId, unavailableDecision(decision.kind) ?? "not available");
+  }
+  return { kind: "endTurn" };
+}
