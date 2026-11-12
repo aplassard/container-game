@@ -2,7 +2,7 @@ import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { type GameState, resolve, validate } from "../src/index.js";
 import { configArb, seedArb } from "./arbitraries.js";
-import { playRandomGame, Rng, randomTurnChoice } from "./driver.js";
+import { playRandomGame, Rng, randomChoice } from "./driver.js";
 import { deepFreeze } from "./fixtures.js";
 
 /** Some mid-game states, reached by random play. */
@@ -64,6 +64,8 @@ describe("untrusted choices", () => {
       "endTurn",
       "callBank",
       "takeLoan",
+      "repayLoan",
+      "seizure",
       "deliveryBid",
     ];
     fc.assert(
@@ -90,7 +92,7 @@ describe("untrusted choices", () => {
           fc.constantFrom(-1, 0.5, 1e9, Number.NaN, Infinity, "red", null, [], {}, true),
         ),
         (state, seed, path, replacement) => {
-          const { decisionId, choice } = randomTurnChoice(state, new Rng(seed));
+          const { decisionId, choice } = randomChoice(state, new Rng(seed));
           checkUntrusted(state, decisionId, mutate(choice, path, replacement));
         },
       ),

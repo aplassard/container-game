@@ -1,4 +1,5 @@
 export { triggersGameEnd } from "./actions/produce.js";
+export { paymentLots } from "./bank.js";
 export { emptyCounts, emptyFactoryLots, emptyHarborLots, sumCounts, sumLots } from "./counts.js";
 export {
   defaultChoice,
@@ -21,7 +22,16 @@ export {
   totalContainers,
   type Violation,
 } from "./invariants.js";
-export { type LotOffer, legalMoves, type SellerOffer, type TurnMoves } from "./legal.js";
+export {
+  type LoanMoves,
+  type LotOffer,
+  legalMoves,
+  type SeizureMoves,
+  type SellerOffer,
+  seizureMoves,
+  type TurnMoves,
+} from "./legal.js";
+export { loansNeededFor } from "./loans.js";
 export { MAX_CHOICE_NUMBER } from "./parse.js";
 export { type Drawn, nextUint32, randomInt, seedPrng, shuffle } from "./prng.js";
 export * from "./rules.js";

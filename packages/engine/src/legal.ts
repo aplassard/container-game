@@ -1,15 +1,38 @@
 // What the active player can do with an open turn decision: which moves are available and the
 // parameters needed to build a legal choice. Consistent with validate(): a choice built from these
 // options (and any arrangement of the resulting district contents) is accepted.
+//
+// Loans: a move that pays is offered when it is affordable with the loans the player may still
+// take (R-RULE-23, R-AUC-6). Fixed-cost moves say how many loans they need (`loansNeeded`); a
+// purchase of price p needs `loansNeededFor(cash, p)` loans, up to `loans.available`, and its
+// offers are filtered by `budget` (cash plus every available loan). The choice carries the loans
+// in its `loans` field (an anchor purchase in `purchase.loans`).
 
 import { buildableFactoryColors, nextFactoryCost, nextWarehouseCost } from "./actions/build.js";
 import { produceOptions } from "./actions/produce.js";
 import { dockedAt } from "./actions/purchase.js";
 import { factorySpace, harborSpace, playerAt, playerOnRight, shipSpace } from "./board.js";
 import { sumCounts } from "./counts.js";
+import { loansAvailable, loansNeededFor, repayableLoans } from "./loans.js";
 import { cloneJson } from "./lots.js";
-import { ACTIONS_PER_TURN, FACTORY_LOT_PRICES, HARBOR_LOT_PRICES, UNION_WAGE } from "./rules.js";
-import type { Color, ColorCounts, District, GameState, PlayerId, PlayerState } from "./types.js";
+import {
+  ACTIONS_PER_TURN,
+  FACTORY_LOT_PRICES,
+  HARBOR_LOT_PRICES,
+  LOAN_AMOUNT,
+  UNION_WAGE,
+} from "./rules.js";
+import { defaultSeizure, seizureChoices } from "./seizure.js";
+import type {
+  Color,
+  ColorCounts,
+  District,
+  GameState,
+  PlayerId,
+  PlayerState,
+  SeizureChoice,
+  SeizureLocation,
+} from "./types.js";
 
 /** One non-empty lot of an opponent's district. */
 export interface LotOffer {
@@ -25,17 +48,33 @@ export interface SellerOffer {
   lots: LotOffer[];
 }
 
+export interface LoanMoves {
+  /** Loans outstanding (public, R-RULE-13). */
+  outstanding: number;
+  /** How many more may be taken now, as a free action or with a payment (pg. 16). */
+  available: number;
+  /** Cash per loan, taken from the supply; repaying pays the same back (pg. 16-17). */
+  amount: number;
+}
+
 export interface TurnMoves {
   decisionId: number;
   player: PlayerId;
   actionsLeft: number;
   /** Cash in hand: every payment comes from it (R-RULE-23). */
   cash: number;
+  /** Cash in hand plus every loan still available: the most any payment can be. */
+  budget: number;
+  loans: LoanMoves;
+  /** Free action `takeLoan`, `count` 1..max; null at the loan limit. */
+  takeLoan: { max: number } | null;
+  /** Free action `repayLoan`, `count` 1..max: loans held and payable from hand; null if none. */
+  repayLoan: { max: number } | null;
   /** Always available (R-RULE-25). */
   endTurn: true;
   build: {
-    factory: { cost: number; colors: Color[] } | null;
-    warehouse: { cost: number } | null;
+    factory: { cost: number; colors: Color[]; loansNeeded: number } | null;
+    warehouse: { cost: number; loansNeeded: number } | null;
   };
   /** `sets` lists every colour set that may be produced; each has `count` colours. */
   produce: {
@@ -44,10 +83,11 @@ export interface TurnMoves {
     count: number;
     sets: Color[][];
     factorySpace: number;
+    loansNeeded: number;
   } | null;
-  /** Opponents with at least 1 affordable container; buy up to `harborSpace`. */
+  /** Opponents with at least 1 container affordable within `budget`; buy up to `harborSpace`. */
   factoryPurchase: { harborSpace: number; sellers: SellerOffer[] } | null;
-  /** The harbor the ship is docked at, if it has an affordable container and the ship has room. */
+  /** The harbor the ship is docked at, if it has a container within `budget` and the ship has room. */
   harborPurchase: { seller: SellerOffer; shipSpace: number } | null;
   /** Reprice may be taken on either district, even an empty one (a no-op). */
   reprice: District[];
@@ -80,8 +120,18 @@ function cheapest(seller: SellerOffer): number {
   return Math.min(...seller.lots.map((l) => l.price));
 }
 
-function affordable(seller: SellerOffer, cash: number): boolean {
-  return seller.lots.length > 0 && cheapest(seller) <= cash;
+function affordable(seller: SellerOffer, budget: number): boolean {
+  return seller.lots.length > 0 && cheapest(seller) <= budget;
+}
+
+/** Cash in hand plus every loan the player may still take. */
+function budgetOf(player: PlayerState): number {
+  return player.cash + loansAvailable(player) * LOAN_AMOUNT;
+}
+
+/** A fixed cost the player can meet, with the loans it needs, or null. */
+function payable(player: PlayerState, cost: number): { loansNeeded: number } | null {
+  return cost <= budgetOf(player) ? { loansNeeded: loansNeededFor(player.cash, cost) } : null;
 }
 
 /** The moves for the open turn decision `decisionId`, or null if it is not an open turn decision. */
@@ -90,11 +140,17 @@ export function legalMoves(state: GameState, decisionId: number): TurnMoves | nu
   if (decision?.kind !== "turn") return null;
   const player = playerAt(state, decision.player);
   const actionsLeft = Math.max(0, ACTIONS_PER_TURN - state.turn.actionsUsed);
+  const available = loansAvailable(player);
+  const repayable = repayableLoans(player);
   const base = {
     decisionId,
     player: player.id,
     actionsLeft,
     cash: player.cash,
+    budget: budgetOf(player),
+    loans: { outstanding: player.loans, available, amount: LOAN_AMOUNT },
+    takeLoan: available > 0 ? { max: available } : null,
+    repayLoan: repayable > 0 ? { max: repayable } : null,
     endTurn: true as const,
   };
   if (actionsLeft === 0) {
@@ -123,20 +179,23 @@ function buildMoves(state: GameState, player: PlayerState): TurnMoves["build"] {
   const factoryCost = nextFactoryCost(player);
   const colors = buildableFactoryColors(state, player);
   const warehouseCost = nextWarehouseCost(player);
+  const factoryPay = factoryCost === null ? null : payable(player, factoryCost);
+  const warehousePay = warehouseCost === null ? null : payable(player, warehouseCost);
   return {
     factory:
-      factoryCost !== null && factoryCost <= player.cash && colors.length > 0
-        ? { cost: factoryCost, colors }
+      factoryCost !== null && factoryPay && colors.length > 0
+        ? { cost: factoryCost, colors, ...factoryPay }
         : null,
     warehouse:
-      warehouseCost !== null && warehouseCost <= player.cash && state.supply.warehouses > 0
-        ? { cost: warehouseCost }
+      warehouseCost !== null && warehousePay && state.supply.warehouses > 0
+        ? { cost: warehouseCost, ...warehousePay }
         : null,
   };
 }
 
 function produceMoves(state: GameState, player: PlayerState): TurnMoves["produce"] {
-  if (state.turn.produced || player.cash < UNION_WAGE) return null;
+  const wage = payable(player, UNION_WAGE);
+  if (state.turn.produced || !wage) return null;
   const options = produceOptions(state, player);
   if (options.sets.length === 0) return null;
   return {
@@ -145,6 +204,7 @@ function produceMoves(state: GameState, player: PlayerState): TurnMoves["produce
     count: options.count,
     sets: options.sets,
     factorySpace: Math.max(0, factorySpace(player)),
+    ...wage,
   };
 }
 
@@ -154,7 +214,7 @@ function factoryPurchaseMoves(state: GameState, player: PlayerState): TurnMoves[
   const sellers = state.players
     .filter((p) => p.id !== player.id)
     .map((p) => offer(p, p.factoryLots, FACTORY_LOT_PRICES))
-    .filter((s) => affordable(s, player.cash));
+    .filter((s) => affordable(s, budgetOf(player)));
   return sellers.length > 0 ? { harborSpace: space, sellers } : null;
 }
 
@@ -164,7 +224,7 @@ function harborPurchaseMoves(state: GameState, player: PlayerState): TurnMoves["
   if (at === null || space < 1) return null;
   const owner = playerAt(state, at);
   const seller = offer(owner, owner.harborLots, HARBOR_LOT_PRICES);
-  return affordable(seller, player.cash) ? { seller, shipSpace: space } : null;
+  return affordable(seller, budgetOf(player)) ? { seller, shipSpace: space } : null;
 }
 
 function sailMoves(state: GameState, player: PlayerState): TurnMoves["sail"] {
@@ -182,5 +242,32 @@ function sailMoves(state: GameState, player: PlayerState): TurnMoves["sail"] {
     harbors,
     bank: { holdingArea: cloneJson(player.holdingArea), maxLoad },
     shipSpace: space,
+  };
+}
+
+export interface SeizureMoves {
+  decisionId: number;
+  /** The player on the defaulter's right, who decides (pg. 17, R-RULE-1). */
+  player: PlayerId;
+  defaulter: PlayerId;
+  /** Where each seized container comes from, in order (pg. 17). */
+  locations: SeizureLocation[];
+  /** Every legal choice. */
+  choices: SeizureChoice[];
+  /** What a timeout applies (R-PROTO-8). */
+  default: SeizureChoice;
+}
+
+/** The legal choices for the open seizure decision `decisionId`, or null if it is not one. */
+export function seizureMoves(state: GameState, decisionId: number): SeizureMoves | null {
+  const decision = state.openDecisions.find((d) => d.id === decisionId);
+  if (decision?.kind !== "seizure") return null;
+  return {
+    decisionId,
+    player: decision.player,
+    defaulter: decision.defaulter,
+    locations: [...decision.locations],
+    choices: seizureChoices(state, decision),
+    default: defaultSeizure(state, decision),
   };
 }

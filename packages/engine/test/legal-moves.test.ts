@@ -82,7 +82,8 @@ describe("legalMoves", () => {
             checked += 1;
           }
           // ...and every move it leaves out is rejected.
-          for (const choice of excludedChoices(step.before)) {
+          const turnOpen = step.before.openDecisions[0]?.kind === "turn";
+          for (const choice of turnOpen ? excludedChoices(step.before) : []) {
             if (validate(step.before, step.decisionId, choice).ok) {
               throw new Error(`legalMoves omits a legal move: ${JSON.stringify(choice)}`);
             }
@@ -102,12 +103,23 @@ describe("legalMoves", () => {
       player: 0,
       actionsLeft: 2,
       cash: 20,
+      budget: 40,
+      loans: { outstanding: 0, available: 2, amount: 10 },
+      takeLoan: { max: 2 },
+      repayLoan: null,
       endTurn: true,
       build: {
-        factory: { cost: 6, colors: COLOR_LIST.filter((c) => c !== "red") },
-        warehouse: { cost: 4 },
+        factory: { cost: 6, colors: COLOR_LIST.filter((c) => c !== "red"), loansNeeded: 0 },
+        warehouse: { cost: 4, loansNeeded: 0 },
       },
-      produce: { wage: 1, wageTo: 2, count: 1, sets: [["red"]], factorySpace: 1 },
+      produce: {
+        wage: 1,
+        wageTo: 2,
+        count: 1,
+        sets: [["red"]],
+        factorySpace: 1,
+        loansNeeded: 0,
+      },
       factoryPurchase: {
         harborSpace: 1,
         sellers: [
