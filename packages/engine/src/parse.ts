@@ -1,6 +1,8 @@
 // Runtime shape checks for untrusted turn choices. Choices arrive as JSON from agents and the
 // browser, so nothing about them is trusted: `parseTurnChoice` either returns a well-formed,
-// normalized TurnChoice or a reason naming the offending field. It never throws.
+// normalized TurnChoice or a reason naming the offending field. It expects plain data (see
+// `snapshot` in untrusted.ts) and never throws on it. Untrusted fragments in a reason are always
+// quoted through `describe`, so reasons stay short.
 //
 // Shape only: whether the move is legal in the current state is the actions' business.
 
@@ -15,6 +17,7 @@ import type {
   SailChoice,
   TurnChoice,
 } from "./types.js";
+import { describe } from "./untrusted.js";
 
 /**
  * No count, id or loan number in a well-formed choice is anywhere near this; larger values are
@@ -41,7 +44,7 @@ function fields(value: unknown, path: string, allowed: readonly string[]): Field
   if (!isFields(value)) fail(path, "must be an object");
   for (const key of Object.keys(value)) {
     if (!allowed.includes(key)) {
-      fail(path, `has an unexpected field "${key}" (allowed: ${allowed.join(", ")})`);
+      fail(path, `has an unexpected field ${describe(key)} (allowed: ${allowed.join(", ")})`);
     }
   }
   return value;
@@ -58,7 +61,8 @@ function count(value: unknown, path: string): number {
   }
   if (value < 0) fail(path, `must not be negative, got ${value}`);
   if (value > MAX_CHOICE_NUMBER) fail(path, `is too large (${value})`);
-  return value;
+  // -0 is an integer; store it as 0 so that states survive a JSON round trip exactly.
+  return value === 0 ? 0 : value;
 }
 
 function color(value: unknown, path: string): Color {
@@ -81,7 +85,10 @@ function colorCounts(value: unknown, path: string): ColorCounts {
 function lots(value: unknown, path: string, length: number): ColorCounts[] {
   if (!Array.isArray(value)) fail(path, `must be an array of ${length} lots`);
   if (value.length !== length) fail(path, `must have exactly ${length} lots, got ${value.length}`);
-  return Array.from({ length }, (_, i) => colorCounts(value[i], `${path}[${i}]`));
+  return Array.from({ length }, (_, i) => {
+    if (!Object.hasOwn(value, i)) fail(path, `has a hole at index ${i}`);
+    return colorCounts(value[i], `${path}[${i}]`);
+  });
 }
 
 function factoryLots(value: unknown, path: string): FactoryLots {
@@ -96,15 +103,12 @@ function playerId(value: unknown, path: string): number {
   return count(value, path);
 }
 
-/** Loans are parsed for shape; only 0 survives (taking loans is gated in scope.ts). */
+/**
+ * `loans` is allowed only on choices that make a payment (see WithLoans). It is parsed for shape
+ * and then dropped: only 0 gets here, as taking loans is gated in scope.ts.
+ */
 function noLoans(obj: Fields, path: string): void {
   if (Object.hasOwn(obj, "loans")) count(obj.loans, `${path}.loans`);
-}
-
-function describe(value: unknown): string {
-  if (typeof value === "string") return JSON.stringify(value.slice(0, 40));
-  if (value === null || typeof value !== "object") return String(value);
-  return Array.isArray(value) ? "an array" : "an object";
 }
 
 const BUILD_FIELDS = ["kind", "building", "color", "loans"];
@@ -133,7 +137,11 @@ function parseProduce(obj: Fields): TurnChoice {
   const raw = required(obj, "colors", "choice");
   if (!Array.isArray(raw)) fail("choice.colors", "must be an array of colours");
   if (raw.length > COLORS.length) fail("choice.colors", `has more than ${COLORS.length} entries`);
-  const colors = raw.map((c, i) => color(c, `choice.colors[${i}]`));
+  const colors: Color[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    if (!Object.hasOwn(raw, i)) fail("choice.colors", `has a hole at index ${i}`);
+    colors.push(color(raw[i], `choice.colors[${i}]`));
+  }
   const repeated = colors.find((c, i) => colors.indexOf(c) !== i);
   if (repeated) fail("choice.colors", `lists ${repeated} twice: each factory produces 1 container`);
   return {
@@ -185,7 +193,9 @@ function parseSail(obj: Fields): SailChoice {
   }
   if (to === "bank") {
     fields(obj, "choice", ["kind", "to", "load"]);
-    return { kind: "sail", to, load: colorCounts(required(obj, "load", "choice"), "choice.load") };
+    // An absent load loads nothing (pg. 11: "you may load").
+    const load = Object.hasOwn(obj, "load") ? colorCounts(obj.load, "choice.load") : emptyCounts();
+    return { kind: "sail", to, load };
   }
   if (isFields(to)) {
     fields(obj, "choice", ["kind", "to", "purchase"]);
@@ -222,9 +232,6 @@ const PARSERS: Record<string, (obj: Fields) => TurnChoice> = {
     return { kind: "endTurn" };
   },
 };
-
-/** The kinds `parseTurnChoice` knows. Other turn kinds are gated before parsing (scope.ts). */
-export const PARSED_TURN_KINDS: readonly string[] = Object.keys(PARSERS);
 
 export function parseTurnChoice(raw: unknown): Parsed<TurnChoice> {
   try {

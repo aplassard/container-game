@@ -29,6 +29,7 @@ import type {
   TurnChoice,
   TurnDecision,
 } from "./types.js";
+import { decisionIdProblem, snapshot } from "./untrusted.js";
 
 export type Validation = { ok: true } | { ok: false; reason: string };
 
@@ -37,15 +38,19 @@ export interface Resolution {
   events: GameEvent[];
 }
 
-/** `resolve` was given a decision that is not open or a choice that `validate` rejects. */
+/**
+ * `resolve` or `defaultChoice` was given a decision that is not open or a choice that `validate`
+ * rejects. `decisionId` is the id only when it was a well-formed one, else null; the message is
+ * the (bounded) reason.
+ */
 export class IllegalMoveError extends Error {
-  readonly decisionId: unknown;
+  readonly decisionId: number | null;
   readonly reason: string;
 
   constructor(decisionId: unknown, reason: string) {
-    super(`decision ${String(decisionId)}: ${reason}`);
+    super(reason);
     this.name = "IllegalMoveError";
-    this.decisionId = decisionId;
+    this.decisionId = decisionIdProblem(decisionId) === null ? (decisionId as number) : null;
     this.reason = reason;
   }
 }
@@ -74,24 +79,38 @@ const ACTION_KINDS: readonly TurnChoice["kind"][] = [
   "reprice",
 ];
 
-type Checked =
+export type Checked =
   | { ok: true; decision: TurnDecision; choice: TurnChoice }
   | { ok: false; reason: string };
 
-function findOpen(state: GameState, decisionId: unknown): Decision | null {
-  if (typeof decisionId !== "number") return null;
-  return state.openDecisions.find((d) => d.id === decisionId) ?? null;
+/** The open decision `decisionId` names, or why there is none. Never throws. */
+function findOpen(
+  state: GameState,
+  decisionId: unknown,
+): { ok: true; decision: Decision } | { ok: false; reason: string } {
+  const problem = decisionIdProblem(decisionId);
+  if (problem) return { ok: false, reason: problem };
+  const decision = state.openDecisions.find((d) => d.id === decisionId);
+  return decision
+    ? { ok: true, decision }
+    : { ok: false, reason: `decision ${decisionId} is not open` };
 }
 
-function check(state: GameState, decisionId: unknown, raw: unknown): Checked {
-  const decision = findOpen(state, decisionId);
-  if (!decision) {
-    const id = typeof decisionId === "number" ? decisionId : JSON.stringify(decisionId ?? null);
-    return { ok: false, reason: `decision ${id} is not open` };
-  }
+/**
+ * The strict check behind validate and resolve. Never throws for any input, however hostile:
+ * the choice is first copied to plain data (snapshot), and everything after works on that copy.
+ * An exception from here is an engine bug, which is why the tests use this entry point.
+ */
+export function checkMove(state: GameState, decisionId: unknown, untrusted: unknown): Checked {
+  const found = findOpen(state, decisionId);
+  if (!found.ok) return found;
+  const { decision } = found;
   if (decision.kind !== "turn") {
     return { ok: false, reason: unavailableDecision(decision.kind) ?? "not available" };
   }
+  const copied = snapshot(untrusted);
+  if (!copied.ok) return copied;
+  const raw = copied.value;
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
     return { ok: false, reason: "choice must be an object with a kind" };
   }
@@ -129,7 +148,9 @@ function checkTurnChoice(state: GameState, choice: TurnChoice): string | null {
     case "reprice":
       return checkReprice(player, choice);
     case "sail":
-      return checkSail(state, player, choice);
+      // Container Island never gets here (the scope gate rejects it first); routed through the
+      // gate again only to narrow the type.
+      return choice.to === "island" ? unavailableMove(choice) : checkSail(state, player, choice);
     case "endTurn":
       return null;
     default:
@@ -138,10 +159,17 @@ function checkTurnChoice(state: GameState, choice: TurnChoice): string | null {
   }
 }
 
-/** Whether `choice` may resolve the open decision `decisionId`. Never throws. */
+/**
+ * Whether `choice` may resolve the open decision `decisionId`. Never throws: should checkMove
+ * ever throw (an engine bug), the choice is reported as malformed instead.
+ */
 export function validate(state: GameState, decisionId: unknown, choice: unknown): Validation {
-  const checked = check(state, decisionId, choice);
-  return checked.ok ? { ok: true } : { ok: false, reason: checked.reason };
+  try {
+    const checked = checkMove(state, decisionId, choice);
+    return checked.ok ? { ok: true } : { ok: false, reason: checked.reason };
+  } catch {
+    return { ok: false, reason: "malformed choice" };
+  }
 }
 
 /**
@@ -149,7 +177,7 @@ export function validate(state: GameState, decisionId: unknown, choice: unknown)
  * `validate` would reject the choice.
  */
 export function resolve(state: GameState, decisionId: unknown, choice: unknown): Resolution {
-  const checked = check(state, decisionId, choice);
+  const checked = checkMove(state, decisionId, choice);
   if (!checked.ok) throw new IllegalMoveError(decisionId, checked.reason);
   const draft = cloneJson(state);
   const { decision } = checked;
@@ -189,6 +217,7 @@ function applyAction(draft: GameState, choice: TurnChoice): GameEventBody[] {
     case "reprice":
       return applyReprice(draft, id, choice);
     case "sail":
+      if (choice.to === "island") throw new Error("sail to island cannot be applied");
       return applySail(draft, id, choice);
     default:
       throw new Error(`${choice.kind} cannot be applied`);
@@ -200,11 +229,13 @@ function applyAction(draft: GameState, choice: TurnChoice): GameEventBody[] {
  * R-RULE-25).
  */
 export function defaultChoice(state: GameState, decisionId: unknown): Choice {
-  const decision = findOpen(state, decisionId);
-  if (!decision)
-    throw new IllegalMoveError(decisionId, `decision ${String(decisionId)} is not open`);
-  if (decision.kind !== "turn") {
-    throw new IllegalMoveError(decisionId, unavailableDecision(decision.kind) ?? "not available");
+  const found = findOpen(state, decisionId);
+  if (!found.ok) throw new IllegalMoveError(decisionId, found.reason);
+  if (found.decision.kind !== "turn") {
+    throw new IllegalMoveError(
+      decisionId,
+      unavailableDecision(found.decision.kind) ?? "not available",
+    );
   }
   return { kind: "endTurn" };
 }

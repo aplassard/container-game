@@ -1,5 +1,6 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
+import { checkMove } from "../src/decisions.js";
 import { type GameState, resolve, validate } from "../src/index.js";
 import { configArb, seedArb } from "./arbitraries.js";
 import { playRandomGame, Rng, randomTurnChoice } from "./driver.js";
@@ -31,7 +32,10 @@ function mutate(value: unknown, path: number[], replacement: unknown): unknown {
 /** validate never throws; a rejected choice makes resolve throw; nothing is ever mutated. */
 function checkUntrusted(state: GameState, decisionId: unknown, choice: unknown): void {
   const before = JSON.stringify(state);
+  // The strict entry point: an engine exception fails the test instead of becoming a rejection.
+  const strict = checkMove(state, decisionId, choice);
   const verdict = validate(state, decisionId, choice);
+  expect(verdict.ok).toBe(strict.ok);
   expect(typeof verdict.ok).toBe("boolean");
   if (verdict.ok) {
     resolve(state, decisionId, choice);

@@ -1,9 +1,9 @@
 // Sail action (pg. 11): to the ocean from anywhere else, or from the ocean to an opponent's harbor
 // or the Off-Shore Bank, with that location's free anchor action in the same choice (R-RULE-9).
-// Sailing to Container Island is gated in scope.ts and never reaches this module.
+// Sailing to Container Island is gated in scope.ts and never reaches this module (OfferedSail).
 
 import { isSeat, playerAt, shipSpace } from "../board.js";
-import { sumCounts } from "../counts.js";
+import { emptyCounts, sumCounts } from "../counts.js";
 import { addCounts, countsWithin, describeCounts } from "../lots.js";
 import { COLORS } from "../rules.js";
 import type {
@@ -17,6 +17,9 @@ import type {
 } from "../types.js";
 import { applyHarborPurchase, checkHarborPurchaseFrom } from "./purchase.js";
 
+/** The Sail choices this engine version offers: everything but Container Island. */
+export type OfferedSail = Exclude<SailChoice, { to: "island" }>;
+
 export function describeLocation(location: ShipLocation): string {
   if (typeof location === "object") return `player ${location.harbor}'s harbor`;
   return { ocean: "the ocean", island: "Container Island", bank: "the Off-Shore Bank" }[location];
@@ -25,7 +28,7 @@ export function describeLocation(location: ShipLocation): string {
 export function checkSail(
   state: GameState,
   player: PlayerState,
-  choice: SailChoice,
+  choice: OfferedSail,
 ): string | null {
   const from = player.ship.location;
   if (choice.to === "ocean") {
@@ -35,9 +38,7 @@ export function checkSail(
     // Moving between boards always goes through the ocean (pg. 11 TIP).
     return `your ship is at ${describeLocation(from)}: sail to the ocean first, then to ${describeLocation(choice.to)} (pg. 11)`;
   }
-  if (choice.to === "bank") return checkLoad(player, choice.load);
-  // Unreachable: the scope gate rejects it first (scope.ts). Kept for type narrowing.
-  if (choice.to === "island") return "sailing to Container Island is not available";
+  if (choice.to === "bank") return checkLoad(player, choice.load ?? emptyCounts());
   const harbor = choice.to.harbor;
   if (!isSeat(state, harbor)) return `there is no player ${harbor}`;
   if (harbor === player.id) return "your ship can never enter your own harbor (pg. 6)";
@@ -57,16 +58,17 @@ function checkLoad(player: PlayerState, load: ColorCounts): string | null {
   return null;
 }
 
-export function applySail(draft: GameState, id: PlayerId, choice: SailChoice): GameEventBody[] {
+export function applySail(draft: GameState, id: PlayerId, choice: OfferedSail): GameEventBody[] {
   const player = playerAt(draft, id);
   const from = player.ship.location;
   const to: ShipLocation = choice.to;
   player.ship.location = to;
   const events: GameEventBody[] = [{ type: "sailed", player: id, from, to }];
-  if (choice.to === "bank" && sumCounts(choice.load) > 0) {
-    for (const color of COLORS) player.holdingArea[color] -= choice.load[color];
-    player.ship.cargo = addCounts(player.ship.cargo, choice.load);
-    events.push({ type: "loaded", player: id, containers: choice.load });
+  const load = choice.to === "bank" ? (choice.load ?? emptyCounts()) : emptyCounts();
+  if (sumCounts(load) > 0) {
+    for (const color of COLORS) player.holdingArea[color] -= load[color];
+    player.ship.cargo = addCounts(player.ship.cargo, load);
+    events.push({ type: "loaded", player: id, containers: load });
   }
   if (typeof choice.to === "object" && choice.purchase) {
     events.push(...applyHarborPurchase(draft, id, choice.to.harbor, choice.purchase.bought, true));

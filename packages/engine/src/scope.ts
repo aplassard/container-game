@@ -20,6 +20,9 @@ function takesLoans(value: unknown): boolean {
   return Number.isInteger(loans) && (loans as number) > 0;
 }
 
+/** The turn choices that make a payment and so may carry `loans` (see WithLoans). */
+const PAYING_KINDS: readonly unknown[] = ["build", "produce", "factoryPurchase", "harborPurchase"];
+
 export const UNAVAILABLE_MOVES: readonly UnavailableMove[] = [
   {
     matches: (c) => c.kind === "callBank",
@@ -39,7 +42,9 @@ export const UNAVAILABLE_MOVES: readonly UnavailableMove[] = [
       "sailing to Container Island (delivery auctions) is not available in this version of the game",
   },
   {
-    matches: (c) => takesLoans(c) || (c.kind === "sail" && takesLoans(c.purchase)),
+    matches: (c) =>
+      (PAYING_KINDS.includes(c.kind) && takesLoans(c)) ||
+      (c.kind === "sail" && takesLoans(c.purchase)),
     reason: "taking loans with a move is not available in this version of the game; omit loans",
   },
 ];
@@ -55,8 +60,9 @@ const UNAVAILABLE_DECISION_KINDS: readonly DecisionKind[] = [
 ];
 
 /** The reason a raw choice is not available yet, or null if the gate lets it through. */
-export function unavailableMove(choice: Raw): string | null {
-  return UNAVAILABLE_MOVES.find((move) => move.matches(choice))?.reason ?? null;
+export function unavailableMove(choice: object): string | null {
+  const raw = choice as Raw;
+  return UNAVAILABLE_MOVES.find((move) => move.matches(raw))?.reason ?? null;
 }
 
 export function unavailableDecision(kind: DecisionKind): string | null {

@@ -224,7 +224,12 @@ export type Decision =
   | BankPlacementDecision;
 export type DecisionKind = Decision["kind"];
 
-/** Loans taken before the payment or bid in the same choice (R-AUC-6, R-RULE-23). */
+/**
+ * Loans taken before the payment or bid in the same choice (R-AUC-6, R-RULE-23). The field exists
+ * only on choices that pay or bid (Build, Produce, Factory and Harbor Purchase, the anchor
+ * purchase of a Sail, Call Bank with cash, and the auction choices); on any other choice it is an
+ * unexpected field. Omitted means 0.
+ */
 export interface WithLoans {
   loans?: number;
 }
@@ -258,8 +263,8 @@ export type SailChoice =
   | { kind: "sail"; to: "ocean" }
   /** Opens the delivery auction (pg. 15); illegal with an empty ship (R-RULE-4). */
   | { kind: "sail"; to: "island" }
-  /** Loads containers from the holding area on arrival (pg. 11, R-RULE-9). */
-  | { kind: "sail"; to: "bank"; load: ColorCounts }
+  /** Loads containers from the holding area on arrival (pg. 11, R-RULE-9); omitted loads nothing. */
+  | { kind: "sail"; to: "bank"; load?: ColorCounts }
   | { kind: "sail"; to: { harbor: PlayerId }; purchase?: AnchorPurchase };
 export type RepriceChoice =
   | { kind: "reprice"; district: "factory"; lots: FactoryLots }

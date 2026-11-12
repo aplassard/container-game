@@ -113,7 +113,7 @@ export function endGame(draft: GameState): GameEvent[] {
       "Bank auctions at game end (none can exist in this engine version)",
     );
   }
+  // The resolved turn decision is already closed (resolve), and no other decision is open.
   draft.phase = "finished";
-  draft.openDecisions = [];
   return [publicEvent({ type: "gameFinished" })];
 }
