@@ -6,8 +6,10 @@ import {
   emptyHarborLots,
   type GameState,
   legalMoves,
+  type PlayerState,
   resolve,
   type TurnChoice,
+  type TurnMoves,
   validate,
 } from "../src/index.js";
 import { configArb, seedArb } from "./arbitraries.js";
@@ -90,6 +92,39 @@ function excludedChoices(state: GameState): TurnChoice[] {
       }
       out.push({ kind: "sail", to: "bank", load });
     }
+  }
+  return [...out, ...withMaxLoans(out, moves.loans.available), ...loanExclusions(moves, me)];
+}
+
+const PAYING: readonly string[] = ["build", "produce", "factoryPurchase", "harborPurchase"];
+
+/**
+ * Every excluded payment again, with every loan still available: legalMoves offers a payment
+ * whenever the loans make it affordable, so these must be rejected too.
+ */
+function withMaxLoans(excluded: readonly TurnChoice[], available: number): TurnChoice[] {
+  if (available === 0) return [];
+  return excluded
+    .filter((c) => PAYING.includes(c.kind))
+    .map((c) => ({ ...c, loans: available }) as TurnChoice);
+}
+
+/** Loan moves beyond what legalMoves offers: more loans than the limit, more repaid than allowed. */
+function loanExclusions(moves: TurnMoves, me: PlayerState): TurnChoice[] {
+  const beyond = moves.loans.available + 1;
+  const out: TurnChoice[] = [
+    { kind: "takeLoan", count: moves.takeLoan ? moves.takeLoan.max + 1 : 1 },
+  ];
+  out.push({ kind: "repayLoan", count: moves.repayLoan ? moves.repayLoan.max + 1 : 1 });
+  // A payment that names more loans than are available, on a move that is otherwise offered.
+  if (moves.build.warehouse) out.push({ kind: "build", building: "warehouse", loans: beyond });
+  const [color] = moves.build.factory?.colors ?? [];
+  if (color) out.push({ kind: "build", building: "factory", color, loans: beyond });
+  const [set] = moves.produce?.sets ?? [];
+  if (set) {
+    const factoryLots = structuredCloneJson(me.factoryLots);
+    for (const c of set) factoryLots[0][c] += 1;
+    out.push({ kind: "produce", colors: set, factoryLots, loans: beyond });
   }
   return out;
 }
