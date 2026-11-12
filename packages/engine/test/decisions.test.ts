@@ -201,6 +201,30 @@ describe("seizure decisions", () => {
   });
 });
 
+describe("turn-start steps", () => {
+  const messages = (state: GameState): string[] => findViolations(state).map((v) => v.message);
+
+  it("wait in a step only for that step's decision (R-PROTO-7, R-PROTO-8)", () => {
+    const interest = game();
+    interest.turn.step = "interest";
+    expect(messages(interest)).toContain(
+      "the turn is paused in the interest step without a seizure decision",
+    );
+    const bankAuctions = game();
+    bankAuctions.turn.step = "bankAuctions";
+    expect(messages(bankAuctions)).toContain(
+      "the turn is paused in the bankAuctions step without a bankPlacement decision",
+    );
+  });
+
+  it("do not apply once the game is over", () => {
+    const state = openOnly(game());
+    state.phase = "finished";
+    state.turn.step = "interest";
+    expectValid(state);
+  });
+});
+
 describe("returnPlacement decisions", () => {
   /** Player 1 was outbid in player 0's turn; its red container is back in harbor lot $2. */
   function returned(): GameState {

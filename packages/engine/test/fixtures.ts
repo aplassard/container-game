@@ -184,3 +184,46 @@ export function deepFreeze<T>(value: T): T {
 export function eventTypes(events: GameEvent[]): string[] {
   return events.map((e) => e.type);
 }
+
+export function giveScoring(state: GameState, id: number, scoring: Partial<ColorCounts>): void {
+  const p = player(state, id);
+  swap(state, p.scoringArea, counts(scoring));
+  p.scoringArea = counts(scoring);
+}
+
+/** Loans are only cards: setting the count changes no cash (the cash came and went earlier). */
+export function setLoans(state: GameState, id: number, loans: number): void {
+  player(state, id).loans = loans;
+}
+
+/** An active auction on Bank container lot `lot`: `holder` moved `cash` from hand onto the cash bid tile. */
+export function cashBid(state: GameState, holder: number, lot: 0 | 1 | 2, cash: number): void {
+  player(state, holder).cash -= cash;
+  state.bank.auctionTokens -= 1;
+  state.bank.auctions.push({ lotKind: "container", lot, holder, cash });
+}
+
+/**
+ * An active auction on Bank cash lot `lot`: `holder` moved one `color` container from factory lot
+ * `from` onto the container bid tile, leaving a reserve token there (pg. 13).
+ */
+export function containerBid(
+  state: GameState,
+  holder: number,
+  lot: 0 | 1 | 2,
+  color: Color,
+  from: 0 | 1 | 2 | 3 = 1,
+): void {
+  const p = player(state, holder);
+  p.factoryLots[from][color] -= 1;
+  p.reserveTokens.factory[from] += 1;
+  const tile = { factory: emptyFactoryLots(), harbor: emptyHarborLots() };
+  tile.factory[from][color] = 1;
+  state.bank.auctionTokens -= 1;
+  state.bank.auctions.push({ lotKind: "cash", lot, holder, containers: tile });
+}
+
+/** Ends player 0's turn in `state` (a fixture), so player 1's turn starts; checks invariants. */
+export function startTurnOf1(state: GameState): { state: GameState; events: GameEvent[] } {
+  return play(state, { kind: "endTurn" });
+}
