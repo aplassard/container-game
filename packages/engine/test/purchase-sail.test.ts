@@ -216,6 +216,38 @@ describe("Harbor Purchase", () => {
     );
   });
 
+  it("rejects when the ship is at the Off-Shore Bank or Container Island", () => {
+    for (const location of ["bank", "island"] as const) {
+      const state = dockedFixture();
+      player(state, 0).ship.location = location;
+      checkInvariants(state);
+      expectRejected(
+        state,
+        { kind: "harborPurchase", bought: harbor({ 0: { blue: 1 } }) },
+        "must be docked",
+      );
+      expect(legalMoves(state, openId(state))?.harborPurchase).toBeNull();
+    }
+  });
+
+  it("is still available as the anchor action of a Sail from the ocean", () => {
+    const state = dockedFixture();
+    player(state, 0).ship.location = "ocean";
+    expectRejected(
+      state,
+      { kind: "harborPurchase", bought: harbor({ 0: { blue: 1 } }) },
+      "must be docked",
+    );
+    const next = play(state, {
+      kind: "sail",
+      to: { harbor: 1 },
+      purchase: { bought: harbor({ 0: { blue: 1 } }) },
+    });
+    expect(player(next.state, 0).ship.cargo).toEqual(counts({ blue: 1 }));
+    // ...and as a regular action once docked.
+    play(next.state, { kind: "harborPurchase", bought: harbor({ 0: { blue: 1 } }) });
+  });
+
   it("rejects buying nothing (R-RULE-26)", () => {
     expectRejected(
       dockedFixture(),
