@@ -15,12 +15,18 @@ import {
 describe("validate: decisions", () => {
   it("rejects unknown and malformed decision ids", () => {
     const state = fixture();
-    for (const id of [1, -1, 0.5, "0", null, {}, Number.NaN]) {
-      expectRejected(state, { kind: "endTurn" }, "is not open", id);
+    expectRejected(state, { kind: "endTurn" }, "decision 1 is not open", 1);
+    for (const id of [-1, 0.5, "0", null, {}, Number.NaN, 2 ** 53]) {
+      expectRejected(
+        state,
+        { kind: "endTurn" },
+        "decision id must be a non-negative whole number",
+        id,
+      );
     }
     expect(validate(state, undefined, { kind: "endTurn" })).toEqual({
       ok: false,
-      reason: "decision null is not open",
+      reason: "decision id must be a non-negative whole number, got undefined",
     });
   });
 
@@ -188,7 +194,11 @@ describe("validate: choice shapes", () => {
       { kind: "sail", to: { harbor: 1, x: 1 } },
       'unexpected field "x"',
     ],
-    ["a Bank sail without load", { kind: "sail", to: "bank" }, "choice.load is missing"],
+    [
+      "a Bank sail with a malformed load",
+      { kind: "sail", to: "bank", load: [] },
+      "choice.load must be an object",
+    ],
     [
       "a purchase on an ocean sail",
       { kind: "sail", to: "ocean", purchase: {} },

@@ -6,8 +6,10 @@ import {
   emptyHarborLots,
   type GameState,
   legalMoves,
+  type PlayerState,
   resolve,
   type TurnChoice,
+  type TurnMoves,
   validate,
 } from "../src/index.js";
 import { configArb, seedArb } from "./arbitraries.js";
@@ -65,24 +67,149 @@ function excludedChoices(state: GameState): TurnChoice[] {
     });
   }
   if (!moves.sail?.ocean) out.push({ kind: "sail", to: "ocean" });
-  // Call Bank on a lot that is not offered, with the smallest bid that could be legal there; and
-  // one less than the minimum on an offered lot.
+  // Sail to a harbor: never your own; others only when offered (ship in the ocean, actions left).
+  out.push({ kind: "sail", to: { harbor: me.id } });
+  for (const p of state.players) {
+    if (p.id !== me.id && !moves.sail?.harbors.some((h) => h.player === p.id)) {
+      out.push({ kind: "sail", to: { harbor: p.id } });
+    }
+  }
+  const bank = moves.sail?.bank;
+  if (!bank) {
+    out.push({ kind: "sail", to: "bank" });
+  } else {
+    // A load beyond the holding area, and a load beyond the free ship space.
+    const beyondHolding = { ...me.holdingArea, red: me.holdingArea.red + 1 };
+    out.push({ kind: "sail", to: "bank", load: beyondHolding });
+    const total = COLOR_LIST.reduce((n, c) => n + me.holdingArea[c], 0);
+    if (total > bank.maxLoad) {
+      const load = { red: 0, yellow: 0, green: 0, blue: 0, white: 0 };
+      let left = bank.maxLoad + 1;
+      for (const c of COLOR_LIST) {
+        const n = Math.min(left, me.holdingArea[c]);
+        load[c] = n;
+        left -= n;
+      }
+      out.push({ kind: "sail", to: "bank", load });
+    }
+  }
+  return [
+    ...out,
+    ...withMaxLoans(out, moves.loans.available),
+    ...loanExclusions(moves, me),
+    ...callBankExclusions(moves, me),
+  ];
+}
+
+const PAYING: readonly string[] = ["build", "produce", "factoryPurchase", "harborPurchase"];
+
+/**
+ * Every excluded payment again, with every loan still available: legalMoves offers a payment
+ * whenever the loans make it affordable, so these must be rejected too.
+ */
+function withMaxLoans(excluded: readonly TurnChoice[], available: number): TurnChoice[] {
+  if (available === 0) return [];
+  return excluded
+    .filter((c) => PAYING.includes(c.kind))
+    .map((c) => ({ ...c, loans: available }) as TurnChoice);
+}
+
+/** Loan moves beyond what legalMoves offers: more loans than the limit, more repaid than allowed. */
+function loanExclusions(moves: TurnMoves, me: PlayerState): TurnChoice[] {
+  const beyond = moves.loans.available + 1;
+  const out: TurnChoice[] = [
+    { kind: "takeLoan", count: moves.takeLoan ? moves.takeLoan.max + 1 : 1 },
+  ];
+  out.push({ kind: "repayLoan", count: moves.repayLoan ? moves.repayLoan.max + 1 : 1 });
+  // A payment that names more loans than are available, on a move that is otherwise offered.
+  if (moves.build.warehouse) out.push({ kind: "build", building: "warehouse", loans: beyond });
+  const [color] = moves.build.factory?.colors ?? [];
+  if (color) out.push({ kind: "build", building: "factory", color, loans: beyond });
+  const [set] = moves.produce?.sets ?? [];
+  if (set) {
+    const factoryLots = structuredCloneJson(me.factoryLots);
+    for (const c of set) factoryLots[0][c] += 1;
+    out.push({ kind: "produce", colors: set, factoryLots, loans: beyond });
+  }
+  return out;
+}
+
+/**
+ * Call Bank choices legalMoves leaves out, each with every loan still available on a cash bid
+ * (legalMoves offers a cash bid whenever the loans make it affordable): a bid on a lot that is not
+ * offered, a bid below the minimum, more cash than the budget, more containers than held.
+ */
+function callBankExclusions(moves: TurnMoves, me: PlayerState): TurnChoice[] {
+  const out: TurnChoice[] = [];
   const offered = moves.callBank?.lots ?? [];
-  const tile = {
+  const loans = moves.loans.available > 0 ? { loans: moves.loans.available } : {};
+  const all = {
     factory: structuredCloneJson(me.factoryLots),
     harbor: structuredCloneJson(me.harborLots),
   };
+  const held = COLOR_LIST.reduce(
+    (n, c) => n + [...all.factory, ...all.harbor].reduce((m, lot) => m + lot[c], 0),
+    0,
+  );
+  /** The first `n` of the player's district containers, by lot. */
+  const firstN = (n: number) => {
+    const tile = { factory: emptyFactoryLots(), harbor: emptyHarborLots() };
+    let left = n;
+    for (const district of ["factory", "harbor"] as const) {
+      all[district].forEach((lot, i) => {
+        for (const c of COLOR_LIST) {
+          const take = Math.min(left, lot[c]);
+          const target = tile[district][i];
+          if (target) target[c] += take;
+          left -= take;
+        }
+      });
+    }
+    return tile;
+  };
+  const budgetCash = Math.min(moves.budget, 1000);
   for (const lot of [0, 1, 2] as const) {
     const cashOffer = offered.find((l) => l.lotKind === "container" && l.lot === lot);
-    const minCash = cashOffer?.minBid ?? 1;
-    out.push({
-      kind: "callBank",
-      lotKind: "container",
-      lot,
-      cash: cashOffer ? minCash - 1 : Math.min(me.cash, Math.max(minCash, me.cash)),
-    });
+    if (cashOffer) {
+      if (cashOffer.minBid > 1) {
+        out.push({
+          kind: "callBank",
+          lotKind: "container",
+          lot,
+          cash: cashOffer.minBid - 1,
+          ...loans,
+        });
+      }
+      if (moves.budget + 1 <= 1000) {
+        out.push({ kind: "callBank", lotKind: "container", lot, cash: moves.budget + 1, ...loans });
+      }
+    } else {
+      out.push({
+        kind: "callBank",
+        lotKind: "container",
+        lot,
+        cash: Math.max(1, budgetCash),
+        ...loans,
+      });
+    }
     const containerOffer = offered.find((l) => l.lotKind === "cash" && l.lot === lot);
-    if (!containerOffer) out.push({ kind: "callBank", lotKind: "cash", lot, containers: tile });
+    if (containerOffer) {
+      if (containerOffer.minBid > 1) {
+        out.push({
+          kind: "callBank",
+          lotKind: "cash",
+          lot,
+          containers: firstN(containerOffer.minBid - 1),
+        });
+      }
+      const more = structuredCloneJson(all);
+      more.factory[0].red += 1;
+      out.push({ kind: "callBank", lotKind: "cash", lot, containers: more });
+    } else if (held > 0) {
+      out.push({ kind: "callBank", lotKind: "cash", lot, containers: all });
+    } else {
+      out.push({ kind: "callBank", lotKind: "cash", lot, containers: firstN(0) });
+    }
   }
   return out;
 }

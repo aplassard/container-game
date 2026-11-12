@@ -213,7 +213,8 @@ function candidates(state: GameState, moves: TurnMoves, rng: Rng): Candidate[] {
   }
   if (produce) {
     list.push([
-      payWeight(60, produce.loansNeeded),
+      // A Produce that yields nothing stays possible but rare: it only burns the wage and an action.
+      payWeight(produce.count > 0 ? 60 : 1, produce.loansNeeded),
       () => {
         const colors = rng.pick(produce.sets);
         const produced = emptyCounts();

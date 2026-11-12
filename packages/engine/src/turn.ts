@@ -39,14 +39,6 @@ const TURN_START_STEPS: readonly TurnStartStep[] = [
   { step: "bankAuctions", run: winBankAuctions },
 ];
 
-/** A state this engine version cannot reach by resolving decisions; never a player's mistake. */
-export class UnsupportedStateError extends Error {
-  constructor(what: string) {
-    super(`unsupported state: ${what}`);
-    this.name = "UnsupportedStateError";
-  }
-}
-
 /** Starts `player`'s turn: fresh turn state, the turn-start steps in order, then the first move. */
 export function startTurn(draft: GameState, player: PlayerId): GameEvent[] {
   draft.turn = {
@@ -113,7 +105,7 @@ export function endGame(draft: GameState): GameEvent[] {
   draft.phase = "ending";
   const events = resolveAuctionsAtEnd(draft).map(publicEvent);
   if (draft.openDecisions.length > 0) return events;
+  // Every decision of the sequence is resolved (and the turn decision was closed by resolve).
   draft.phase = "finished";
-  draft.openDecisions = [];
   return [...events, publicEvent({ type: "gameFinished" })];
 }

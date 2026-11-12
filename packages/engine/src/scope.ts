@@ -29,8 +29,9 @@ const UNAVAILABLE_DECISION_KINDS: readonly DecisionKind[] = [
 ];
 
 /** The reason a raw choice is not available yet, or null if the gate lets it through. */
-export function unavailableMove(choice: Raw): string | null {
-  return UNAVAILABLE_MOVES.find((move) => move.matches(choice))?.reason ?? null;
+export function unavailableMove(choice: object): string | null {
+  const raw = choice as Raw;
+  return UNAVAILABLE_MOVES.find((move) => move.matches(raw))?.reason ?? null;
 }
 
 export function unavailableDecision(kind: DecisionKind): string | null {

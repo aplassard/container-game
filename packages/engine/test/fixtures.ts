@@ -3,6 +3,7 @@
 // states it builds keep every invariant.
 
 import { expect } from "vitest";
+import { checkMove } from "../src/decisions.js";
 import {
   type Color,
   type ColorCounts,
@@ -160,6 +161,8 @@ export function expectRejected(
   decisionId: unknown = openId(state),
 ): void {
   const before = structuredCloneJson(state);
+  // The strict entry point must agree, and must not throw (an exception there is an engine bug).
+  expect(checkMove(state, decisionId, choice).ok).toBe(false);
   const verdict = validate(state, decisionId, choice);
   expect(verdict.ok).toBe(false);
   if (verdict.ok) return;

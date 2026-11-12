@@ -54,6 +54,7 @@ import type {
   TurnChoice,
   TurnDecision,
 } from "./types.js";
+import { decisionIdProblem, describe, snapshot } from "./untrusted.js";
 
 export type Validation = { ok: true } | { ok: false; reason: string };
 
@@ -62,15 +63,19 @@ export interface Resolution {
   events: GameEvent[];
 }
 
-/** `resolve` was given a decision that is not open or a choice that `validate` rejects. */
+/**
+ * `resolve` or `defaultChoice` was given a decision that is not open or a choice that `validate`
+ * rejects. `decisionId` is the id only when it was a well-formed one, else null; the message is
+ * the (bounded) reason.
+ */
 export class IllegalMoveError extends Error {
-  readonly decisionId: unknown;
+  readonly decisionId: number | null;
   readonly reason: string;
 
   constructor(decisionId: unknown, reason: string) {
-    super(`decision ${String(decisionId)}: ${reason}`);
+    super(reason);
     this.name = "IllegalMoveError";
-    this.decisionId = decisionId;
+    this.decisionId = decisionIdProblem(decisionId) === null ? (decisionId as number) : null;
     this.reason = reason;
   }
 }
@@ -100,26 +105,40 @@ const ACTION_KINDS: readonly TurnChoice["kind"][] = [
   "callBank",
 ];
 
-type Checked =
+export type Checked =
   | { ok: true; decision: TurnDecision; choice: TurnChoice }
   | { ok: true; decision: SeizureDecision; choice: SeizureChoice }
   | { ok: true; decision: ReturnPlacementDecision; choice: ReturnPlacementChoice }
   | { ok: true; decision: BankPlacementDecision; choice: BankPlacementChoice }
   | { ok: false; reason: string };
 
-function findOpen(state: GameState, decisionId: unknown): Decision | null {
-  if (typeof decisionId !== "number") return null;
-  return state.openDecisions.find((d) => d.id === decisionId) ?? null;
+/** The open decision `decisionId` names, or why there is none. Never throws. */
+function findOpen(
+  state: GameState,
+  decisionId: unknown,
+): { ok: true; decision: Decision } | { ok: false; reason: string } {
+  const problem = decisionIdProblem(decisionId);
+  if (problem) return { ok: false, reason: problem };
+  const decision = state.openDecisions.find((d) => d.id === decisionId);
+  return decision
+    ? { ok: true, decision }
+    : { ok: false, reason: `decision ${decisionId} is not open` };
 }
 
-function check(state: GameState, decisionId: unknown, raw: unknown): Checked {
-  const decision = findOpen(state, decisionId);
-  if (!decision) {
-    const id = typeof decisionId === "number" ? decisionId : JSON.stringify(decisionId ?? null);
-    return { ok: false, reason: `decision ${id} is not open` };
-  }
+/**
+ * The strict check behind validate and resolve. Never throws for any input, however hostile:
+ * the choice is first copied to plain data (snapshot), and everything after works on that copy.
+ * An exception from here is an engine bug, which is why the tests use this entry point.
+ */
+export function checkMove(state: GameState, decisionId: unknown, untrusted: unknown): Checked {
+  const found = findOpen(state, decisionId);
+  if (!found.ok) return found;
+  const { decision } = found;
   const unavailable = unavailableDecision(decision.kind);
   if (unavailable) return { ok: false, reason: unavailable };
+  const copied = snapshot(untrusted);
+  if (!copied.ok) return copied;
+  const raw = copied.value;
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
     return { ok: false, reason: "choice must be an object with a kind" };
   }
@@ -146,11 +165,11 @@ function check(state: GameState, decisionId: unknown, raw: unknown): Checked {
         : { ok: true, decision, choice: parsed.value };
     }
     default:
-      return { ok: false, reason: unavailableDecision(decision.kind) ?? "not available" };
+      return { ok: false, reason: `${decision.kind} decisions are not available` };
   }
 }
 
-/** Parses the choice of a decision that takes exactly one choice kind. */
+/** Parses the (snapshotted) choice of a decision that takes exactly one choice kind. */
 function parseOther<T>(
   decision: Decision,
   fields: Record<string, unknown>,
@@ -160,12 +179,13 @@ function parseOther<T>(
   if (fields.kind !== kind) {
     return {
       ok: false,
-      reason: `decision ${decision.id} is a ${decision.kind} decision: it takes a {"kind": "${kind}"} choice, got ${JSON.stringify(fields.kind ?? null)}`,
+      reason: `decision ${decision.id} is a ${decision.kind} decision: it takes a {"kind": "${kind}"} choice, got ${describe(fields.kind ?? null)}`,
     };
   }
   return parse(fields);
 }
 
+/** A turn decision's choice, already snapshotted to plain data. */
 function checkTurn(
   state: GameState,
   decision: TurnDecision,
@@ -186,6 +206,7 @@ function checkTurn(
   return problem ? { ok: false, reason: problem } : { ok: true, decision, choice: parsed.value };
 }
 
+/** A seizure decision's choice, already snapshotted to plain data. */
 function checkSeizure(
   state: GameState,
   decision: SeizureDecision,
@@ -201,7 +222,7 @@ function checkSeizure(
   if (fields.kind !== "seizure") {
     return {
       ok: false,
-      reason: `decision ${decision.id} is a seizure decision: it takes a {"kind": "seizure"} choice, got ${JSON.stringify(fields.kind ?? null)}`,
+      reason: `decision ${decision.id} is a seizure decision: it takes a {"kind": "seizure"} choice, got ${describe(fields.kind ?? null)}`,
     };
   }
   const parsed = parseSeizureChoice(fields);
@@ -211,14 +232,15 @@ function checkSeizure(
 }
 
 /** The loans a turn choice takes before its payment (R-AUC-6, R-RULE-23). */
-export function loansOf(choice: TurnChoice): number {
+function loansOf(choice: TurnChoice): number {
   if (choice.kind === "sail") return "purchase" in choice ? (choice.purchase?.loans ?? 0) : 0;
   return "loans" in choice ? (choice.loans ?? 0) : 0;
 }
 
 /**
  * The rules check for a well-formed turn choice of the active player. Loans in the choice are
- * checked against the loan limit, then the move is checked as if they were already taken.
+ * checked against the loan limit, then the move is checked as if they were already taken, so
+ * validate, resolve and legalMoves share one affordability rule (R-RULE-23, R-AUC-6).
  */
 function checkTurnChoice(state: GameState, choice: TurnChoice): string | null {
   const player = playerAt(state, state.turn.activePlayer);
@@ -228,12 +250,12 @@ function checkTurnChoice(state: GameState, choice: TurnChoice): string | null {
   const loans = loansOf(choice);
   const loanProblem = checkTakeLoans(player, loans);
   if (loanProblem) return `loans: ${loanProblem}`;
-  const problem = checkMove(state, afterLoans(player, loans), choice);
+  const problem = checkPayingMove(state, afterLoans(player, loans), choice);
   if (problem === null || loans === 0) return problem;
   return `${problem} (your cash includes the $${loans * LOAN_AMOUNT} from the ${loans} loan(s) in this choice)`;
 }
 
-function checkMove(state: GameState, player: PlayerState, choice: TurnChoice): string | null {
+function checkPayingMove(state: GameState, player: PlayerState, choice: TurnChoice): string | null {
   switch (choice.kind) {
     case "build":
       return checkBuild(state, player, choice);
@@ -246,7 +268,9 @@ function checkMove(state: GameState, player: PlayerState, choice: TurnChoice): s
     case "reprice":
       return checkReprice(player, choice);
     case "sail":
-      return checkSail(state, player, choice);
+      // Container Island never gets here (the scope gate rejects it first); routed through the
+      // gate again only to narrow the type.
+      return choice.to === "island" ? unavailableMove(choice) : checkSail(state, player, choice);
     case "takeLoan":
       return checkTakeLoans(player, choice.count);
     case "repayLoan":
@@ -258,10 +282,17 @@ function checkMove(state: GameState, player: PlayerState, choice: TurnChoice): s
   }
 }
 
-/** Whether `choice` may resolve the open decision `decisionId`. Never throws. */
+/**
+ * Whether `choice` may resolve the open decision `decisionId`. Never throws: should checkMove
+ * ever throw (an engine bug), the choice is reported as malformed instead.
+ */
 export function validate(state: GameState, decisionId: unknown, choice: unknown): Validation {
-  const checked = check(state, decisionId, choice);
-  return checked.ok ? { ok: true } : { ok: false, reason: checked.reason };
+  try {
+    const checked = checkMove(state, decisionId, choice);
+    return checked.ok ? { ok: true } : { ok: false, reason: checked.reason };
+  } catch {
+    return { ok: false, reason: "malformed choice" };
+  }
 }
 
 /**
@@ -269,7 +300,7 @@ export function validate(state: GameState, decisionId: unknown, choice: unknown)
  * `validate` would reject the choice.
  */
 export function resolve(state: GameState, decisionId: unknown, choice: unknown): Resolution {
-  const checked = check(state, decisionId, choice);
+  const checked = checkMove(state, decisionId, choice);
   if (!checked.ok) throw new IllegalMoveError(decisionId, checked.reason);
   const draft = cloneJson(state);
   const { decision } = checked;
@@ -359,6 +390,7 @@ function applyAction(draft: GameState, choice: TurnChoice): GameEventBody[] {
     case "reprice":
       return applyReprice(draft, id, choice);
     case "sail":
+      if (choice.to === "island") throw new Error("sail to island cannot be applied");
       return applySail(draft, id, choice);
     case "callBank": {
       const { events, returned } = applyCallBank(draft, id, choice);
@@ -378,9 +410,9 @@ function applyAction(draft: GameState, choice: TurnChoice): GameEventBody[] {
  * they came from; a missed Bank placement pays in colour order (R-PROTO-8, R-RULE-29).
  */
 export function defaultChoice(state: GameState, decisionId: unknown): Choice {
-  const decision = findOpen(state, decisionId);
-  if (!decision)
-    throw new IllegalMoveError(decisionId, `decision ${String(decisionId)} is not open`);
+  const found = findOpen(state, decisionId);
+  if (!found.ok) throw new IllegalMoveError(decisionId, found.reason);
+  const { decision } = found;
   switch (decision.kind) {
     case "turn":
       return { kind: "endTurn" };

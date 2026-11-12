@@ -43,5 +43,4 @@ export { type Drawn, nextUint32, randomInt, seedPrng, shuffle } from "./prng.js"
 export * from "./rules.js";
 export { UNAVAILABLE_MOVES } from "./scope.js";
 export { createGame, validateConfig } from "./setup.js";
-export { UnsupportedStateError } from "./turn.js";
 export type * from "./types.js";
