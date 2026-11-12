@@ -3,7 +3,20 @@ Let's play container
 
 A digital version of the board game *Container* (2024 edition): one human in
 a browser plays against 2–4 LLM agents. Formal specs come first; the game
-code arrives in later pull requests.
+code arrives in later pull requests, starting with the rules engine.
+
+## Development
+
+Needs Node.js 22.19+ on the 22 line, 24, or 26 and later. The workspace is in `packages/` (so far only
+the rules engine, `packages/engine`).
+
+```sh
+npm ci              # install the pinned dependencies
+npm run typecheck   # tsc, strict
+npm run lint        # Biome lint + format check (npm run format to fix formatting)
+npm run build       # emit packages/*/dist (other packages import the engine from there)
+npm test            # vitest unit and property tests
+```
 
 ## Model checking
 
