@@ -14,11 +14,13 @@ import {
 import { applyReprice, checkReprice } from "./actions/reprice.js";
 import { applySail, checkSail } from "./actions/sail.js";
 import { playerAt } from "./board.js";
+import { afterLoans, checkRepayLoans, checkTakeLoans, repayLoans, takeLoans } from "./loans.js";
 import { cloneJson } from "./lots.js";
-import { parseTurnChoice } from "./parse.js";
-import { ACTIONS_PER_TURN } from "./rules.js";
+import { parseSeizureChoice, parseTurnChoice } from "./parse.js";
+import { ACTIONS_PER_TURN, LOAN_AMOUNT } from "./rules.js";
 import { unavailableDecision, unavailableMove } from "./scope.js";
-import { endTurn, openTurnDecision, publicEvent } from "./turn.js";
+import { applySeizure, checkSeizureChoice, defaultSeizure } from "./seizure.js";
+import { endTurn, openTurnDecision, publicEvent, resumeTurnStart } from "./turn.js";
 import type {
   Choice,
   ChoiceByDecisionKind,
@@ -26,6 +28,9 @@ import type {
   GameEvent,
   GameEventBody,
   GameState,
+  PlayerState,
+  SeizureChoice,
+  SeizureDecision,
   TurnChoice,
   TurnDecision,
 } from "./types.js";
@@ -76,6 +81,7 @@ const ACTION_KINDS: readonly TurnChoice["kind"][] = [
 
 type Checked =
   | { ok: true; decision: TurnDecision; choice: TurnChoice }
+  | { ok: true; decision: SeizureDecision; choice: SeizureChoice }
   | { ok: false; reason: string };
 
 function findOpen(state: GameState, decisionId: unknown): Decision | null {
@@ -89,13 +95,23 @@ function check(state: GameState, decisionId: unknown, raw: unknown): Checked {
     const id = typeof decisionId === "number" ? decisionId : JSON.stringify(decisionId ?? null);
     return { ok: false, reason: `decision ${id} is not open` };
   }
-  if (decision.kind !== "turn") {
+  if (decision.kind !== "turn" && decision.kind !== "seizure") {
     return { ok: false, reason: unavailableDecision(decision.kind) ?? "not available" };
   }
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
     return { ok: false, reason: "choice must be an object with a kind" };
   }
   const fields = raw as Record<string, unknown>;
+  return decision.kind === "turn"
+    ? checkTurn(state, decision, fields)
+    : checkSeizure(state, decision, fields);
+}
+
+function checkTurn(
+  state: GameState,
+  decision: TurnDecision,
+  fields: Record<string, unknown>,
+): Checked {
   const kind = fields.kind;
   if (typeof kind === "string" && Object.hasOwn(OTHER_CHOICE_KINDS, kind)) {
     return {
@@ -105,18 +121,60 @@ function check(state: GameState, decisionId: unknown, raw: unknown): Checked {
   }
   const gated = unavailableMove(fields);
   if (gated) return { ok: false, reason: gated };
-  const parsed = parseTurnChoice(raw);
+  const parsed = parseTurnChoice(fields);
   if (!parsed.ok) return parsed;
   const problem = checkTurnChoice(state, parsed.value);
   return problem ? { ok: false, reason: problem } : { ok: true, decision, choice: parsed.value };
 }
 
-/** The rules check for a well-formed turn choice of the active player. */
+function checkSeizure(
+  state: GameState,
+  decision: SeizureDecision,
+  fields: Record<string, unknown>,
+): Checked {
+  if (fields.kind === "repayLoan") {
+    // Repaying is a free action on your own turn only, after interest (pg. 17, R-RULE-12e).
+    return {
+      ok: false,
+      reason: "you can repay loans only on your own turn, after paying interest (pg. 17)",
+    };
+  }
+  if (fields.kind !== "seizure") {
+    return {
+      ok: false,
+      reason: `decision ${decision.id} is a seizure decision: it takes a {"kind": "seizure"} choice, got ${JSON.stringify(fields.kind ?? null)}`,
+    };
+  }
+  const parsed = parseSeizureChoice(fields);
+  if (!parsed.ok) return parsed;
+  const problem = checkSeizureChoice(state, decision, parsed.value);
+  return problem ? { ok: false, reason: problem } : { ok: true, decision, choice: parsed.value };
+}
+
+/** The loans a turn choice takes before its payment (R-AUC-6, R-RULE-23). */
+export function loansOf(choice: TurnChoice): number {
+  if (choice.kind === "sail") return "purchase" in choice ? (choice.purchase?.loans ?? 0) : 0;
+  return "loans" in choice ? (choice.loans ?? 0) : 0;
+}
+
+/**
+ * The rules check for a well-formed turn choice of the active player. Loans in the choice are
+ * checked against the loan limit, then the move is checked as if they were already taken.
+ */
 function checkTurnChoice(state: GameState, choice: TurnChoice): string | null {
   const player = playerAt(state, state.turn.activePlayer);
   if (ACTION_KINDS.includes(choice.kind) && state.turn.actionsUsed >= ACTIONS_PER_TURN) {
     return `you have taken your ${ACTIONS_PER_TURN} actions this turn; end your turn (pg. 6)`;
   }
+  const loans = loansOf(choice);
+  const loanProblem = checkTakeLoans(player, loans);
+  if (loanProblem) return `loans: ${loanProblem}`;
+  const problem = checkMove(state, afterLoans(player, loans), choice);
+  if (problem === null || loans === 0) return problem;
+  return `${problem} (your cash includes the $${loans * LOAN_AMOUNT} from the ${loans} loan(s) in this choice)`;
+}
+
+function checkMove(state: GameState, player: PlayerState, choice: TurnChoice): string | null {
   switch (choice.kind) {
     case "build":
       return checkBuild(state, player, choice);
@@ -130,10 +188,14 @@ function checkTurnChoice(state: GameState, choice: TurnChoice): string | null {
       return checkReprice(player, choice);
     case "sail":
       return checkSail(state, player, choice);
+    case "takeLoan":
+      return checkTakeLoans(player, choice.count);
+    case "repayLoan":
+      return checkRepayLoans(player, choice.count);
     case "endTurn":
       return null;
     default:
-      // callBank, takeLoan, repayLoan: rejected by the scope gate before parsing.
+      // callBank: rejected by the scope gate before parsing.
       return `${choice.kind} is not available`;
   }
 }
@@ -161,15 +223,39 @@ export function resolve(state: GameState, decisionId: unknown, choice: unknown):
       player: decision.player,
     }),
   ];
-  if (checked.choice.kind === "endTurn") {
-    events.push(...endTurn(draft));
+  if (checked.decision.kind === "seizure") {
+    const seizure = checked.choice as SeizureChoice;
+    events.push(...applySeizure(draft, checked.decision, seizure).map(publicEvent));
+    // The turn start continues: the next step, then the defaulter's first turn move.
+    events.push(...resumeTurnStart(draft));
   } else {
-    events.push(...applyAction(draft, checked.choice).map(publicEvent));
-    draft.turn.actionsUsed += 1;
-    events.push(openTurnDecision(draft));
+    events.push(...applyTurnChoice(draft, checked.choice as TurnChoice));
   }
   // Events and state must not share objects with each other or with the caller's choice.
   return { state: draft, events: cloneJson(events) };
+}
+
+function applyTurnChoice(draft: GameState, choice: TurnChoice): GameEvent[] {
+  const id = draft.turn.activePlayer;
+  switch (choice.kind) {
+    case "endTurn":
+      return endTurn(draft);
+    // Free actions: no action is used (pg. 6, 16-17).
+    case "takeLoan":
+      return [
+        ...takeLoans(draft, id, choice.count, false).map(publicEvent),
+        openTurnDecision(draft),
+      ];
+    case "repayLoan":
+      return [...repayLoans(draft, id, choice.count).map(publicEvent), openTurnDecision(draft)];
+    default: {
+      // Loans in the choice are taken first, then the move pays (R-AUC-6, R-RULE-23).
+      const loans = takeLoans(draft, id, loansOf(choice), false);
+      const action = applyAction(draft, choice);
+      draft.turn.actionsUsed += 1;
+      return [...[...loans, ...action].map(publicEvent), openTurnDecision(draft)];
+    }
+  }
 }
 
 function applyAction(draft: GameState, choice: TurnChoice): GameEventBody[] {
@@ -197,12 +283,14 @@ function applyAction(draft: GameState, choice: TurnChoice): GameEventBody[] {
 
 /**
  * What a timeout applies (R-PROTO-3). A missed turn move is a pass: the turn ends (R-PROTO-4,
- * R-RULE-25).
+ * R-RULE-25). A missed seizure choice takes from the cheapest lot, then by colour order, and pays
+ * in colour order (R-PROTO-8).
  */
 export function defaultChoice(state: GameState, decisionId: unknown): Choice {
   const decision = findOpen(state, decisionId);
   if (!decision)
     throw new IllegalMoveError(decisionId, `decision ${String(decisionId)} is not open`);
+  if (decision.kind === "seizure") return defaultSeizure(state, decision);
   if (decision.kind !== "turn") {
     throw new IllegalMoveError(decisionId, unavailableDecision(decision.kind) ?? "not available");
   }

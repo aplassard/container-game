@@ -56,18 +56,21 @@ describe("validate: decisions", () => {
 
 describe("the scope gate", () => {
   it("has one entry per unavailable move", () => {
-    expect(UNAVAILABLE_MOVES).toHaveLength(5);
+    expect(UNAVAILABLE_MOVES).toHaveLength(2);
   });
 
-  it("rejects Call Bank, loans and sailing to Container Island as not available", () => {
+  it("rejects Call Bank and sailing to Container Island as not available", () => {
     const state = fixture();
     expectRejected(
       state,
       { kind: "callBank", lotKind: "container", lot: 0, cash: 1 },
       "Call Bank is not available",
     );
-    expectRejected(state, { kind: "takeLoan", count: 1 }, "taking a loan is not available");
-    expectRejected(state, { kind: "repayLoan", count: 1 }, "repaying a loan is not available");
+    expectRejected(
+      state,
+      { kind: "callBank", lotKind: "container", lot: 0, cash: 1, loans: 1 },
+      "Call Bank is not available",
+    );
     player(state, 0).ship.location = "ocean";
     expectRejected(
       state,
@@ -76,21 +79,15 @@ describe("the scope gate", () => {
     );
   });
 
-  it("rejects loans riding along with a move, and accepts loans: 0", () => {
+  it("lets loans through: as free actions and riding along with a payment", () => {
     const state = fixture();
-    expectRejected(
-      state,
+    for (const choice of [
+      { kind: "takeLoan", count: 1 },
       { kind: "build", building: "warehouse", loans: 1 },
-      "taking loans with a move is not available",
-    );
-    expectRejected(
-      state,
-      { kind: "sail", to: { harbor: 1 }, purchase: { bought: harbor(), loans: 2 } },
-      "taking loans with a move is not available",
-    );
-    expect(validate(state, 0, { kind: "build", building: "warehouse", loans: 0 })).toEqual({
-      ok: true,
-    });
+      { kind: "build", building: "warehouse", loans: 0 },
+    ]) {
+      expect(validate(state, 0, choice)).toEqual({ ok: true });
+    }
     expectRejected(
       state,
       { kind: "build", building: "warehouse", loans: -1 },

@@ -3,6 +3,7 @@
 // game (pg. 18, R-RULE-15). Every function here works on a draft the caller owns.
 
 import { nextPlayer } from "./board.js";
+import { payLoanInterest } from "./interest.js";
 import type { GameEvent, GameEventBody, GameState, PlayerId, TurnStep } from "./types.js";
 
 export function publicEvent(body: GameEventBody): GameEvent {
@@ -22,14 +23,14 @@ export function openTurnDecision(draft: GameState): GameEvent {
 }
 
 /**
- * A turn-start step (pg. 6 steps 1-2, R-RULE-8e). Each returns its events. In this version of the
- * engine neither has anything to do: no loan can be taken and no Bank auction can be started, so
- * they only assert that. The loans and Bank auction work replaces their bodies (and lets a step
- * open an out-of-turn decision, R-PROTO-8, before the first turn decision).
+ * The turn-start steps, in order (pg. 6 steps 1-2, R-RULE-8e): interest (with forced loans and
+ * default), then the Bank auction win. A step may open an out-of-turn decision (R-PROTO-8); the turn
+ * then waits in that step (R-PROTO-7) until the decision is resolved and `resumeTurnStart` runs the
+ * rest.
  */
 interface TurnStartStep {
   step: Exclude<TurnStep, "actions">;
-  run: (draft: GameState) => GameEvent[];
+  run: (draft: GameState) => GameEventBody[];
 }
 
 const TURN_START_STEPS: readonly TurnStartStep[] = [
@@ -37,17 +38,8 @@ const TURN_START_STEPS: readonly TurnStartStep[] = [
   { step: "bankAuctions", run: winBankAuctions },
 ];
 
-/** Step 1: $1 interest per outstanding loan (pg. 17). */
-function payLoanInterest(draft: GameState): GameEvent[] {
-  const player = draft.players[draft.turn.activePlayer];
-  if (player && player.loans > 0) {
-    throw new UnsupportedStateError("loan interest (no loans can exist in this engine version)");
-  }
-  return [];
-}
-
 /** Step 2: win each Bank auction whose bid tile the active player holds (pg. 14). */
-function winBankAuctions(draft: GameState): GameEvent[] {
+function winBankAuctions(draft: GameState): GameEventBody[] {
   if (draft.bank.auctions.some((a) => a.holder === draft.turn.activePlayer)) {
     throw new UnsupportedStateError("Bank auctions (none can exist in this engine version)");
   }
@@ -73,14 +65,28 @@ export function startTurn(draft: GameState, player: PlayerId): GameEvent[] {
     wonBankAuction: false,
     gameEndTriggered: false,
   };
-  const events = [publicEvent({ type: "turnStarted", player })];
-  for (const { step, run } of TURN_START_STEPS) {
+  return [publicEvent({ type: "turnStarted", player }), ...runTurnStart(draft, 0)];
+}
+
+/** Runs the turn-start steps from index `from`, then opens the first turn move. */
+function runTurnStart(draft: GameState, from: number): GameEvent[] {
+  const events: GameEvent[] = [];
+  for (const { step, run } of TURN_START_STEPS.slice(from)) {
     draft.turn.step = step;
-    events.push(...run(draft));
+    events.push(...run(draft).map(publicEvent));
+    // The step opened an out-of-turn decision: the turn waits for it (R-PROTO-7).
+    if (draft.openDecisions.length > 0) return events;
   }
   draft.turn.step = "actions";
   events.push(openTurnDecision(draft));
   return events;
+}
+
+/** Continues the turn start after the decision that paused the current step is resolved. */
+export function resumeTurnStart(draft: GameState): GameEvent[] {
+  const current = TURN_START_STEPS.findIndex((s) => s.step === draft.turn.step);
+  if (current < 0) throw new Error(`no turn-start step ${draft.turn.step} to resume`);
+  return runTurnStart(draft, current + 1);
 }
 
 /**

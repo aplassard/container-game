@@ -13,6 +13,8 @@ import type {
   FactoryLots,
   HarborLots,
   SailChoice,
+  SeizedContainer,
+  SeizureChoice,
   TurnChoice,
 } from "./types.js";
 
@@ -96,9 +98,21 @@ function playerId(value: unknown, path: string): number {
   return count(value, path);
 }
 
-/** Loans are parsed for shape; only 0 survives (taking loans is gated in scope.ts). */
-function noLoans(obj: Fields, path: string): void {
-  if (Object.hasOwn(obj, "loans")) count(obj.loans, `${path}.loans`);
+/**
+ * The optional `loans` count of a choice that pays (R-AUC-6, R-RULE-23): `{ loans }` when it is
+ * above 0, else nothing, so `loans: 0` and an omitted field normalize to the same choice.
+ */
+function loansField(obj: Fields, path: string): { loans?: number } {
+  if (!Object.hasOwn(obj, "loans")) return {};
+  const loans = count(obj.loans, `${path}.loans`);
+  return loans > 0 ? { loans } : {};
+}
+
+/** A free-action loan count: at least 1. */
+function loanCount(obj: Fields): number {
+  const n = count(required(obj, "count", "choice"), "choice.count");
+  if (n < 1) fail("choice.count", "must be at least 1");
+  return n;
 }
 
 function describe(value: unknown): string {
@@ -111,25 +125,26 @@ const BUILD_FIELDS = ["kind", "building", "color", "loans"];
 
 function parseBuild(obj: Fields): TurnChoice {
   fields(obj, "choice", BUILD_FIELDS);
-  noLoans(obj, "choice");
+  const loans = loansField(obj, "choice");
   const building = required(obj, "building", "choice");
   if (building === "factory") {
     return {
       kind: "build",
       building,
       color: color(required(obj, "color", "choice"), "choice.color"),
+      ...loans,
     };
   }
   if (building === "warehouse") {
     if (Object.hasOwn(obj, "color")) fail("choice.color", "is only for building a factory");
-    return { kind: "build", building };
+    return { kind: "build", building, ...loans };
   }
   return fail("choice.building", `must be "factory" or "warehouse", got ${describe(building)}`);
 }
 
 function parseProduce(obj: Fields): TurnChoice {
   fields(obj, "choice", ["kind", "colors", "factoryLots", "loans"]);
-  noLoans(obj, "choice");
+  const loans = loansField(obj, "choice");
   const raw = required(obj, "colors", "choice");
   if (!Array.isArray(raw)) fail("choice.colors", "must be an array of colours");
   if (raw.length > COLORS.length) fail("choice.colors", `has more than ${COLORS.length} entries`);
@@ -141,26 +156,29 @@ function parseProduce(obj: Fields): TurnChoice {
     // Order is irrelevant; normalize to the fixed colour order (R-PROTO-8).
     colors: COLORS.filter((c) => colors.includes(c)),
     factoryLots: factoryLots(required(obj, "factoryLots", "choice"), "choice.factoryLots"),
+    ...loans,
   };
 }
 
 function parseFactoryPurchase(obj: Fields): TurnChoice {
   fields(obj, "choice", ["kind", "from", "bought", "harborLots", "loans"]);
-  noLoans(obj, "choice");
+  const loans = loansField(obj, "choice");
   return {
     kind: "factoryPurchase",
     from: playerId(required(obj, "from", "choice"), "choice.from"),
     bought: factoryLots(required(obj, "bought", "choice"), "choice.bought"),
     harborLots: harborLots(required(obj, "harborLots", "choice"), "choice.harborLots"),
+    ...loans,
   };
 }
 
 function parseHarborPurchase(obj: Fields): TurnChoice {
   fields(obj, "choice", ["kind", "bought", "loans"]);
-  noLoans(obj, "choice");
+  const loans = loansField(obj, "choice");
   return {
     kind: "harborPurchase",
     bought: harborLots(required(obj, "bought", "choice"), "choice.bought"),
+    ...loans,
   };
 }
 
@@ -204,9 +222,10 @@ function parseSail(obj: Fields): SailChoice {
 
 function parseAnchorPurchase(value: unknown): AnchorPurchase {
   const obj = fields(value, "choice.purchase", ["bought", "loans"]);
-  noLoans(obj, "choice.purchase");
+  const loans = loansField(obj, "choice.purchase");
   return {
     bought: harborLots(required(obj, "bought", "choice.purchase"), "choice.purchase.bought"),
+    ...loans,
   };
 }
 
@@ -217,24 +236,66 @@ const PARSERS: Record<string, (obj: Fields) => TurnChoice> = {
   harborPurchase: parseHarborPurchase,
   reprice: parseReprice,
   sail: parseSail,
+  takeLoan: (obj) => {
+    fields(obj, "choice", ["kind", "count"]);
+    return { kind: "takeLoan", count: loanCount(obj) };
+  },
+  repayLoan: (obj) => {
+    fields(obj, "choice", ["kind", "count"]);
+    return { kind: "repayLoan", count: loanCount(obj) };
+  },
   endTurn: (obj) => {
     fields(obj, "choice", ["kind"]);
     return { kind: "endTurn" };
   },
 };
 
-/** The kinds `parseTurnChoice` knows. Other turn kinds are gated before parsing (scope.ts). */
+/** The kinds `parseTurnChoice` knows. Call Bank is gated before parsing (scope.ts). */
 export const PARSED_TURN_KINDS: readonly string[] = Object.keys(PARSERS);
 
-export function parseTurnChoice(raw: unknown): Parsed<TurnChoice> {
+function parsed<T>(parse: () => T): Parsed<T> {
   try {
-    if (!isFields(raw)) fail("choice", "must be an object");
-    const kind = required(raw, "kind", "choice");
-    const parser = typeof kind === "string" && Object.hasOwn(PARSERS, kind) ? PARSERS[kind] : null;
-    if (!parser) return { ok: false, reason: `unknown turn choice kind ${describe(kind)}` };
-    return { ok: true, value: parser(raw) };
+    return { ok: true, value: parse() };
   } catch (error) {
     if (error instanceof ShapeError) return { ok: false, reason: error.message };
     throw error;
   }
+}
+
+export function parseTurnChoice(raw: unknown): Parsed<TurnChoice> {
+  return parsed(() => {
+    if (!isFields(raw)) fail("choice", "must be an object");
+    const kind = required(raw, "kind", "choice");
+    const parser = typeof kind === "string" && Object.hasOwn(PARSERS, kind) ? PARSERS[kind] : null;
+    if (!parser) throw new ShapeError(`unknown turn choice kind ${describe(kind)}`);
+    return parser(raw);
+  });
+}
+
+/** No default seizes more containers than this (one per loan, R-RULE-12a). */
+const MAX_SEIZED = 2;
+
+function colorList(value: unknown, path: string): Color[] {
+  if (!Array.isArray(value)) fail(path, "must be an array of colours");
+  if (value.length > MAX_SEIZED) fail(path, `has more than ${MAX_SEIZED} entries`);
+  return value.map((c, i) => color(c, `${path}[${i}]`));
+}
+
+/** `{ kind: "seizure", containers: [{ color, lot }], paymentOrder: [colour] }`; `lot` may be null. */
+export function parseSeizureChoice(raw: unknown): Parsed<SeizureChoice> {
+  return parsed(() => {
+    const obj = fields(raw, "choice", ["kind", "containers", "paymentOrder"]);
+    if (required(obj, "kind", "choice") !== "seizure") fail("choice.kind", 'must be "seizure"');
+    const list = required(obj, "containers", "choice");
+    if (!Array.isArray(list)) fail("choice.containers", "must be an array of {color, lot}");
+    if (list.length > MAX_SEIZED) fail("choice.containers", `has more than ${MAX_SEIZED} entries`);
+    const containers = list.map((item, i): SeizedContainer => {
+      const path = `choice.containers[${i}]`;
+      const c = fields(item, path, ["color", "lot"]);
+      const lot = Object.hasOwn(c, "lot") && c.lot !== null ? count(c.lot, `${path}.lot`) : null;
+      return { color: color(required(c, "color", path), `${path}.color`), lot };
+    });
+    const paymentOrder = colorList(required(obj, "paymentOrder", "choice"), "choice.paymentOrder");
+    return { kind: "seizure" as const, containers, paymentOrder };
+  });
 }

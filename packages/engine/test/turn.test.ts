@@ -19,6 +19,7 @@ import {
   play,
   playAll,
   player,
+  setCash,
   setSupply,
 } from "./fixtures.js";
 
@@ -157,9 +158,10 @@ describe("turn structure", () => {
 
   it("refuses to start a turn in a state this engine version cannot reach", () => {
     const state = fixture();
-    player(state, 1).loans = 1;
-    state.supply.cash -= 10;
-    player(state, 1).cash += 10;
+    // Player 1 holds a Bank auction's bid tile ($1 on container lot I): winning it is a later part.
+    setCash(state, 1, 19);
+    state.bank.auctionTokens -= 1;
+    state.bank.auctions.push({ lotKind: "container", lot: 0, holder: 1, cash: 1 });
     expect(() => resolve(state, 0, END)).toThrow(UnsupportedStateError);
   });
 });
