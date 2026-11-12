@@ -125,7 +125,8 @@ function candidates(state: GameState, moves: TurnMoves, rng: Rng): Candidate[] {
   if (build.warehouse) list.push([6, () => ({ kind: "build", building: "warehouse" })]);
   if (produce) {
     list.push([
-      60,
+      // A Produce that yields nothing stays possible but rare: it only burns the wage and an action.
+      produce.count > 0 ? 60 : 1,
       () => {
         const colors = rng.pick(produce.sets);
         const produced = emptyCounts();
