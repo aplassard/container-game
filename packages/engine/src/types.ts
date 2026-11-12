@@ -224,7 +224,12 @@ export type Decision =
   | BankPlacementDecision;
 export type DecisionKind = Decision["kind"];
 
-/** Loans taken before the payment or bid in the same choice (R-AUC-6, R-RULE-23). */
+/**
+ * Loans taken before the payment or bid in the same choice (R-AUC-6, R-RULE-23). The field exists
+ * only on choices that pay or bid (Build, Produce, Factory and Harbor Purchase, the anchor
+ * purchase of a Sail, Call Bank with cash, and the auction choices); on any other choice it is an
+ * unexpected field. Omitted means 0.
+ */
 export interface WithLoans {
   loans?: number;
 }
@@ -258,8 +263,8 @@ export type SailChoice =
   | { kind: "sail"; to: "ocean" }
   /** Opens the delivery auction (pg. 15); illegal with an empty ship (R-RULE-4). */
   | { kind: "sail"; to: "island" }
-  /** Loads containers from the holding area on arrival (pg. 11, R-RULE-9). */
-  | { kind: "sail"; to: "bank"; load: ColorCounts }
+  /** Loads containers from the holding area on arrival (pg. 11, R-RULE-9); omitted loads nothing. */
+  | { kind: "sail"; to: "bank"; load?: ColorCounts }
   | { kind: "sail"; to: { harbor: PlayerId }; purchase?: AnchorPurchase };
 export type RepriceChoice =
   | { kind: "reprice"; district: "factory"; lots: FactoryLots }
@@ -361,9 +366,48 @@ export interface ChoiceByDecisionKind {
  */
 export type Visibility = { to: "all" } | { to: "player"; player: PlayerId };
 
+/**
+ * What happened, for the event log, the UI animations and the agents' context. Besides the two
+ * decision events, every state change has a semantic event. Cash transfers (wages, prices, build
+ * costs) are public at the table (R-RULE-13); cash-in-hand totals are not.
+ */
 export type GameEventBody =
   | { type: "decisionOpened"; decision: Decision }
-  | { type: "decisionResolved"; decisionId: number; player: PlayerId };
+  | { type: "decisionResolved"; decisionId: number; player: PlayerId }
+  | { type: "turnStarted"; player: PlayerId }
+  | { type: "turnEnded"; player: PlayerId; actionsUsed: number }
+  /** Build paid `cost` to the supply (pg. 8). */
+  | { type: "built"; player: PlayerId; building: "factory"; color: Color; cost: number }
+  | { type: "built"; player: PlayerId; building: "warehouse"; cost: number }
+  /** Union wages, paid to the player on the right (pg. 8, R-RULE-1). */
+  | { type: "wagePaid"; from: PlayerId; to: PlayerId; amount: number }
+  /** Containers taken from the supply and the new factory district arrangement (pg. 8). */
+  | { type: "produced"; player: PlayerId; colors: Color[]; factoryLots: FactoryLots }
+  | {
+      type: "factoryPurchased";
+      buyer: PlayerId;
+      seller: PlayerId;
+      bought: FactoryLots;
+      price: number;
+      harborLots: HarborLots;
+    }
+  /** `anchor`: taken as the free anchor action of a Sail (pg. 11), not as a regular action. */
+  | {
+      type: "harborPurchased";
+      buyer: PlayerId;
+      seller: PlayerId;
+      bought: HarborLots;
+      price: number;
+      anchor: boolean;
+    }
+  | { type: "repriced"; player: PlayerId; district: "factory"; lots: FactoryLots }
+  | { type: "repriced"; player: PlayerId; district: "harbor"; lots: HarborLots }
+  | { type: "sailed"; player: PlayerId; from: ShipLocation; to: ShipLocation }
+  /** Loaded from the holding area at the Off-Shore Bank (pg. 11, R-RULE-9). */
+  | { type: "loaded"; player: PlayerId; containers: ColorCounts }
+  /** The supply ran out of a second colour; the game ends after this turn (pg. 18). */
+  | { type: "gameEndTriggered"; player: PlayerId; emptyColors: Color[] }
+  | { type: "gameFinished" };
 
 export type GameEvent = GameEventBody & { visibility: Visibility };
 

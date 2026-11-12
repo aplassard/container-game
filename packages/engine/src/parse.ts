@@ -1,0 +1,247 @@
+// Runtime shape checks for untrusted turn choices. Choices arrive as JSON from agents and the
+// browser, so nothing about them is trusted: `parseTurnChoice` either returns a well-formed,
+// normalized TurnChoice or a reason naming the offending field. It expects plain data (see
+// `snapshot` in untrusted.ts) and never throws on it. Untrusted fragments in a reason are always
+// quoted through `describe`, so reasons stay short.
+//
+// Shape only: whether the move is legal in the current state is the actions' business.
+
+import { emptyCounts } from "./counts.js";
+import { COLORS } from "./rules.js";
+import type {
+  AnchorPurchase,
+  Color,
+  ColorCounts,
+  FactoryLots,
+  HarborLots,
+  SailChoice,
+  TurnChoice,
+} from "./types.js";
+import { describe } from "./untrusted.js";
+
+/**
+ * No count, id or loan number in a well-formed choice is anywhere near this; larger values are
+ * shape errors, so the rules never see absurd numbers.
+ */
+export const MAX_CHOICE_NUMBER = 1000;
+
+export type Parsed<T> = { ok: true; value: T } | { ok: false; reason: string };
+
+class ShapeError extends Error {}
+
+function fail(path: string, problem: string): never {
+  throw new ShapeError(`${path} ${problem}`);
+}
+
+type Fields = Record<string, unknown>;
+
+function isFields(value: unknown): value is Fields {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** An object with only the `allowed` keys, all of `required` present. */
+function fields(value: unknown, path: string, allowed: readonly string[]): Fields {
+  if (!isFields(value)) fail(path, "must be an object");
+  for (const key of Object.keys(value)) {
+    if (!allowed.includes(key)) {
+      fail(path, `has an unexpected field ${describe(key)} (allowed: ${allowed.join(", ")})`);
+    }
+  }
+  return value;
+}
+
+function required(obj: Fields, key: string, path: string): unknown {
+  if (!Object.hasOwn(obj, key) || obj[key] === undefined) fail(`${path}.${key}`, "is missing");
+  return obj[key];
+}
+
+function count(value: unknown, path: string): number {
+  if (typeof value !== "number" || !Number.isInteger(value)) {
+    fail(path, `must be a whole number, got ${describe(value)}`);
+  }
+  if (value < 0) fail(path, `must not be negative, got ${value}`);
+  if (value > MAX_CHOICE_NUMBER) fail(path, `is too large (${value})`);
+  // -0 is an integer; store it as 0 so that states survive a JSON round trip exactly.
+  return value === 0 ? 0 : value;
+}
+
+function color(value: unknown, path: string): Color {
+  if (typeof value !== "string" || !(COLORS as readonly string[]).includes(value)) {
+    fail(path, `must be one of ${COLORS.join(", ")}, got ${describe(value)}`);
+  }
+  return value as Color;
+}
+
+/** A colour multiset; omitted colours count 0. */
+function colorCounts(value: unknown, path: string): ColorCounts {
+  const obj = fields(value, path, COLORS);
+  const counts = emptyCounts();
+  for (const c of COLORS) {
+    if (Object.hasOwn(obj, c)) counts[c] = count(obj[c], `${path}.${c}`);
+  }
+  return counts;
+}
+
+function lots(value: unknown, path: string, length: number): ColorCounts[] {
+  if (!Array.isArray(value)) fail(path, `must be an array of ${length} lots`);
+  if (value.length !== length) fail(path, `must have exactly ${length} lots, got ${value.length}`);
+  return Array.from({ length }, (_, i) => {
+    if (!Object.hasOwn(value, i)) fail(path, `has a hole at index ${i}`);
+    return colorCounts(value[i], `${path}[${i}]`);
+  });
+}
+
+function factoryLots(value: unknown, path: string): FactoryLots {
+  return lots(value, path, 4) as FactoryLots;
+}
+
+function harborLots(value: unknown, path: string): HarborLots {
+  return lots(value, path, 5) as HarborLots;
+}
+
+function playerId(value: unknown, path: string): number {
+  return count(value, path);
+}
+
+/**
+ * `loans` is allowed only on choices that make a payment (see WithLoans). It is parsed for shape
+ * and then dropped: only 0 gets here, as taking loans is gated in scope.ts.
+ */
+function noLoans(obj: Fields, path: string): void {
+  if (Object.hasOwn(obj, "loans")) count(obj.loans, `${path}.loans`);
+}
+
+const BUILD_FIELDS = ["kind", "building", "color", "loans"];
+
+function parseBuild(obj: Fields): TurnChoice {
+  fields(obj, "choice", BUILD_FIELDS);
+  noLoans(obj, "choice");
+  const building = required(obj, "building", "choice");
+  if (building === "factory") {
+    return {
+      kind: "build",
+      building,
+      color: color(required(obj, "color", "choice"), "choice.color"),
+    };
+  }
+  if (building === "warehouse") {
+    if (Object.hasOwn(obj, "color")) fail("choice.color", "is only for building a factory");
+    return { kind: "build", building };
+  }
+  return fail("choice.building", `must be "factory" or "warehouse", got ${describe(building)}`);
+}
+
+function parseProduce(obj: Fields): TurnChoice {
+  fields(obj, "choice", ["kind", "colors", "factoryLots", "loans"]);
+  noLoans(obj, "choice");
+  const raw = required(obj, "colors", "choice");
+  if (!Array.isArray(raw)) fail("choice.colors", "must be an array of colours");
+  if (raw.length > COLORS.length) fail("choice.colors", `has more than ${COLORS.length} entries`);
+  const colors: Color[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    if (!Object.hasOwn(raw, i)) fail("choice.colors", `has a hole at index ${i}`);
+    colors.push(color(raw[i], `choice.colors[${i}]`));
+  }
+  const repeated = colors.find((c, i) => colors.indexOf(c) !== i);
+  if (repeated) fail("choice.colors", `lists ${repeated} twice: each factory produces 1 container`);
+  return {
+    kind: "produce",
+    // Order is irrelevant; normalize to the fixed colour order (R-PROTO-8).
+    colors: COLORS.filter((c) => colors.includes(c)),
+    factoryLots: factoryLots(required(obj, "factoryLots", "choice"), "choice.factoryLots"),
+  };
+}
+
+function parseFactoryPurchase(obj: Fields): TurnChoice {
+  fields(obj, "choice", ["kind", "from", "bought", "harborLots", "loans"]);
+  noLoans(obj, "choice");
+  return {
+    kind: "factoryPurchase",
+    from: playerId(required(obj, "from", "choice"), "choice.from"),
+    bought: factoryLots(required(obj, "bought", "choice"), "choice.bought"),
+    harborLots: harborLots(required(obj, "harborLots", "choice"), "choice.harborLots"),
+  };
+}
+
+function parseHarborPurchase(obj: Fields): TurnChoice {
+  fields(obj, "choice", ["kind", "bought", "loans"]);
+  noLoans(obj, "choice");
+  return {
+    kind: "harborPurchase",
+    bought: harborLots(required(obj, "bought", "choice"), "choice.bought"),
+  };
+}
+
+function parseReprice(obj: Fields): TurnChoice {
+  fields(obj, "choice", ["kind", "district", "lots"]);
+  const district = required(obj, "district", "choice");
+  const raw = required(obj, "lots", "choice");
+  if (district === "factory") {
+    return { kind: "reprice", district, lots: factoryLots(raw, "choice.lots") };
+  }
+  if (district === "harbor") {
+    return { kind: "reprice", district, lots: harborLots(raw, "choice.lots") };
+  }
+  return fail("choice.district", `must be "factory" or "harbor", got ${describe(district)}`);
+}
+
+function parseSail(obj: Fields): SailChoice {
+  const to = required(obj, "to", "choice");
+  if (to === "ocean" || to === "island") {
+    fields(obj, "choice", ["kind", "to"]);
+    return { kind: "sail", to };
+  }
+  if (to === "bank") {
+    fields(obj, "choice", ["kind", "to", "load"]);
+    // An absent load loads nothing (pg. 11: "you may load").
+    const load = Object.hasOwn(obj, "load") ? colorCounts(obj.load, "choice.load") : emptyCounts();
+    return { kind: "sail", to, load };
+  }
+  if (isFields(to)) {
+    fields(obj, "choice", ["kind", "to", "purchase"]);
+    const harbor = playerId(
+      required(fields(to, "choice.to", ["harbor"]), "harbor", "choice.to"),
+      "choice.to.harbor",
+    );
+    if (!Object.hasOwn(obj, "purchase")) return { kind: "sail", to: { harbor } };
+    return { kind: "sail", to: { harbor }, purchase: parseAnchorPurchase(obj.purchase) };
+  }
+  return fail(
+    "choice.to",
+    `must be "ocean", "island", "bank" or {"harbor": <player>}, got ${describe(to)}`,
+  );
+}
+
+function parseAnchorPurchase(value: unknown): AnchorPurchase {
+  const obj = fields(value, "choice.purchase", ["bought", "loans"]);
+  noLoans(obj, "choice.purchase");
+  return {
+    bought: harborLots(required(obj, "bought", "choice.purchase"), "choice.purchase.bought"),
+  };
+}
+
+const PARSERS: Record<string, (obj: Fields) => TurnChoice> = {
+  build: parseBuild,
+  produce: parseProduce,
+  factoryPurchase: parseFactoryPurchase,
+  harborPurchase: parseHarborPurchase,
+  reprice: parseReprice,
+  sail: parseSail,
+  endTurn: (obj) => {
+    fields(obj, "choice", ["kind"]);
+    return { kind: "endTurn" };
+  },
+};
+
+export function parseTurnChoice(raw: unknown): Parsed<TurnChoice> {
+  try {
+    if (!isFields(raw)) fail("choice", "must be an object");
+    const kind = required(raw, "kind", "choice");
+    const parser = typeof kind === "string" && Object.hasOwn(PARSERS, kind) ? PARSERS[kind] : null;
+    if (!parser) return { ok: false, reason: `unknown turn choice kind ${describe(kind)}` };
+    return { ok: true, value: parser(raw) };
+  } catch (error) {
+    if (error instanceof ShapeError) return { ok: false, reason: error.message };
+    throw error;
+  }
+}

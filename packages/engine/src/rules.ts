@@ -65,6 +65,9 @@ export const WAREHOUSE_BUILD_COSTS = frozen([0, 4, 5, 6, 7] as const);
 export const MAX_FACTORIES = FACTORY_BUILD_COSTS.length;
 /** At most 5 warehouses (pg. 5 F). */
 export const MAX_WAREHOUSES = WAREHOUSE_BUILD_COSTS.length;
+/** Union wages: "Pay $1 to the player on your right" (pg. 8), whatever is produced (pg. 9). */
+export const UNION_WAGE = 1;
+
 /** Factory district storage limit per factory (pg. 5 E). Reserve tokens count (pg. 13, R-RULE-3). */
 export const STORAGE_PER_FACTORY = 2;
 /** Harbor district storage limit per warehouse (pg. 5 F). Reserve tokens count (pg. 13). */
