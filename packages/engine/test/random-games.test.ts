@@ -349,9 +349,9 @@ describe("random games", () => {
     await annotate(
       `${finished}/${runs} random games finished within ${MAX_STEPS} steps; loans: ${JSON.stringify(counts)}`,
     );
-    // Some finish; without delivery income (a later part of the engine) loans drain the economy
-    // and many games end up with every player at the loan limit and nothing left to produce.
-    expect(finished).toBeGreaterThanOrEqual(1);
+    // Most finish: won Bank cash lots bring cash back into the hands. Without delivery income (a
+    // later part of the engine) some still stall with every player at the loan limit.
+    expect(finished).toBeGreaterThanOrEqual(10);
     // The random players exercise every loan rule.
     expect(counts.loansTaken).toBeGreaterThan(0);
     expect(counts.repaid).toBeGreaterThan(0);

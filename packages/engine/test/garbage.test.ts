@@ -11,6 +11,21 @@ const STATES: GameState[] = fc
   .map(([config, seed, steps]) => deepFreeze(playRandomGame(config, seed, steps).state))
   .filter((s) => s.phase === "playing");
 
+/** Plus a few states waiting for an out-of-turn Bank decision (returnPlacement, bankPlacement). */
+const bankKinds = new Set<string>();
+for (let seed = 0; seed < 40 && bankKinds.size < 3; seed++) {
+  const players = seed % 2 === 0 ? 3 : 5;
+  playRandomGame({ players, length: "short", seed }, seed, 1500, (step) => {
+    const kind = step.before.openDecisions[0]?.kind ?? "";
+    const key = `${kind}:${step.before.phase}`;
+    if ((kind === "returnPlacement" || kind === "bankPlacement") && !bankKinds.has(key)) {
+      bankKinds.add(key);
+      STATES.push(deepFreeze(step.before));
+    }
+    return resolve(step.before, step.decisionId, step.choice).state;
+  });
+}
+
 const stateArb = fc.constantFrom(...STATES);
 
 /** Replaces the value at a random path of a JSON value. */
@@ -45,6 +60,14 @@ function checkUntrusted(state: GameState, decisionId: unknown, choice: unknown):
 describe("untrusted choices", () => {
   it("random JSON never crashes validate or changes state", () => {
     expect(STATES.length).toBeGreaterThan(5);
+    const open = STATES.map((st) => `${st.openDecisions[0]?.kind}:${st.phase}`);
+    expect(open).toEqual(
+      expect.arrayContaining([
+        "returnPlacement:playing",
+        "bankPlacement:playing",
+        "bankPlacement:ending",
+      ]),
+    );
     fc.assert(
       fc.property(stateArb, fc.jsonValue(), fc.boolean(), (state, choice, rightId) => {
         checkUntrusted(state, rightId ? state.openDecisions[0]?.id : 0, choice);
@@ -67,6 +90,8 @@ describe("untrusted choices", () => {
       "repayLoan",
       "seizure",
       "deliveryBid",
+      "returnPlacement",
+      "bankPlacement",
     ];
     fc.assert(
       fc.property(
