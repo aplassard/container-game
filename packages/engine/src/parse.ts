@@ -1,6 +1,8 @@
 // Runtime shape checks for untrusted turn choices. Choices arrive as JSON from agents and the
 // browser, so nothing about them is trusted: `parseTurnChoice` either returns a well-formed,
-// normalized TurnChoice or a reason naming the offending field. It never throws.
+// normalized TurnChoice or a reason naming the offending field. It expects plain data (see
+// `snapshot` in untrusted.ts) and never throws on it. Untrusted fragments in a reason are always
+// quoted through `describe`, so reasons stay short.
 //
 // Shape only: whether the move is legal in the current state is the actions' business.
 
@@ -17,6 +19,7 @@ import type {
   SeizureChoice,
   TurnChoice,
 } from "./types.js";
+import { describe } from "./untrusted.js";
 
 /**
  * No count, id or loan number in a well-formed choice is anywhere near this; larger values are
@@ -43,7 +46,7 @@ function fields(value: unknown, path: string, allowed: readonly string[]): Field
   if (!isFields(value)) fail(path, "must be an object");
   for (const key of Object.keys(value)) {
     if (!allowed.includes(key)) {
-      fail(path, `has an unexpected field "${key}" (allowed: ${allowed.join(", ")})`);
+      fail(path, `has an unexpected field ${describe(key)} (allowed: ${allowed.join(", ")})`);
     }
   }
   return value;
@@ -60,7 +63,8 @@ function count(value: unknown, path: string): number {
   }
   if (value < 0) fail(path, `must not be negative, got ${value}`);
   if (value > MAX_CHOICE_NUMBER) fail(path, `is too large (${value})`);
-  return value;
+  // -0 is an integer; store it as 0 so that states survive a JSON round trip exactly.
+  return value === 0 ? 0 : value;
 }
 
 function color(value: unknown, path: string): Color {
@@ -83,7 +87,10 @@ function colorCounts(value: unknown, path: string): ColorCounts {
 function lots(value: unknown, path: string, length: number): ColorCounts[] {
   if (!Array.isArray(value)) fail(path, `must be an array of ${length} lots`);
   if (value.length !== length) fail(path, `must have exactly ${length} lots, got ${value.length}`);
-  return Array.from({ length }, (_, i) => colorCounts(value[i], `${path}[${i}]`));
+  return Array.from({ length }, (_, i) => {
+    if (!Object.hasOwn(value, i)) fail(path, `has a hole at index ${i}`);
+    return colorCounts(value[i], `${path}[${i}]`);
+  });
 }
 
 function factoryLots(value: unknown, path: string): FactoryLots {
@@ -99,8 +106,10 @@ function playerId(value: unknown, path: string): number {
 }
 
 /**
- * The optional `loans` count of a choice that pays (R-AUC-6, R-RULE-23): `{ loans }` when it is
- * above 0, else nothing, so `loans: 0` and an omitted field normalize to the same choice.
+ * The optional `loans` count of a choice that pays (R-AUC-6, R-RULE-23). `loans` is allowed only
+ * on choices that make a payment (see WithLoans): every other parser lists no such field, so it is
+ * an unexpected field there. `{ loans }` when above 0, else nothing, so `loans: 0` and an omitted
+ * field normalize to the same choice.
  */
 function loansField(obj: Fields, path: string): { loans?: number } {
   if (!Object.hasOwn(obj, "loans")) return {};
@@ -113,12 +122,6 @@ function loanCount(obj: Fields): number {
   const n = count(required(obj, "count", "choice"), "choice.count");
   if (n < 1) fail("choice.count", "must be at least 1");
   return n;
-}
-
-function describe(value: unknown): string {
-  if (typeof value === "string") return JSON.stringify(value.slice(0, 40));
-  if (value === null || typeof value !== "object") return String(value);
-  return Array.isArray(value) ? "an array" : "an object";
 }
 
 const BUILD_FIELDS = ["kind", "building", "color", "loans"];
@@ -148,7 +151,11 @@ function parseProduce(obj: Fields): TurnChoice {
   const raw = required(obj, "colors", "choice");
   if (!Array.isArray(raw)) fail("choice.colors", "must be an array of colours");
   if (raw.length > COLORS.length) fail("choice.colors", `has more than ${COLORS.length} entries`);
-  const colors = raw.map((c, i) => color(c, `choice.colors[${i}]`));
+  const colors: Color[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    if (!Object.hasOwn(raw, i)) fail("choice.colors", `has a hole at index ${i}`);
+    colors.push(color(raw[i], `choice.colors[${i}]`));
+  }
   const repeated = colors.find((c, i) => colors.indexOf(c) !== i);
   if (repeated) fail("choice.colors", `lists ${repeated} twice: each factory produces 1 container`);
   return {
@@ -203,7 +210,9 @@ function parseSail(obj: Fields): SailChoice {
   }
   if (to === "bank") {
     fields(obj, "choice", ["kind", "to", "load"]);
-    return { kind: "sail", to, load: colorCounts(required(obj, "load", "choice"), "choice.load") };
+    // An absent load loads nothing (pg. 11: "you may load").
+    const load = Object.hasOwn(obj, "load") ? colorCounts(obj.load, "choice.load") : emptyCounts();
+    return { kind: "sail", to, load };
   }
   if (isFields(to)) {
     fields(obj, "choice", ["kind", "to", "purchase"]);
@@ -250,9 +259,6 @@ const PARSERS: Record<string, (obj: Fields) => TurnChoice> = {
   },
 };
 
-/** The kinds `parseTurnChoice` knows. Call Bank is gated before parsing (scope.ts). */
-export const PARSED_TURN_KINDS: readonly string[] = Object.keys(PARSERS);
-
 function parsed<T>(parse: () => T): Parsed<T> {
   try {
     return { ok: true, value: parse() };
@@ -272,13 +278,21 @@ export function parseTurnChoice(raw: unknown): Parsed<TurnChoice> {
   });
 }
 
-/** No default seizes more containers than this (one per loan, R-RULE-12a). */
+/**
+ * No default seizes more containers than this (one per loan, R-RULE-12a). A legal seizure choice
+ * is therefore at most depth 3 (choice > containers > container) and 1 + 2 + 2 * 3 + 1 + 2 = 12
+ * values, far inside the snapshot caps (untrusted.ts: depth 8, 2000 values).
+ */
 const MAX_SEIZED = 2;
 
-function colorList(value: unknown, path: string): Color[] {
-  if (!Array.isArray(value)) fail(path, "must be an array of colours");
+/** A list of at most MAX_SEIZED entries, with no holes. */
+function shortList(value: unknown, path: string, what: string): unknown[] {
+  if (!Array.isArray(value)) fail(path, `must be an array of ${what}`);
   if (value.length > MAX_SEIZED) fail(path, `has more than ${MAX_SEIZED} entries`);
-  return value.map((c, i) => color(c, `${path}[${i}]`));
+  for (let i = 0; i < value.length; i++) {
+    if (!Object.hasOwn(value, i)) fail(path, `has a hole at index ${i}`);
+  }
+  return value;
 }
 
 /** `{ kind: "seizure", containers: [{ color, lot }], paymentOrder: [colour] }`; `lot` may be null. */
@@ -286,16 +300,23 @@ export function parseSeizureChoice(raw: unknown): Parsed<SeizureChoice> {
   return parsed(() => {
     const obj = fields(raw, "choice", ["kind", "containers", "paymentOrder"]);
     if (required(obj, "kind", "choice") !== "seizure") fail("choice.kind", 'must be "seizure"');
-    const list = required(obj, "containers", "choice");
-    if (!Array.isArray(list)) fail("choice.containers", "must be an array of {color, lot}");
-    if (list.length > MAX_SEIZED) fail("choice.containers", `has more than ${MAX_SEIZED} entries`);
+    const list = shortList(
+      required(obj, "containers", "choice"),
+      "choice.containers",
+      "{color, lot}",
+    );
     const containers = list.map((item, i): SeizedContainer => {
       const path = `choice.containers[${i}]`;
       const c = fields(item, path, ["color", "lot"]);
       const lot = Object.hasOwn(c, "lot") && c.lot !== null ? count(c.lot, `${path}.lot`) : null;
       return { color: color(required(c, "color", path), `${path}.color`), lot };
     });
-    const paymentOrder = colorList(required(obj, "paymentOrder", "choice"), "choice.paymentOrder");
+    const order = shortList(
+      required(obj, "paymentOrder", "choice"),
+      "choice.paymentOrder",
+      "colours",
+    );
+    const paymentOrder = order.map((c, i) => color(c, `choice.paymentOrder[${i}]`));
     return { kind: "seizure" as const, containers, paymentOrder };
   });
 }

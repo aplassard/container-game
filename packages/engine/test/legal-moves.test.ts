@@ -65,6 +65,32 @@ function excludedChoices(state: GameState): TurnChoice[] {
     });
   }
   if (!moves.sail?.ocean) out.push({ kind: "sail", to: "ocean" });
+  // Sail to a harbor: never your own; others only when offered (ship in the ocean, actions left).
+  out.push({ kind: "sail", to: { harbor: me.id } });
+  for (const p of state.players) {
+    if (p.id !== me.id && !moves.sail?.harbors.some((h) => h.player === p.id)) {
+      out.push({ kind: "sail", to: { harbor: p.id } });
+    }
+  }
+  const bank = moves.sail?.bank;
+  if (!bank) {
+    out.push({ kind: "sail", to: "bank" });
+  } else {
+    // A load beyond the holding area, and a load beyond the free ship space.
+    const beyondHolding = { ...me.holdingArea, red: me.holdingArea.red + 1 };
+    out.push({ kind: "sail", to: "bank", load: beyondHolding });
+    const total = COLOR_LIST.reduce((n, c) => n + me.holdingArea[c], 0);
+    if (total > bank.maxLoad) {
+      const load = { red: 0, yellow: 0, green: 0, blue: 0, white: 0 };
+      let left = bank.maxLoad + 1;
+      for (const c of COLOR_LIST) {
+        const n = Math.min(left, me.holdingArea[c]);
+        load[c] = n;
+        left -= n;
+      }
+      out.push({ kind: "sail", to: "bank", load });
+    }
+  }
   return out;
 }
 
