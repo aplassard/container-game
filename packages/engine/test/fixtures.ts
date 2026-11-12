@@ -5,6 +5,7 @@
 import { expect } from "vitest";
 import { checkMove } from "../src/decisions.js";
 import {
+  type BankLotIndex,
   type Color,
   type ColorCounts,
   checkInvariants,
@@ -19,6 +20,7 @@ import {
   IllegalMoveError,
   type PlayerState,
   resolve,
+  type TileContainers,
   validate,
 } from "../src/index.js";
 
@@ -229,4 +231,25 @@ export function containerBid(
 /** Ends player 0's turn in `state` (a fixture), so player 1's turn starts; checks invariants. */
 export function startTurnOf1(state: GameState): { state: GameState; events: GameEvent[] } {
   return play(state, { kind: "endTurn" });
+}
+
+/** A container bid by `holder` on cash lot `lot`, moved from its lots with reserve tokens. */
+export function placeContainerBid(
+  state: GameState,
+  holder: number,
+  lot: BankLotIndex,
+  containers: TileContainers,
+): void {
+  const p = player(state, holder);
+  for (const district of ["factory", "harbor"] as const) {
+    containers[district].forEach((bid, i) => {
+      const from = p[district === "factory" ? "factoryLots" : "harborLots"][i];
+      if (!from) throw new Error("no lot");
+      for (const c of Object.keys(bid) as Color[]) from[c] -= bid[c];
+      p.reserveTokens[district][i] =
+        (p.reserveTokens[district][i] ?? 0) + Object.values(bid).reduce((a, b) => a + b, 0);
+    });
+  }
+  state.bank.auctionTokens -= 1;
+  state.bank.auctions.push({ lotKind: "cash", lot, holder, containers });
 }

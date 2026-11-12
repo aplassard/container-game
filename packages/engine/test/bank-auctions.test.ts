@@ -33,6 +33,7 @@ import {
   giveHarborLots,
   harbor,
   openId,
+  placeContainerBid,
   play,
   playAll,
   player,
@@ -71,27 +72,6 @@ function bidCash(lot: BankLotIndex, cash: number, loans = 0) {
 
 function bidContainers(lot: BankLotIndex, f: FactoryLots = factory(), h: HarborLots = harbor()) {
   return { kind: "callBank", lotKind: "cash", lot, containers: tile(f, h) } as const;
-}
-
-/** A container bid by `holder` on cash lot `lot`, moved from its lots with reserve tokens. */
-function placeContainerBid(
-  state: GameState,
-  holder: number,
-  lot: BankLotIndex,
-  containers: TileContainers,
-): void {
-  const p = player(state, holder);
-  for (const district of ["factory", "harbor"] as const) {
-    containers[district].forEach((bid, i) => {
-      const from = p[district === "factory" ? "factoryLots" : "harborLots"][i];
-      if (!from) throw new Error("no lot");
-      for (const c of Object.keys(bid) as Color[]) from[c] -= bid[c];
-      p.reserveTokens[district][i] =
-        (p.reserveTokens[district][i] ?? 0) + Object.values(bid).reduce((a, b) => a + b, 0);
-    });
-  }
-  state.bank.auctionTokens -= 1;
-  state.bank.auctions.push({ lotKind: "cash", lot, holder, containers });
 }
 
 function ofType<T extends GameEvent["type"]>(
