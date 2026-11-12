@@ -547,6 +547,23 @@ describe("winning a Bank auction (pg. 14-15)", () => {
     expect(after.openDecisions.map((d) => d.kind)).toEqual(["turn"]);
   });
 
+  it("opens no bankPlacement when the paid containers are all one colour: one outcome (R-PROTO-8)", () => {
+    const state = game();
+    setBuildings(state, 1, ["green"], 2);
+    giveHarborLots(state, 1, harbor({ 0: { red: 1 }, 2: { red: 1 } }));
+    placeContainerBid(state, 1, 1, tile(factory(), harbor({ 0: { red: 1 }, 2: { red: 1 } })));
+    const { state: after, events } = play(state, END);
+    expect(ofType(events, "auctionWon")).toMatchObject([
+      {
+        paid: [
+          { color: "red", lot: 0 },
+          { color: "red", lot: 1 },
+        ],
+      },
+    ]);
+    expect(after.openDecisions.map((d) => d.kind)).toEqual(["turn"]);
+  });
+
   /** Player 1 holds a 3-container bid (red, yellow, red) on cash lot II. */
   function multiColour(): GameState {
     const state = game();

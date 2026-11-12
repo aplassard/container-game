@@ -182,6 +182,22 @@ describe("checkInvariants on corrupted states", () => {
     expectOnly(state, "bankAuctions");
   });
 
+  it("detects a tile still held in its holder's actions step (WinsAtOwnTurn, pg. 14)", () => {
+    const state = game();
+    player(state, 0).cash -= 2;
+    addAuction(state, { lotKind: "container", lot: 1, holder: 0, cash: 2 });
+    expectOnly(state, "bankAuctions");
+    // Taken by a Call Bank this very turn: fine.
+    Object.assign(state.turn, { calledBank: true, actionsUsed: 1 });
+    expect(findViolations(state)).toEqual([]);
+  });
+
+  it("detects an active auction in a finished game (ResolveAtEnd, pg. 18)", () => {
+    const state = openOnly(withContainerBid(game()));
+    state.phase = "finished";
+    expectOnly(state, "bankAuctions");
+  });
+
   it("detects a turn decision for a player who is not active", () => {
     const state = game();
     state.openDecisions = [{ id: 0, kind: "turn", player: (state.turn.activePlayer + 1) % 3 }];
