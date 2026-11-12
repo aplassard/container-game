@@ -23,9 +23,15 @@ export {
   type Violation,
 } from "./invariants.js";
 export {
+  type BankPlacementMoves,
+  bankPlacementMoves,
+  type CallBankLot,
+  type CallBankMoves,
   type LoanMoves,
   type LotOffer,
   legalMoves,
+  type ReturnPlacementMoves,
+  returnPlacementMoves,
   type SeizureMoves,
   type SellerOffer,
   seizureMoves,

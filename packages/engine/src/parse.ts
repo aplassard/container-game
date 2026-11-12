@@ -4,17 +4,28 @@
 //
 // Shape only: whether the move is legal in the current state is the actions' business.
 
-import { emptyCounts } from "./counts.js";
-import { COLORS } from "./rules.js";
+import { emptyCounts, emptyFactoryLots, emptyHarborLots } from "./counts.js";
+import {
+  COLORS,
+  MAX_FACTORIES,
+  MAX_WAREHOUSES,
+  STORAGE_PER_FACTORY,
+  STORAGE_PER_WAREHOUSE,
+} from "./rules.js";
 import type {
   AnchorPurchase,
+  BankLotIndex,
+  BankPlacementChoice,
+  CallBankChoice,
   Color,
   ColorCounts,
   FactoryLots,
   HarborLots,
+  ReturnPlacementChoice,
   SailChoice,
   SeizedContainer,
   SeizureChoice,
+  TileContainers,
   TurnChoice,
 } from "./types.js";
 
@@ -229,7 +240,60 @@ function parseAnchorPurchase(value: unknown): AnchorPurchase {
   };
 }
 
+function bankLot(value: unknown, path: string): BankLotIndex {
+  if (value !== 0 && value !== 1 && value !== 2) {
+    fail(path, `must be 0, 1 or 2 (Bank lot I, II or III), got ${describe(value)}`);
+  }
+  return value;
+}
+
+/** Containers by district and lot; an omitted district holds none. */
+function tileContainers(value: unknown, path: string): TileContainers {
+  const obj = fields(value, path, ["factory", "harbor"]);
+  return {
+    factory: Object.hasOwn(obj, "factory")
+      ? factoryLots(obj.factory, `${path}.factory`)
+      : emptyFactoryLots(),
+    harbor: Object.hasOwn(obj, "harbor")
+      ? harborLots(obj.harbor, `${path}.harbor`)
+      : emptyHarborLots(),
+  };
+}
+
+/**
+ * `{ kind: "callBank", lotKind: "container", lot, cash, loans? }` (a cash bid on a Bank container
+ * lot) or `{ kind: "callBank", lotKind: "cash", lot, containers: { factory?, harbor? } }` (a
+ * container bid on a Bank cash lot, by origin district and lot), pg. 12-13.
+ */
+function parseCallBank(obj: Fields): CallBankChoice {
+  const lotKind = required(obj, "lotKind", "choice");
+  if (lotKind === "container") {
+    fields(obj, "choice", ["kind", "lotKind", "lot", "cash", "loans"]);
+    return {
+      kind: "callBank",
+      lotKind,
+      lot: bankLot(required(obj, "lot", "choice"), "choice.lot"),
+      cash: count(required(obj, "cash", "choice"), "choice.cash"),
+      ...loansField(obj, "choice"),
+    };
+  }
+  if (lotKind === "cash") {
+    fields(obj, "choice", ["kind", "lotKind", "lot", "containers"]);
+    return {
+      kind: "callBank",
+      lotKind,
+      lot: bankLot(required(obj, "lot", "choice"), "choice.lot"),
+      containers: tileContainers(required(obj, "containers", "choice"), "choice.containers"),
+    };
+  }
+  return fail(
+    "choice.lotKind",
+    `must be "container" (bid cash for a container lot) or "cash" (bid containers for a cash lot), got ${describe(lotKind)}`,
+  );
+}
+
 const PARSERS: Record<string, (obj: Fields) => TurnChoice> = {
+  callBank: parseCallBank,
   build: parseBuild,
   produce: parseProduce,
   factoryPurchase: parseFactoryPurchase,
@@ -250,7 +314,7 @@ const PARSERS: Record<string, (obj: Fields) => TurnChoice> = {
   },
 };
 
-/** The kinds `parseTurnChoice` knows. Call Bank is gated before parsing (scope.ts). */
+/** The kinds `parseTurnChoice` knows. */
 export const PARSED_TURN_KINDS: readonly string[] = Object.keys(PARSERS);
 
 function parsed<T>(parse: () => T): Parsed<T> {
@@ -275,9 +339,13 @@ export function parseTurnChoice(raw: unknown): Parsed<TurnChoice> {
 /** No default seizes more containers than this (one per loan, R-RULE-12a). */
 const MAX_SEIZED = 2;
 
-function colorList(value: unknown, path: string): Color[] {
+/** No container bid is larger than the biggest factory plus harbor storage (pg. 5 C, F). */
+const MAX_BID_CONTAINERS =
+  MAX_FACTORIES * STORAGE_PER_FACTORY + MAX_WAREHOUSES * STORAGE_PER_WAREHOUSE;
+
+function colorList(value: unknown, path: string, max: number): Color[] {
   if (!Array.isArray(value)) fail(path, "must be an array of colours");
-  if (value.length > MAX_SEIZED) fail(path, `has more than ${MAX_SEIZED} entries`);
+  if (value.length > max) fail(path, `has more than ${max} entries`);
   return value.map((c, i) => color(c, `${path}[${i}]`));
 }
 
@@ -295,7 +363,39 @@ export function parseSeizureChoice(raw: unknown): Parsed<SeizureChoice> {
       const lot = Object.hasOwn(c, "lot") && c.lot !== null ? count(c.lot, `${path}.lot`) : null;
       return { color: color(required(c, "color", path), `${path}.color`), lot };
     });
-    const paymentOrder = colorList(required(obj, "paymentOrder", "choice"), "choice.paymentOrder");
+    const paymentOrder = colorList(
+      required(obj, "paymentOrder", "choice"),
+      "choice.paymentOrder",
+      MAX_SEIZED,
+    );
     return { kind: "seizure" as const, containers, paymentOrder };
+  });
+}
+
+/** `{ kind: "returnPlacement", placement: { factory?, harbor? } }`. */
+export function parseReturnPlacementChoice(raw: unknown): Parsed<ReturnPlacementChoice> {
+  return parsed(() => {
+    const obj = fields(raw, "choice", ["kind", "placement"]);
+    if (required(obj, "kind", "choice") !== "returnPlacement") {
+      fail("choice.kind", 'must be "returnPlacement"');
+    }
+    const placement = tileContainers(required(obj, "placement", "choice"), "choice.placement");
+    return { kind: "returnPlacement" as const, placement };
+  });
+}
+
+/** `{ kind: "bankPlacement", paymentOrder: [colour] }`. */
+export function parseBankPlacementChoice(raw: unknown): Parsed<BankPlacementChoice> {
+  return parsed(() => {
+    const obj = fields(raw, "choice", ["kind", "paymentOrder"]);
+    if (required(obj, "kind", "choice") !== "bankPlacement") {
+      fail("choice.kind", 'must be "bankPlacement"');
+    }
+    const paymentOrder = colorList(
+      required(obj, "paymentOrder", "choice"),
+      "choice.paymentOrder",
+      MAX_BID_CONTAINERS,
+    );
+    return { kind: "bankPlacement" as const, paymentOrder };
   });
 }

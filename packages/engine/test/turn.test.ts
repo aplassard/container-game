@@ -7,10 +7,10 @@ import {
   legalMoves,
   openDecisions,
   resolve,
-  UnsupportedStateError,
   validate,
 } from "../src/index.js";
 import {
+  cashBid,
   eventTypes,
   expectRejected,
   factory,
@@ -19,7 +19,6 @@ import {
   play,
   playAll,
   player,
-  setCash,
   setSupply,
 } from "./fixtures.js";
 
@@ -156,13 +155,22 @@ describe("turn structure", () => {
     expect(finished.phase).toBe("finished");
   });
 
-  it("refuses to start a turn in a state this engine version cannot reach", () => {
+  it("wins a held Bank auction at the holder's turn start, after interest (pg. 14)", () => {
     const state = fixture();
-    // Player 1 holds a Bank auction's bid tile ($1 on container lot I): winning it is a later part.
-    setCash(state, 1, 19);
-    state.bank.auctionTokens -= 1;
-    state.bank.auctions.push({ lotKind: "container", lot: 0, holder: 1, cash: 1 });
-    expect(() => resolve(state, 0, END)).toThrow(UnsupportedStateError);
+    // Player 1 holds the cash bid tile ($1 on container lot I).
+    cashBid(state, 1, 0, 1);
+    const won = state.bank.containerLots[0];
+    const { state: after, events } = play(state, END);
+    expect(eventTypes(events)).toEqual([
+      "decisionResolved",
+      "turnEnded",
+      "turnStarted",
+      "auctionWon",
+      "decisionOpened",
+    ]);
+    expect(after.bank.auctions).toEqual([]);
+    expect(player(after, 1).holdingArea).toEqual(won);
+    expect(after.turn.wonBankAuction).toBe(true);
   });
 });
 

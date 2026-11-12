@@ -120,7 +120,8 @@ describe("bankPlacement decisions", () => {
 
   it("rejects the holder in its own actions step", () => {
     const state = openOnly(withContainerBid(game()), { id: 1, kind: "bankPlacement", player: 2 });
-    state.turn.activePlayer = 2; // step stays "actions"
+    // Step stays "actions"; it took the tile this turn, so it may hold it there.
+    Object.assign(state.turn, { activePlayer: 2, calledBank: true, actionsUsed: 1 });
     expectOnly(state, "decisions");
   });
 

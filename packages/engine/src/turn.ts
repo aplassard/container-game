@@ -2,6 +2,7 @@
 // of the turn, which either starts the next player's turn or, after the game-end trigger, ends the
 // game (pg. 18, R-RULE-15). Every function here works on a draft the caller owns.
 
+import { resolveAuctionsAtEnd, winBankAuctions } from "./bank-auctions.js";
 import { nextPlayer } from "./board.js";
 import { payLoanInterest } from "./interest.js";
 import type { GameEvent, GameEventBody, GameState, PlayerId, TurnStep } from "./types.js";
@@ -37,14 +38,6 @@ const TURN_START_STEPS: readonly TurnStartStep[] = [
   { step: "interest", run: payLoanInterest },
   { step: "bankAuctions", run: winBankAuctions },
 ];
-
-/** Step 2: win each Bank auction whose bid tile the active player holds (pg. 14). */
-function winBankAuctions(draft: GameState): GameEventBody[] {
-  if (draft.bank.auctions.some((a) => a.holder === draft.turn.activePlayer)) {
-    throw new UnsupportedStateError("Bank auctions (none can exist in this engine version)");
-  }
-  return [];
-}
 
 /** A state this engine version cannot reach by resolving decisions; never a player's mistake. */
 export class UnsupportedStateError extends Error {
@@ -82,11 +75,16 @@ function runTurnStart(draft: GameState, from: number): GameEvent[] {
   return events;
 }
 
-/** Continues the turn start after the decision that paused the current step is resolved. */
-export function resumeTurnStart(draft: GameState): GameEvent[] {
+/**
+ * Continues the turn start after the decision that paused the current step is resolved: with the
+ * next step, or (`again`) with the current step run once more. A seizure settles the whole
+ * interest step; a Bank placement settles one auction of the bankAuctions step, which then looks
+ * for any other tile the player holds.
+ */
+export function resumeTurnStart(draft: GameState, again = false): GameEvent[] {
   const current = TURN_START_STEPS.findIndex((s) => s.step === draft.turn.step);
   if (current < 0) throw new Error(`no turn-start step ${draft.turn.step} to resume`);
-  return runTurnStart(draft, current + 1);
+  return runTurnStart(draft, again ? current : current + 1);
 }
 
 /**
@@ -106,20 +104,16 @@ export function endTurn(draft: GameState): GameEvent[] {
 }
 
 /**
- * The game-end sequence (pg. 18, R-RULE-15): no further turns and no interest; active Bank
- * auctions go to their holders (in turn order from the active player, R-BANK-4); then final
- * scoring (pg. 18-19). This is the seam where the Bank auction and final scoring work plugs in.
- * With auctions to resolve, the game will pass through phase "ending" while their bankPlacement
- * decisions are open. In this engine version no Bank auction can exist, so the game goes straight
- * from "playing" to "finished"; final scoring is not implemented yet.
+ * The game-end sequence (pg. 18, R-RULE-15): no further turns and no interest; every active Bank
+ * auction goes to its holder, in turn order from the active player (R-BANK-4). While a winner's
+ * `bankPlacement` decision is open the game is in phase "ending"; resolving it calls this again.
+ * Final scoring (pg. 18-19) is not implemented yet: "finished" is the terminal phase.
  */
 export function endGame(draft: GameState): GameEvent[] {
-  if (draft.bank.auctions.length > 0) {
-    throw new UnsupportedStateError(
-      "Bank auctions at game end (none can exist in this engine version)",
-    );
-  }
+  draft.phase = "ending";
+  const events = resolveAuctionsAtEnd(draft).map(publicEvent);
+  if (draft.openDecisions.length > 0) return events;
   draft.phase = "finished";
   draft.openDecisions = [];
-  return [publicEvent({ type: "gameFinished" })];
+  return [...events, publicEvent({ type: "gameFinished" })];
 }

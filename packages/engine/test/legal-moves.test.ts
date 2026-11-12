@@ -98,6 +98,23 @@ describe("legalMoves", () => {
 
   it("reports the parameters of a fresh turn", () => {
     const state = fixture();
+    const containerLot = (lot: 0 | 1 | 2) => ({
+      lotKind: "container" as const,
+      lot,
+      holder: null,
+      currentBid: null,
+      minBid: 1,
+      loansNeeded: 0,
+      containers: state.bank.containerLots[lot],
+    });
+    const cashLot = (lot: 0 | 1 | 2) => ({
+      lotKind: "cash" as const,
+      lot,
+      holder: null,
+      currentBid: null,
+      minBid: 1,
+      cash: lot + 1,
+    });
     expect(legalMoves(state, 0)).toEqual({
       decisionId: 0,
       player: 0,
@@ -147,6 +164,21 @@ describe("legalMoves", () => {
         ],
         bank: { holdingArea: { red: 0, yellow: 0, green: 0, blue: 0, white: 0 }, maxLoad: 0 },
         shipSpace: 5,
+      },
+      callBank: {
+        lots: [
+          containerLot(0),
+          cashLot(0),
+          containerLot(1),
+          cashLot(1),
+          containerLot(2),
+          cashLot(2),
+        ],
+        biddable: {
+          factory: player(state, 0).factoryLots,
+          harbor: player(state, 0).harborLots,
+          count: 1,
+        },
       },
     });
   });

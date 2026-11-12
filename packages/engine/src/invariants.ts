@@ -336,6 +336,24 @@ function checkBankAuctions(state: GameState, fail: Fail): void {
     const bid = a.lotKind === "container" ? a.cash : tileContainerCount(a.containers);
     if (bid < 1) fail("bankAuctions", `the bid on ${a.lotKind} lot ${a.lot} is ${bid}, at least 1`);
   }
+  // WinsAtOwnTurn (specs/BankAuction.tla): a tile is won at its holder's own turn start (pg. 14),
+  // so once the actions begin the active player holds none, unless it took one this very turn.
+  const { turn } = state;
+  if (
+    state.phase === "playing" &&
+    turn.step === "actions" &&
+    !turn.calledBank &&
+    auctions.some((a) => a.holder === turn.activePlayer)
+  ) {
+    fail(
+      "bankAuctions",
+      `player ${turn.activePlayer} still holds a bid tile in its actions step (pg. 14, R-RULE-34)`,
+    );
+  }
+  // ResolveAtEnd: the game-end sequence leaves no active auction (pg. 18, R-RULE-15).
+  if (state.phase === "finished" && auctions.length > 0) {
+    fail("bankAuctions", `a finished game has ${auctions.length} active Bank auction(s) (pg. 18)`);
+  }
 }
 
 function checkDelivery(state: GameState, fail: Fail): void {

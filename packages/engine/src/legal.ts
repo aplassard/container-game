@@ -2,6 +2,9 @@
 // parameters needed to build a legal choice. Consistent with validate(): a choice built from these
 // options (and any arrangement of the resulting district contents) is accepted.
 //
+// Call Bank lists each lot that can be started or outbid with its minimum bid; the out-of-turn
+// Bank decisions have their own helpers (returnPlacementMoves, bankPlacementMoves).
+//
 // Loans: a move that pays is offered when it is affordable with the loans the player may still
 // take (R-RULE-23, R-AUC-6). Fixed-cost moves say how many loans they need (`loansNeeded`); a
 // purchase of price p needs `loansNeededFor(cash, p)` loans, up to `loans.available`, and its
@@ -9,8 +12,22 @@
 // in its `loans` field (an anchor purchase in `purchase.loans`).
 
 import { buildableFactoryColors, nextFactoryCost, nextWarehouseCost } from "./actions/build.js";
+import {
+  auctionOn,
+  biddableContainers,
+  bidSize,
+  checkCallBankTurn,
+  checkCanStart,
+  minimumBid,
+} from "./actions/call-bank.js";
 import { produceOptions } from "./actions/produce.js";
 import { dockedAt } from "./actions/purchase.js";
+import { paymentLots } from "./bank.js";
+import {
+  bankPlacementContainers,
+  defaultBankPlacement,
+  defaultReturnPlacement,
+} from "./bank-auctions.js";
 import { factorySpace, harborSpace, playerAt, playerOnRight, shipSpace } from "./board.js";
 import { sumCounts } from "./counts.js";
 import { loansAvailable, loansNeededFor, repayableLoans } from "./loans.js";
@@ -24,14 +41,20 @@ import {
 } from "./rules.js";
 import { defaultSeizure, seizureChoices } from "./seizure.js";
 import type {
+  BankLotIndex,
+  BankPlacementChoice,
   Color,
   ColorCounts,
   District,
+  FactoryLots,
   GameState,
+  HarborLots,
   PlayerId,
   PlayerState,
+  ReturnPlacementChoice,
   SeizureChoice,
   SeizureLocation,
+  TileContainers,
 } from "./types.js";
 
 /** One non-empty lot of an opponent's district. */
@@ -55,6 +78,42 @@ export interface LoanMoves {
   available: number;
   /** Cash per loan, taken from the supply; repaying pays the same back (pg. 16-17). */
   amount: number;
+}
+
+/**
+ * A Bank lot the player may Call Bank on now: start an auction there (`holder` null) or outbid its
+ * holder. Offered only when the minimum bid is affordable: cash within `budget`, or that many
+ * containers in the factory and harbor districts.
+ */
+export type CallBankLot =
+  | {
+      /** A container lot: bid cash (with `loans`, up to `budget`) on the cash bid tile (pg. 12). */
+      lotKind: "container";
+      lot: BankLotIndex;
+      holder: PlayerId | null;
+      currentBid: number | null;
+      /** At least $1 to open (R-RULE-8a), else $1 more than the holder (pg. 12). */
+      minBid: number;
+      /** Loans needed for the minimum bid. */
+      loansNeeded: number;
+      /** What winning the lot collects (public board contents). */
+      containers: ColorCounts;
+    }
+  | {
+      /** A cash lot: bid containers from the factory/harbor districts on the container bid tile. */
+      lotKind: "cash";
+      lot: BankLotIndex;
+      holder: PlayerId | null;
+      currentBid: number | null;
+      /** At least 1 container to open (R-RULE-8a), else 1 more than the holder (pg. 13). */
+      minBid: number;
+      cash: number;
+    };
+
+export interface CallBankMoves {
+  lots: CallBankLot[];
+  /** Containers that may be bid, by origin district and lot (pg. 12); `count` in total. */
+  biddable: { factory: FactoryLots; harbor: HarborLots; count: number };
 }
 
 export interface TurnMoves {
@@ -100,6 +159,8 @@ export interface TurnMoves {
     /** Free ship capacity for an anchor purchase or load. */
     shipSpace: number;
   } | null;
+  /** Call Bank (once per turn, pg. 12-14); null when it cannot be taken or nothing is affordable. */
+  callBank: CallBankMoves | null;
 }
 
 function offer(
@@ -162,6 +223,7 @@ export function legalMoves(state: GameState, decisionId: number): TurnMoves | nu
       factoryPurchase: null,
       harborPurchase: null,
       sail: null,
+      callBank: null,
     };
   }
   return {
@@ -172,6 +234,49 @@ export function legalMoves(state: GameState, decisionId: number): TurnMoves | nu
     harborPurchase: harborPurchaseMoves(state, player),
     reprice: ["factory", "harbor"],
     sail: sailMoves(state, player),
+    callBank: callBankMoves(state, player),
+  };
+}
+
+/**
+ * The lots Call Bank can bid on now, built from the same rule functions as checkCallBank: the turn
+ * restrictions, once per turn, never your own bid, the auction limits and the minimum bid.
+ */
+function callBankMoves(state: GameState, player: PlayerState): TurnMoves["callBank"] {
+  if (checkCallBankTurn(state) || state.turn.calledBank) return null;
+  const count = biddableContainers(player);
+  const budget = budgetOf(player);
+  const lots: CallBankLot[] = [];
+  for (const lot of [0, 1, 2] as const) {
+    for (const lotKind of ["container", "cash"] as const) {
+      const auction = auctionOn(state, lotKind, lot);
+      if (auction ? auction.holder === player.id : checkCanStart(state, lotKind)) continue;
+      const minBid = minimumBid(state, lotKind, lot);
+      const holder = auction?.holder ?? null;
+      const currentBid = auction ? bidSize(auction) : null;
+      if (lotKind === "container" && minBid <= budget) {
+        lots.push({
+          lotKind,
+          lot,
+          holder,
+          currentBid,
+          minBid,
+          loansNeeded: loansNeededFor(player.cash, minBid),
+          containers: cloneJson(state.bank.containerLots[lot]),
+        });
+      } else if (lotKind === "cash" && minBid <= count) {
+        lots.push({ lotKind, lot, holder, currentBid, minBid, cash: state.bank.cashLots[lot] });
+      }
+    }
+  }
+  if (lots.length === 0) return null;
+  return {
+    lots,
+    biddable: {
+      factory: cloneJson(player.factoryLots),
+      harbor: cloneJson(player.harborLots),
+      count,
+    },
   };
 }
 
@@ -269,5 +374,62 @@ export function seizureMoves(state: GameState, decisionId: number): SeizureMoves
     locations: [...decision.locations],
     choices: seizureChoices(state, decision),
     default: defaultSeizure(state, decision),
+  };
+}
+
+export interface ReturnPlacementMoves {
+  decisionId: number;
+  /** The outbid player (pg. 13). */
+  player: PlayerId;
+  /**
+   * The containers that came back, by origin district and lot; they are already in those lots.
+   * Any placement with the same colours per district is legal.
+   */
+  returned: TileContainers;
+  /** What a timeout applies: leave them where they are (R-PROTO-8). */
+  default: ReturnPlacementChoice;
+}
+
+/** The parameters of the open returnPlacement decision `decisionId`, or null if it is not one. */
+export function returnPlacementMoves(
+  state: GameState,
+  decisionId: number,
+): ReturnPlacementMoves | null {
+  const decision = state.openDecisions.find((d) => d.id === decisionId);
+  if (decision?.kind !== "returnPlacement") return null;
+  return {
+    decisionId,
+    player: decision.player,
+    returned: cloneJson(decision.returned),
+    default: defaultReturnPlacement(decision),
+  };
+}
+
+export interface BankPlacementMoves {
+  decisionId: number;
+  /** The auction winner (pg. 15). */
+  player: PlayerId;
+  /** The containers paid, by colour: `paymentOrder` lists each once. */
+  containers: ColorCounts;
+  /** The Bank container lot that the i-th container of `paymentOrder` goes to (pg. 14). */
+  lots: BankLotIndex[];
+  /** What a timeout applies: colour order (R-PROTO-8). */
+  default: BankPlacementChoice;
+}
+
+/** The parameters of the open bankPlacement decision `decisionId`, or null if it is not one. */
+export function bankPlacementMoves(
+  state: GameState,
+  decisionId: number,
+): BankPlacementMoves | null {
+  const decision = state.openDecisions.find((d) => d.id === decisionId);
+  if (decision?.kind !== "bankPlacement") return null;
+  const containers = bankPlacementContainers(state, decision.player);
+  return {
+    decisionId,
+    player: decision.player,
+    containers,
+    lots: paymentLots(state.bank, "container", sumCounts(containers)),
+    default: defaultBankPlacement(state, decision.player),
   };
 }
