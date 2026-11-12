@@ -65,6 +65,25 @@ function excludedChoices(state: GameState): TurnChoice[] {
     });
   }
   if (!moves.sail?.ocean) out.push({ kind: "sail", to: "ocean" });
+  // Call Bank on a lot that is not offered, with the smallest bid that could be legal there; and
+  // one less than the minimum on an offered lot.
+  const offered = moves.callBank?.lots ?? [];
+  const tile = {
+    factory: structuredCloneJson(me.factoryLots),
+    harbor: structuredCloneJson(me.harborLots),
+  };
+  for (const lot of [0, 1, 2] as const) {
+    const cashOffer = offered.find((l) => l.lotKind === "container" && l.lot === lot);
+    const minCash = cashOffer?.minBid ?? 1;
+    out.push({
+      kind: "callBank",
+      lotKind: "container",
+      lot,
+      cash: cashOffer ? minCash - 1 : Math.min(me.cash, Math.max(minCash, me.cash)),
+    });
+    const containerOffer = offered.find((l) => l.lotKind === "cash" && l.lot === lot);
+    if (!containerOffer) out.push({ kind: "callBank", lotKind: "cash", lot, containers: tile });
+  }
   return out;
 }
 
