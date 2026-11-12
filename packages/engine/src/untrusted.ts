@@ -51,12 +51,19 @@ class SnapshotError extends Error {}
  */
 export function snapshot(value: unknown): Snapshot {
   const budget = { nodes: 0 };
+  // A missing choice is a shape problem, reported by the shape check.
+  if (value === undefined) return { ok: true, value };
   try {
     return { ok: true, value: copy(value, 0, budget, "choice") };
   } catch (error) {
     if (error instanceof SnapshotError) return { ok: false, reason: error.message };
     return { ok: false, reason: "malformed choice" };
   }
+}
+
+/** `.key` for a short identifier, otherwise a capped, quoted `[...]`. */
+function keyPath(key: string): string {
+  return /^[A-Za-z_$][\w$]{0,39}$/.test(key) ? `.${key}` : `[${describe(key)}]`;
 }
 
 function copy(value: unknown, depth: number, budget: { nodes: number }, path: string): unknown {
@@ -89,7 +96,7 @@ function copy(value: unknown, depth: number, budget: { nodes: number }, path: st
     const item = (value as Record<string, unknown>)[key];
     if (item === undefined) continue;
     Object.defineProperty(result, key, {
-      value: copy(item, depth + 1, budget, `${path}.${describe(key)}`),
+      value: copy(item, depth + 1, budget, `${path}${keyPath(key)}`),
       enumerable: true,
       writable: true,
       configurable: true,
