@@ -161,7 +161,7 @@ function candidates(state: GameState, moves: TurnMoves, rng: Rng): Candidate[] {
   const withinCash = (seller: SellerOffer): boolean =>
     seller.lots.some((lot) => lot.price <= moves.cash);
   const spendable = (seller: SellerOffer): number =>
-    borrower || !withinCash(seller) || (rng.loans && rng.chance(10)) ? moves.budget : moves.cash;
+    borrower || (rng.loans && (!withinCash(seller) || rng.chance(10))) ? moves.budget : moves.cash;
   // Others rarely pay for anything with a loan.
   const payWeight = (weight: number, loansNeeded: number): number =>
     borrower || loansNeeded === 0 ? weight : lend(1);
@@ -218,7 +218,10 @@ function candidates(state: GameState, moves: TurnMoves, rng: Rng): Candidate[] {
     list.push([
       purchaseWeight(factoryPurchase.sellers, 25),
       () => {
-        const seller = rng.pick(factoryPurchase.sellers);
+        // Without loans, only a seller with something affordable from cash.
+        const seller = rng.pick(
+          rng.loans ? factoryPurchase.sellers : factoryPurchase.sellers.filter(withinCash),
+        );
         const { bought, price } = randomPurchase(
           rng,
           seller,

@@ -87,12 +87,13 @@ function sumOf<T extends GameEvent["type"]>(
  * forgiven (pg. 17, R-RULE-12a/12b, InterestCorrect).
  */
 function checkLoanBookkeeping(
-  before: GameState,
+  step: Step,
   after: GameState,
   events: readonly GameEvent[],
   where: string,
   counts: LoanCounts,
 ): void {
+  const { before } = step;
   const taken = sumOf(events, "loanTaken", (e) => e.count);
   const repaid = sumOf(events, "loanRepaid", (e) => e.count);
   const builds = sumOf(events, "built", (e) => e.cost);
@@ -109,6 +110,24 @@ function checkLoanBookkeeping(
     bankDelta === interest,
     `${where}: Bank cash lots moved by ${bankDelta}, interest ${interest}`,
   );
+
+  // Interest is charged only by a turn's start, once per turn (pg. 6 step 1): a step charges at
+  // most one interest payment and one default per turn it starts. In particular, resolving a
+  // seizure resumes the paused turn start without charging again.
+  const starts = events.filter((e) => e.type === "turnStarted").length;
+  const forced = sumOf(events, "loanTaken", (e) => (e.forced ? 1 : 0));
+  const charges = events.filter((e) => e.type === "interestPaid").length;
+  const defaults = events.filter((e) => e.type === "defaulted").length;
+  assert(
+    forced <= starts && charges <= starts && defaults <= starts,
+    `${where}: ${forced} forced loans, ${charges} interest payments, ${defaults} defaults in a step starting ${starts} turn(s)`,
+  );
+  if (before.openDecisions.find((d) => d.id === step.decisionId)?.kind === "seizure") {
+    assert(
+      starts === 0 && forced === 0 && charges === 0 && defaults === 0 && bankDelta === 0,
+      `${where}: resolving a seizure charged interest again or moved the Bank cash lots`,
+    );
+  }
 
   for (const started of events.filter((e) => e.type === "turnStarted")) {
     const id = started.player;
@@ -193,7 +212,7 @@ function checkedStep(step: Step, seenIds: Set<number>, counts = emptyLoanCounts(
   for (const event of result.events) {
     assert(event.visibility.to === "all", `${where}: a non-public event`);
   }
-  checkLoanBookkeeping(before, after, result.events, where, counts);
+  checkLoanBookkeeping(step, after, result.events, where, counts);
   return after;
 }
 
@@ -218,8 +237,10 @@ describe("random games", () => {
     await annotate(
       `${finished}/${runs} random games finished within ${MAX_STEPS} steps; loans: ${JSON.stringify(counts)}`,
     );
-    // Some finish; without delivery income (a later part of the engine) loans drain the economy
-    // and many games end up with every player at the loan limit and nothing left to produce.
+    // Why so low: in this engine version the Off-Shore Bank only takes. Interest and seizures flow
+    // into its lots and nothing flows back out until Bank auctions and delivery auctions land, so
+    // loan games end in a dead economy: every player at 2 loans, $0 and no containers. Not stuck
+    // (End Turn is always open), but no Produce, so no game end. Later parts raise this threshold.
     expect(finished).toBeGreaterThanOrEqual(1);
     // The random players exercise every loan rule.
     expect(counts.loansTaken).toBeGreaterThan(0);
@@ -235,18 +256,21 @@ describe("random games", () => {
     annotate,
   }) => {
     let finished = 0;
+    const counts = emptyLoanCounts();
     for (let seed = 0; seed < 20; seed++) {
       const seenIds = new Set<number>([0]);
       const { state } = playRandomGame(
         { players: 3, length: "short", seed },
         seed + 100,
         1500,
-        (step) => checkedStep(step, seenIds),
+        (step) => checkedStep(step, seenIds, counts),
         { loans: false },
       );
       if (state.phase === "finished") finished += 1;
     }
     await annotate(`${finished}/20 short 3-player games finished`);
     expect(finished).toBeGreaterThanOrEqual(10);
+    // No loan at all: so no interest, default or seizure either.
+    expect(counts).toEqual(emptyLoanCounts());
   });
 });
