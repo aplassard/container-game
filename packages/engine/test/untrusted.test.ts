@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { checkMove } from "../src/decisions.js";
-import { defaultChoice, IllegalMoveError, resolve, validate } from "../src/index.js";
+import {
+  defaultChoice,
+  type GameState,
+  IllegalMoveError,
+  INTERNAL_ERROR,
+  resolve,
+  validate,
+} from "../src/index.js";
 import {
   expectRejected,
   factory,
@@ -10,6 +17,7 @@ import {
   openId,
   play,
   player,
+  structuredCloneJson,
 } from "./fixtures.js";
 
 /** Reasons quote untrusted input only in short, capped fragments. */
@@ -271,12 +279,41 @@ describe("the loans field", () => {
     }
   });
 
-  it("is not available above 0 on a paying choice", () => {
-    expectRejected(
-      fixture(),
-      { kind: "build", building: "warehouse", loans: 1 },
-      "taking loans with a move is not available",
-    );
+  it("takes loans above 0 on every choice that pays (R-AUC-6), up to the loan limit", () => {
+    const state = fixture();
+    giveHarborLots(state, 1, harbor({ 0: { blue: 1 } }));
+    const docked = structuredCloneJson(state);
+    player(docked, 0).ship.location = { harbor: 1 };
+    const paying: [GameState, Record<string, unknown>][] = [
+      [state, { kind: "build", building: "warehouse" }],
+      [state, { kind: "produce", colors: ["red"], factoryLots: factory({ 1: { red: 2 } }) }],
+      [
+        state,
+        {
+          kind: "factoryPurchase",
+          from: 1,
+          bought: factory({ 1: { green: 1 } }),
+          harborLots: harbor({ 0: { green: 1 } }),
+        },
+      ],
+      [docked, { kind: "harborPurchase", bought: harbor({ 0: { blue: 1 } }) }],
+    ];
+    for (const [s, choice] of paying) {
+      for (const loans of [1, 2]) {
+        expect(validate(s, openId(s), { ...choice, loans })).toEqual({ ok: true });
+      }
+      expectRejected(
+        s,
+        { ...choice, loans: 3 },
+        "loans: you have 0 loan(s), so you may take at most 2 more",
+      );
+    }
+    const anchor = {
+      kind: "sail",
+      to: { harbor: 1 },
+      purchase: { bought: harbor({ 0: { blue: 1 } }), loans: 2 },
+    };
+    expect(validate(state, openId(state), anchor)).toEqual({ ok: true });
   });
 
   it("reports a malformed count on a paying choice", () => {
@@ -285,14 +322,33 @@ describe("the loans field", () => {
 });
 
 describe("validate stays total", () => {
-  it("returns a rejection, not an exception, even when the state is corrupt", () => {
+  it("returns an internal error, not an exception, when the state is corrupt", () => {
     const state = fixture();
-    // A corrupt state (no players) makes the strict check throw; validate must not.
+    // A corrupt state (no players) makes the strict check throw; validate must not, and must not
+    // blame the player: this is an engine failure, not a malformed choice.
     const broken = { ...state, players: [] };
-    expect(() => checkMove(broken, 0, { kind: "build", building: "warehouse" })).toThrow();
-    expect(validate(broken, 0, { kind: "build", building: "warehouse" })).toEqual({
-      ok: false,
-      reason: "malformed choice",
+    const choice = { kind: "build", building: "warehouse" };
+    expect(() => checkMove(broken, 0, choice)).toThrow();
+    expect(validate(broken, 0, choice)).toEqual({ ok: false, reason: INTERNAL_ERROR });
+    expect(INTERNAL_ERROR).toBe("internal error");
+    // resolve rethrows the engine's own error, which is not an IllegalMoveError.
+    let thrown: unknown;
+    try {
+      resolve(broken, 0, choice);
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(Error);
+    expect(thrown).not.toBeInstanceOf(IllegalMoveError);
+  });
+
+  it('keeps "malformed choice" for input that throws while it is read', () => {
+    const choice = Object.defineProperty({}, "kind", {
+      enumerable: true,
+      get(): never {
+        throw new Error("getter");
+      },
     });
+    expect(validate(fixture(), 0, choice)).toEqual({ ok: false, reason: "malformed choice" });
   });
 });

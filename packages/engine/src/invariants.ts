@@ -463,8 +463,11 @@ function checkTurn(state: GameState, fail: Fail): void {
   }
 }
 
-/** How many seizable containers the player has in each default location (pg. 17, R-RULE-12d). */
-function seizable(p: PlayerState): Record<SeizureLocation, number> {
+/**
+ * How many seizable containers the player has in each default location (pg. 17, R-RULE-12d):
+ * containers on the bid tile and reserve tokens are not counted.
+ */
+export function seizableCounts(p: PlayerState): Record<SeizureLocation, number> {
   return {
     scoringArea: sumCounts(p.scoringArea),
     ship: sumCounts(p.ship.cargo),
@@ -515,6 +518,19 @@ function checkDecisions(state: GameState, fail: Fail): void {
   }
 
   checkDeliveryDecisions(state, fail);
+
+  // A turn-start step only lasts past the turn start while it waits for its out-of-turn decision
+  // (R-PROTO-7, R-PROTO-8): a default's seizure, or a Bank auction win's placement.
+  const waitsFor = { interest: "seizure", bankAuctions: "bankPlacement" } as const;
+  if (state.phase === "playing" && state.turn.step !== "actions") {
+    const kind = waitsFor[state.turn.step];
+    if (!open.some((d) => d.kind === kind)) {
+      fail(
+        "decisions",
+        `the turn is paused in the ${state.turn.step} step without a ${kind} decision`,
+      );
+    }
+  }
 
   const { activePlayer, step } = state.turn;
   for (const d of open) {
@@ -571,7 +587,7 @@ function checkSeizure(state: GameState, d: SeizureDecision, fail: Fail): void {
   if (d.locations.length < 1 || d.locations.length > MAX_LOANS) {
     problems.push(`${d.locations.length} containers seized, 1-${MAX_LOANS} allowed`);
   }
-  const left = seizable(defaulter);
+  const left = seizableCounts(defaulter);
   for (const location of d.locations) {
     const first = SEIZURE_ORDER.find((l) => left[l] > 0);
     if (location !== first) {

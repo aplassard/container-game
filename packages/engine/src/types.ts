@@ -318,12 +318,29 @@ export interface ReturnPlacementChoice {
   kind: "returnPlacement";
   placement: TileContainers;
 }
-/** One seized container: its colour, and its lot when taken from the harbor or factory district. */
+/**
+ * One seized container: its colour, and its lot when taken from the harbor or factory district.
+ * `lot` is null for the scoring area, ship and holding area; in a choice it may also be omitted
+ * there, which parses to null. A harbor or factory seizure must name its lot.
+ */
 export interface SeizedContainer {
   color: Color;
   lot: number | null;
 }
-/** The containers seized, one per location in the decision, and their payment order into the Bank. */
+/** A seized container and where it was taken from. */
+export interface SeizedFrom extends SeizedContainer {
+  location: SeizureLocation;
+}
+/** One container paid into a Bank container lot. */
+export interface ContainerPlacement {
+  color: Color;
+  lot: BankLotIndex;
+}
+/**
+ * The containers seized, one per location in the decision (`containers[i]` from `locations[i]`;
+ * `lot` is the district lot index in the harbor or factory district and null elsewhere), and the
+ * order in which they are paid into the Bank container lots (a permutation of their colours).
+ */
 export interface SeizureChoice {
   kind: "seizure";
   containers: SeizedContainer[];
@@ -405,6 +422,31 @@ export type GameEventBody =
   | { type: "sailed"; player: PlayerId; from: ShipLocation; to: ShipLocation }
   /** Loaded from the holding area at the Off-Shore Bank (pg. 11, R-RULE-9). */
   | { type: "loaded"; player: PlayerId; containers: ColorCounts }
+  /**
+   * Loans taken: $10 each from the supply (pg. 16). `forced`: taken in the interest step because
+   * the player could not pay interest (pg. 17, R-RULE-12a). Loan cards are public (R-RULE-13).
+   */
+  | { type: "loanTaken"; player: PlayerId; count: number; forced: boolean }
+  /** Loans repaid: $10 each from hand to the supply (pg. 17). */
+  | { type: "loanRepaid"; player: PlayerId; count: number }
+  /** Interest paid as one payment to the Bank cash lots: `lots[i]` dollars went to lot i (pg. 14, 17). */
+  | { type: "interestPaid"; player: PlayerId; amount: number; lots: Triple<number> }
+  /** The player could not pay `unpaid` dollars of interest at the loan limit (pg. 17, R-RULE-12a). */
+  | { type: "defaulted"; player: PlayerId; unpaid: number }
+  /**
+   * The Bank seized the defaulter's containers (pg. 17): `containers` in seizure order, then paid
+   * them into the Bank container lots as one payment (`placements`, in payment order). `decidedBy`
+   * is the player on the defaulter's right (R-RULE-12c), also when nothing was left to decide.
+   */
+  | {
+      type: "containersSeized";
+      player: PlayerId;
+      decidedBy: PlayerId;
+      containers: SeizedFrom[];
+      placements: ContainerPlacement[];
+    }
+  /** Unpaid interest with no container left to seize is forgiven for this turn (pg. 17). */
+  | { type: "interestForgiven"; player: PlayerId; amount: number }
   /** The supply ran out of a second colour; the game ends after this turn (pg. 18). */
   | { type: "gameEndTriggered"; player: PlayerId; emptyColors: Color[] }
   | { type: "gameFinished" };

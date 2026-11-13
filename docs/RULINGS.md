@@ -136,6 +136,7 @@ There are no open owner decisions.
 - **Question:** Some server steps involve a player's choice. Default seizure (R-RULE-12c: the player on the right picks the container within a location and the colour for each lot), Bank payments in containers (R-RULE-8g: the Bank auction winner picks which container goes into which lot), and the outbid return (R-RULE-8f). Are these decisions, who owns them, and what is each one's default?
 - **Rulebook:** pg. 13, 15, 17 (who chooses). Timeouts: not in rulebook — digital adaptation.
 - **Ruling:** Each is a decision (R-PROTO-1), issued when the choice is real, that is, when more than one outcome is possible. The active player's next turn decision waits for it (R-PROTO-7).
+  - An outcome is what the choice changes: which containers leave which lots, and which colour goes into which Bank lot. Example: a default that seizes both of two red containers, one from each of two harbor lots, has one outcome; it is applied at once, with no decision.
 
   | Decision | Owner | Timeout default |
   |---|---|---|
@@ -460,6 +461,14 @@ These rulings come from the rulebook audit. Pages are printed pages.
 - **12e. Repaying.** Settled: only on your own turn, after interest, and not after collecting in your own delivery auction (pg. 17).
 - **12f. Borrowing during other players' turns.** Settled: allowed (pg. 16). See R-AUC-6 for how a client does it.
 - **12g. Default in the Classic variant.** Standard rules: seized containers go to the Bank container lots. Classic: they are removed (pg. 20).
+- **12h. Interest and seized containers are each one payment.**
+  - **Rulebook:** "Distribute the total interest you pay among the Bank's cash lots, following the rules on pg. 14" (pg. 17); "Distribute the seized containers among the Bank's container lots, following the rules on pg. 14" (pg. 17).
+  - **Status:** Settled.
+  - **Ruling:** A turn's interest is one payment, and the containers seized in one default are one payment. Each starts at lot I and skips lots with an auction token (R-BANK-1, R-RULE-8g). Example: 2 seized containers with a token on container lot I go to lots II and III, in the payment order the player on the right chooses.
+- **12i. Fewer seizable containers than unpaid loans.**
+  - **Rulebook:** "For each loan you can't pay interest on, the Bank seizes 1 container from the first location below where you have at least 1 container" and "In the rare event you have no containers the Bank can legally seize, the Bank forgives your unpaid interest for the current turn only" (pg. 17).
+  - **Status:** Settled by the per-loan wording. This agrees with `PayInterest` in specs/BankAuction.tla (seized = min(unpaid, seizable)).
+  - **Ruling:** Each unpaid loan is settled on its own. While a seizable container is left, it is seized; the loans left over when none is left have their interest forgiven for this turn. Example: 2 unpaid loans and 1 seizable container: 1 container is seized and $1 is forgiven.
 
 ### R-RULE-13: Hidden and public information
 - **Rulebook:** "Your available cash and bluff cards are kept secret in your hand throughout the game" (pg. 5). Scoring cards are secret (pg. 3). Delivery bids are face down until revealed (pg. 15).
@@ -590,7 +599,7 @@ See R-RULE-26 (purchases) and R-RULE-8a (Bank bids). Delivery bids may be $0 (R-
   - Defaults:
     - bid $0;
     - returned containers go back to the lots they came from;
-    - default choices by the player on the right: the lowest-value container, then lot order (made concrete in R-PROTO-8). This default is arbitrary, so the choice is still prompted first and the default applies only on timeout;
+    - default choices by the player on the right: as in R-PROTO-8. In the harbor and factory districts, the container from the lowest-priced lot, ties broken by the fixed colour order red, yellow, green, blue, white; in the scoring area, ship and holding area, the colour order alone; seized colours are paid into the Bank lots in that colour order. This default is arbitrary, so the choice is still prompted first and the default applies only on timeout;
     - the Bank auction winner's container-per-lot placement: the fixed colour order of R-PROTO-8.
   - The active player's turn waits for these decisions (R-PROTO-7).
 

@@ -6,8 +6,10 @@ import {
   emptyHarborLots,
   type GameState,
   legalMoves,
+  type PlayerState,
   resolve,
   type TurnChoice,
+  type TurnMoves,
   validate,
 } from "../src/index.js";
 import { configArb, seedArb } from "./arbitraries.js";
@@ -91,6 +93,39 @@ function excludedChoices(state: GameState): TurnChoice[] {
       out.push({ kind: "sail", to: "bank", load });
     }
   }
+  return [...out, ...withMaxLoans(out, moves.loans.available), ...loanExclusions(moves, me)];
+}
+
+const PAYING: readonly string[] = ["build", "produce", "factoryPurchase", "harborPurchase"];
+
+/**
+ * Every excluded payment again, with every loan still available: legalMoves offers a payment
+ * whenever the loans make it affordable, so these must be rejected too.
+ */
+function withMaxLoans(excluded: readonly TurnChoice[], available: number): TurnChoice[] {
+  if (available === 0) return [];
+  return excluded
+    .filter((c) => PAYING.includes(c.kind))
+    .map((c) => ({ ...c, loans: available }) as TurnChoice);
+}
+
+/** Loan moves beyond what legalMoves offers: more loans than the limit, more repaid than allowed. */
+function loanExclusions(moves: TurnMoves, me: PlayerState): TurnChoice[] {
+  const beyond = moves.loans.available + 1;
+  const out: TurnChoice[] = [
+    { kind: "takeLoan", count: moves.takeLoan ? moves.takeLoan.max + 1 : 1 },
+  ];
+  out.push({ kind: "repayLoan", count: moves.repayLoan ? moves.repayLoan.max + 1 : 1 });
+  // A payment that names more loans than are available, on a move that is otherwise offered.
+  if (moves.build.warehouse) out.push({ kind: "build", building: "warehouse", loans: beyond });
+  const [color] = moves.build.factory?.colors ?? [];
+  if (color) out.push({ kind: "build", building: "factory", color, loans: beyond });
+  const [set] = moves.produce?.sets ?? [];
+  if (set) {
+    const factoryLots = structuredCloneJson(me.factoryLots);
+    for (const c of set) factoryLots[0][c] += 1;
+    out.push({ kind: "produce", colors: set, factoryLots, loans: beyond });
+  }
   return out;
 }
 
@@ -108,7 +143,8 @@ describe("legalMoves", () => {
             checked += 1;
           }
           // ...and every move it leaves out is rejected.
-          for (const choice of excludedChoices(step.before)) {
+          const turnOpen = step.before.openDecisions[0]?.kind === "turn";
+          for (const choice of turnOpen ? excludedChoices(step.before) : []) {
             if (validate(step.before, step.decisionId, choice).ok) {
               throw new Error(`legalMoves omits a legal move: ${JSON.stringify(choice)}`);
             }
@@ -128,12 +164,23 @@ describe("legalMoves", () => {
       player: 0,
       actionsLeft: 2,
       cash: 20,
+      budget: 40,
+      loans: { outstanding: 0, available: 2, amount: 10 },
+      takeLoan: { max: 2 },
+      repayLoan: null,
       endTurn: true,
       build: {
-        factory: { cost: 6, colors: COLOR_LIST.filter((c) => c !== "red") },
-        warehouse: { cost: 4 },
+        factory: { cost: 6, colors: COLOR_LIST.filter((c) => c !== "red"), loansNeeded: 0 },
+        warehouse: { cost: 4, loansNeeded: 0 },
       },
-      produce: { wage: 1, wageTo: 2, count: 1, sets: [["red"]], factorySpace: 1 },
+      produce: {
+        wage: 1,
+        wageTo: 2,
+        count: 1,
+        sets: [["red"]],
+        factorySpace: 1,
+        loansNeeded: 0,
+      },
       factoryPurchase: {
         harborSpace: 1,
         sellers: [

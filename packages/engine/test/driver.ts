@@ -1,7 +1,11 @@
-// A random player for property tests: from any state with an open turn decision it picks a random
-// legal choice, using legalMoves plus random lot arrangements. It is biased toward producing and
-// buying so that random games reach the game end. Later parts of the engine extend `candidates`
-// with their moves and decision kinds.
+// A random player for property tests: from any state with an open decision it picks a random
+// legal choice, using legalMoves / seizureMoves plus random lot arrangements. It is biased toward
+// producing and buying so that random games reach the game end. Later parts of the engine extend
+// `candidates` with their moves and decision kinds.
+//
+// Loans: every player sometimes borrows (as a free action or attached to a payment) and repays.
+// Some players are "borrowers" (see `isBorrower`): they borrow to the limit, spend everything and
+// never repay, so random games reach forced loans, defaults, seizures and forgiven interest.
 
 import {
   type Color,
@@ -12,23 +16,32 @@ import {
   type GameState,
   type LotOffer,
   legalMoves,
+  loansNeededFor,
   type PrngState,
   randomInt,
   resolve,
+  type SeizureChoice,
   type SellerOffer,
   seedPrng,
+  seizureMoves,
   type TurnChoice,
   type TurnMoves,
 } from "../src/index.js";
 
 const COLOR_ORDER: readonly Color[] = ["red", "yellow", "green", "blue", "white"];
 
-/** A mutable PRNG cursor over the engine's pure mulberry32. */
+/**
+ * A mutable PRNG cursor over the engine's pure mulberry32. `loans: false` makes the random player
+ * never borrow (for tests about the game end, which without delivery income a loan economy
+ * rarely reaches).
+ */
 export class Rng {
   private state: PrngState;
+  readonly loans: boolean;
 
-  constructor(seed: number) {
+  constructor(seed: number, options: { loans?: boolean } = {}) {
     this.state = seedPrng(seed);
+    this.loans = options.loans ?? true;
   }
 
   int(bound: number): number {
@@ -77,8 +90,17 @@ function add(a: ColorCounts, b: ColorCounts): ColorCounts {
 }
 
 /**
+ * A borrower borrows to the limit, spends everything and never repays. Fixed per game and seat:
+ * about a third of the seats.
+ */
+export function isBorrower(state: GameState, player: number): boolean {
+  return (Math.abs(state.config.seed % 3) + player) % 3 === 0;
+}
+
+/**
  * Buys a random affordable selection of at least 1 container from `seller`: containers in random
- * order, each taken while cash and space last. The cheapest affordable one is always reachable.
+ * order, each taken while `cash` and space last. The cheapest affordable one is always reachable.
+ * Returns the containers and their price.
  */
 function randomPurchase(
   rng: Rng,
@@ -108,7 +130,20 @@ function randomPurchase(
     left -= lot.price;
     room -= 1;
   }
-  return bought;
+  return { bought, price: cash - left };
+}
+
+/** The loans to attach to a payment of `cost`: what it needs, sometimes one more if available. */
+function loansFor(rng: Rng, moves: TurnMoves, cost: number, borrower: boolean): number {
+  const needed = loansNeededFor(moves.cash, cost);
+  const extra =
+    rng.loans && needed < moves.loans.available && rng.chance(borrower ? 50 : 5) ? 1 : 0;
+  return needed + extra;
+}
+
+/** `{ loans }` when above 0, else nothing (the field is optional). */
+function withLoans(loans: number): { loans?: number } {
+  return loans > 0 ? { loans } : {};
 }
 
 type Candidate = [weight: number, make: () => TurnChoice];
@@ -116,44 +151,104 @@ type Candidate = [weight: number, make: () => TurnChoice];
 function candidates(state: GameState, moves: TurnMoves, rng: Rng): Candidate[] {
   const me = state.players[moves.player];
   if (!me) throw new Error("no active player");
+  const borrower = rng.loans && isBorrower(state, moves.player);
+  // Weight 0 drops a candidate.
+  const lend = (weight: number): number => (rng.loans ? weight : 0);
   const list: Candidate[] = [[moves.actionsLeft === 0 ? 100 : 3, () => ({ kind: "endTurn" })]];
   const { build, produce, factoryPurchase, harborPurchase, sail } = moves;
-  if (build.factory) {
-    const { colors } = build.factory;
-    list.push([12, () => ({ kind: "build", building: "factory", color: rng.pick(colors) })]);
+  // Spending limit for a purchase from `seller`: a borrower spends its whole budget; others stay
+  // within cash unless only a loan makes the seller affordable.
+  const withinCash = (seller: SellerOffer): boolean =>
+    seller.lots.some((lot) => lot.price <= moves.cash);
+  const spendable = (seller: SellerOffer): number =>
+    borrower || (rng.loans && (!withinCash(seller) || rng.chance(10))) ? moves.budget : moves.cash;
+  // Others rarely pay for anything with a loan.
+  const payWeight = (weight: number, loansNeeded: number): number =>
+    borrower || loansNeeded === 0 ? weight : lend(1);
+  const purchaseWeight = (sellers: readonly SellerOffer[], weight: number): number =>
+    borrower ? 40 : sellers.some(withinCash) ? weight : lend(2);
+  if (moves.takeLoan) {
+    const { max } = moves.takeLoan;
+    list.push([borrower ? 30 : lend(1), () => ({ kind: "takeLoan", count: rng.int(max) + 1 })]);
   }
-  if (build.warehouse) list.push([6, () => ({ kind: "build", building: "warehouse" })]);
+  if (moves.repayLoan && !borrower) {
+    const { max } = moves.repayLoan;
+    // Others repay as soon as they can: without delivery income (a later part of the engine)
+    // interest would otherwise drag every borrower to the limit.
+    list.push([60, () => ({ kind: "repayLoan", count: rng.int(max) + 1 })]);
+  }
+  if (build.factory) {
+    const { colors, cost, loansNeeded } = build.factory;
+    list.push([
+      payWeight(12, loansNeeded),
+      () => ({
+        kind: "build",
+        building: "factory",
+        color: rng.pick(colors),
+        ...withLoans(loansFor(rng, moves, cost, borrower)),
+      }),
+    ]);
+  }
+  if (build.warehouse) {
+    const { cost, loansNeeded } = build.warehouse;
+    list.push([
+      payWeight(6, loansNeeded),
+      () => ({
+        kind: "build",
+        building: "warehouse",
+        ...withLoans(loansFor(rng, moves, cost, borrower)),
+      }),
+    ]);
+  }
   if (produce) {
     list.push([
       // A Produce that yields nothing stays possible but rare: it only burns the wage and an action.
-      produce.count > 0 ? 60 : 1,
+      payWeight(produce.count > 0 ? 60 : 1, produce.loansNeeded),
       () => {
         const colors = rng.pick(produce.sets);
         const produced = emptyCounts();
         for (const c of colors) produced[c] += 1;
         const factoryLots = randomArrangement(rng, add(totals(me.factoryLots), produced), 4);
-        return { kind: "produce", colors, factoryLots } as TurnChoice;
+        const loans = loansFor(rng, moves, produce.wage, borrower);
+        return { kind: "produce", colors, factoryLots, ...withLoans(loans) } as TurnChoice;
       },
     ]);
   }
   if (factoryPurchase) {
     list.push([
-      25,
+      purchaseWeight(factoryPurchase.sellers, 25),
       () => {
-        const seller = rng.pick(factoryPurchase.sellers);
-        const bought = randomPurchase(rng, seller, 4, moves.cash, factoryPurchase.harborSpace);
+        // Without loans, only a seller with something affordable from cash.
+        const seller = rng.pick(
+          rng.loans ? factoryPurchase.sellers : factoryPurchase.sellers.filter(withinCash),
+        );
+        const { bought, price } = randomPurchase(
+          rng,
+          seller,
+          4,
+          spendable(seller),
+          factoryPurchase.harborSpace,
+        );
         const harborLots = randomArrangement(rng, add(totals(me.harborLots), totals(bought)), 5);
-        return { kind: "factoryPurchase", from: seller.player, bought, harborLots } as TurnChoice;
+        const loans = loansFor(rng, moves, price, borrower);
+        return {
+          kind: "factoryPurchase",
+          from: seller.player,
+          bought,
+          harborLots,
+          ...withLoans(loans),
+        } as TurnChoice;
       },
     ]);
   }
   if (harborPurchase) {
     list.push([
-      20,
+      purchaseWeight([harborPurchase.seller], 20),
       () => {
         const { seller, shipSpace } = harborPurchase;
-        const bought = randomPurchase(rng, seller, 5, moves.cash, shipSpace);
-        return { kind: "harborPurchase", bought } as TurnChoice;
+        const { bought, price } = randomPurchase(rng, seller, 5, spendable(seller), shipSpace);
+        const loans = loansFor(rng, moves, price, borrower);
+        return { kind: "harborPurchase", bought, ...withLoans(loans) } as TurnChoice;
       },
     ]);
   }
@@ -175,11 +270,12 @@ function candidates(state: GameState, moves: TurnMoves, rng: Rng): Candidate[] {
         const seller = rng.pick(sail.harbors);
         const canBuy =
           sail.shipSpace > 0 &&
-          seller.lots.some((lot) => lot.price <= moves.cash) &&
+          seller.lots.some((lot) => lot.price <= (rng.loans ? moves.budget : moves.cash)) &&
           rng.chance(80);
         if (!canBuy) return { kind: "sail", to: { harbor: seller.player } };
-        const bought = randomPurchase(rng, seller, 5, moves.cash, sail.shipSpace);
-        return { kind: "sail", to: { harbor: seller.player }, purchase: { bought } } as TurnChoice;
+        const { bought, price } = randomPurchase(rng, seller, 5, spendable(seller), sail.shipSpace);
+        const purchase = { bought, ...withLoans(loansFor(rng, moves, price, borrower)) };
+        return { kind: "sail", to: { harbor: seller.player }, purchase } as TurnChoice;
       },
     ]);
   }
@@ -202,6 +298,25 @@ function candidates(state: GameState, moves: TurnMoves, rng: Rng): Candidate[] {
   return list;
 }
 
+/** A random legal choice for an open seizure decision: the timeout default a fifth of the time. */
+function randomSeizureChoice(state: GameState, decisionId: number, rng: Rng): SeizureChoice {
+  const moves = seizureMoves(state, decisionId);
+  if (!moves) throw new Error(`decision ${decisionId} is not a seizure decision`);
+  return rng.chance(20) ? moves.default : rng.pick(moves.choices);
+}
+
+/** A random legal choice for the open decision (a turn move, or a seizure choice). */
+export function randomChoice(
+  state: GameState,
+  rng: Rng,
+): { decisionId: number; choice: TurnChoice | SeizureChoice } {
+  const [decision] = state.openDecisions;
+  if (decision?.kind === "seizure") {
+    return { decisionId: decision.id, choice: randomSeizureChoice(state, decision.id, rng) };
+  }
+  return randomTurnChoice(state, rng);
+}
+
 /** A random legal choice for the open turn decision. */
 export function randomTurnChoice(
   state: GameState,
@@ -211,7 +326,7 @@ export function randomTurnChoice(
   if (!decision) throw new Error("no open decision");
   const moves = legalMoves(state, decision.id);
   if (!moves) throw new Error(`decision ${decision.id} is not a turn decision`);
-  const list = candidates(state, moves, rng);
+  const list = candidates(state, moves, rng).filter(([weight]) => weight > 0);
   const total = list.reduce((sum, [w]) => sum + w, 0);
   let roll = rng.int(total);
   for (const [weight, make] of list) {
@@ -226,13 +341,15 @@ export function everyCandidateChoice(state: GameState, rng: Rng): TurnChoice[] {
   const [decision] = state.openDecisions;
   const moves = decision && legalMoves(state, decision.id);
   if (!moves) return [];
-  return candidates(state, moves, rng).map(([, make]) => make());
+  return candidates(state, moves, rng)
+    .filter(([weight]) => weight > 0)
+    .map(([, make]) => make());
 }
 
 export interface Step {
   before: GameState;
   decisionId: number;
-  choice: TurnChoice;
+  choice: TurnChoice | SeizureChoice;
 }
 
 /**
@@ -245,12 +362,13 @@ export function playRandomGame(
   maxSteps: number,
   onStep: (step: Step) => GameState = (step) =>
     resolve(step.before, step.decisionId, step.choice).state,
+  options: { loans?: boolean } = {},
 ): { state: GameState; steps: number } {
-  const rng = new Rng(driverSeed);
+  const rng = new Rng(driverSeed, options);
   let state = createGame(config);
   let steps = 0;
   while (state.phase === "playing" && steps < maxSteps) {
-    const { decisionId, choice } = randomTurnChoice(state, rng);
+    const { decisionId, choice } = randomChoice(state, rng);
     state = onStep({ before: state, decisionId, choice });
     steps += 1;
   }

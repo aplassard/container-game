@@ -3,8 +3,8 @@ import { describe, expect, it } from "vitest";
 import { checkMove } from "../src/decisions.js";
 import { type GameState, resolve, validate } from "../src/index.js";
 import { configArb, seedArb } from "./arbitraries.js";
-import { playRandomGame, Rng, randomTurnChoice } from "./driver.js";
-import { deepFreeze } from "./fixtures.js";
+import { playRandomGame, Rng, randomChoice } from "./driver.js";
+import { deepFreeze, structuredCloneJson } from "./fixtures.js";
 
 /** Some mid-game states, reached by random play. */
 const STATES: GameState[] = fc
@@ -13,6 +13,31 @@ const STATES: GameState[] = fc
   .filter((s) => s.phase === "playing");
 
 const stateArb = fc.constantFrom(...STATES);
+
+/** States with an open seizure decision, reached by random play (borrowers default). */
+const SEIZURE_STATES: GameState[] = (() => {
+  const found: GameState[] = [];
+  for (let seed = 0; found.length < 8 && seed < 200; seed++) {
+    let taken = false;
+    playRandomGame(
+      { players: (3 + (seed % 3)) as 3 | 4 | 5, length: "short", seed },
+      seed,
+      400,
+      (step) => {
+        const next = resolve(step.before, step.decisionId, step.choice).state;
+        // The first seizure of each game, so the states come from different games.
+        if (!taken && next.openDecisions[0]?.kind === "seizure") {
+          taken = true;
+          found.push(deepFreeze(structuredCloneJson(next)));
+        }
+        return next;
+      },
+    );
+  }
+  return found;
+})();
+
+const seizureStateArb = fc.constantFrom(...SEIZURE_STATES);
 
 /** Replaces the value at a random path of a JSON value. */
 function mutate(value: unknown, path: number[], replacement: unknown): unknown {
@@ -68,6 +93,8 @@ describe("untrusted choices", () => {
       "endTurn",
       "callBank",
       "takeLoan",
+      "repayLoan",
+      "seizure",
       "deliveryBid",
     ];
     fc.assert(
@@ -94,11 +121,58 @@ describe("untrusted choices", () => {
           fc.constantFrom(-1, 0.5, 1e9, Number.NaN, Infinity, "red", null, [], {}, true),
         ),
         (state, seed, path, replacement) => {
-          const { decisionId, choice } = randomTurnChoice(state, new Rng(seed));
+          const { decisionId, choice } = randomChoice(state, new Rng(seed));
           checkUntrusted(state, decisionId, mutate(choice, path, replacement));
         },
       ),
       { numRuns: 3000 },
+    );
+  });
+
+  it("random JSON and seizure-shaped objects never crash validate on a seizure decision", () => {
+    expect(SEIZURE_STATES.length).toBeGreaterThan(3);
+    const item = fc.record(
+      {
+        color: fc.oneof(fc.constantFrom("red", "blue", "white"), fc.jsonValue()),
+        lot: fc.jsonValue(),
+      },
+      { requiredKeys: [] },
+    );
+    fc.assert(
+      fc.property(
+        seizureStateArb,
+        fc.oneof(
+          fc.jsonValue(),
+          fc.record({
+            kind: fc.constantFrom("seizure", "repayLoan", "takeLoan", "endTurn"),
+            containers: fc.oneof(fc.array(item, { maxLength: 4 }), fc.jsonValue()),
+            paymentOrder: fc.oneof(
+              fc.array(fc.constantFrom("red", "blue", "x"), { maxLength: 4 }),
+              fc.jsonValue(),
+            ),
+          }),
+        ),
+        (state, choice) => {
+          checkUntrusted(state, state.openDecisions[0]?.id, choice);
+        },
+      ),
+      { numRuns: 2000 },
+    );
+  });
+
+  it("legal seizure choices with one field replaced by garbage never crash validate", () => {
+    fc.assert(
+      fc.property(
+        seizureStateArb,
+        seedArb,
+        fc.array(fc.nat(), { maxLength: 4 }),
+        fc.oneof(fc.jsonValue(), fc.constantFrom(-1, 0.5, 1e9, 4, 5, "red", null, [], {}, true)),
+        (state, seed, path, replacement) => {
+          const { decisionId, choice } = randomChoice(state, new Rng(seed));
+          checkUntrusted(state, decisionId, mutate(choice, path, replacement));
+        },
+      ),
+      { numRuns: 2000 },
     );
   });
 });
