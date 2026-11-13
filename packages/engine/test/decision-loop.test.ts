@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createGame, resolve, UNAVAILABLE_MOVES, validate } from "../src/index.js";
+import { createGame, resolve, validate } from "../src/index.js";
 import {
   counts,
   deepFreeze,
@@ -30,16 +30,6 @@ describe("validate: decisions", () => {
     });
   });
 
-  it("rejects decision kinds this engine version never opens", () => {
-    const state = fixture();
-    state.openDecisions = [{ id: 0, kind: "deliveryBid", player: 1 }];
-    expectRejected(
-      state,
-      { kind: "deliveryBid", amount: 0 },
-      "deliveryBid decisions are not available",
-    );
-  });
-
   it("rejects a choice of another decision kind", () => {
     const state = fixture();
     expectRejected(
@@ -60,22 +50,18 @@ describe("validate: decisions", () => {
   });
 });
 
-describe("the scope gate", () => {
-  it("has one entry per unavailable move", () => {
-    expect(UNAVAILABLE_MOVES).toHaveLength(1);
-  });
-
-  it("rejects sailing to Container Island as not available, and lets Call Bank through", () => {
+describe("every move is available (the scope gate is gone)", () => {
+  it("validates sailing to Container Island by the rules, and lets Call Bank through", () => {
     const state = fixture();
     expect(validate(state, 0, { kind: "callBank", lotKind: "container", lot: 0, cash: 1 })).toEqual(
       { ok: true },
     );
     player(state, 0).ship.location = "ocean";
-    expectRejected(
-      state,
-      { kind: "sail", to: "island" },
-      "Container Island (delivery auctions) is not available",
-    );
+    // An empty ship may not deliver (R-RULE-4); with cargo the move is legal.
+    expectRejected(state, { kind: "sail", to: "island" }, "your ship is empty");
+    state.supply.containers.red -= 1;
+    player(state, 0).ship.cargo.red = 1;
+    expect(validate(state, 0, { kind: "sail", to: "island" })).toEqual({ ok: true });
   });
 
   it("lets loans through: as free actions and riding along with a payment", () => {

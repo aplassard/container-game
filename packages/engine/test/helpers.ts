@@ -92,6 +92,7 @@ export function withDelivery(state: GameState): GameState {
   state.supply.containers.white -= 2;
   seller.ship = { location: "island", cargo: { ...seller.ship.cargo, white: 2 } };
   state.turn.activePlayer = 0;
+  state.turn.actionsUsed = 1;
   const opponents = state.players.slice(1).map((p) => p.id);
   state.delivery = {
     seller: 0,

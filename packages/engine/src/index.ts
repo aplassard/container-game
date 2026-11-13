@@ -27,20 +27,27 @@ export {
   bankPlacementMoves,
   type CallBankLot,
   type CallBankMoves,
+  type DeliveryBidMoves,
+  deliveryBidMoves,
   type LoanMoves,
   type LotOffer,
   legalMoves,
   type ReturnPlacementMoves,
+  type RevealedBid,
+  type RunoffBidMoves,
   returnPlacementMoves,
+  runoffBidMoves,
+  type SealedBidMoves,
   type SeizureMoves,
+  type SellerMoves,
   type SellerOffer,
   seizureMoves,
+  sellerMoves,
   type TurnMoves,
 } from "./legal.js";
 export { loansNeededFor } from "./loans.js";
-export { MAX_CHOICE_NUMBER } from "./parse.js";
+export { MAX_BID_AMOUNT, MAX_CHOICE_NUMBER } from "./parse.js";
 export { type Drawn, nextUint32, randomInt, seedPrng, shuffle } from "./prng.js";
 export * from "./rules.js";
-export { UNAVAILABLE_MOVES } from "./scope.js";
 export { createGame, validateConfig } from "./setup.js";
 export type * from "./types.js";

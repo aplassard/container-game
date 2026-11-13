@@ -74,6 +74,7 @@ function excludedChoices(state: GameState): TurnChoice[] {
       out.push({ kind: "sail", to: { harbor: p.id } });
     }
   }
+  if (!moves.sail?.island) out.push({ kind: "sail", to: "island" });
   const bank = moves.sail?.bank;
   if (!bank) {
     out.push({ kind: "sail", to: "bank" });
@@ -309,6 +310,8 @@ describe("legalMoves", () => {
           { player: 2, lots: [] },
         ],
         bank: { holdingArea: { red: 0, yellow: 0, green: 0, blue: 0, white: 0 }, maxLoad: 0 },
+        // An empty ship cannot deliver (R-RULE-4).
+        island: false,
         shipSpace: 5,
       },
       callBank: {

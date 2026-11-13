@@ -150,11 +150,12 @@ export interface DeliveryBidder {
  */
 export interface DeliveryAuctionState {
   seller: PlayerId;
+  // `bidders` is in turn order after the seller, the order its decisions were issued in.
   phase: "bidding" | "runoff" | "sellerDecision";
   bidders: DeliveryBidder[];
-  /** Bidders who took part in the runoff; empty if there was none (yet). */
+  /** Bidders who took part in the runoff, in turn order after the seller; empty if none (yet). */
   runoffBidders: PlayerId[];
-  /** Bidders with the highest total; set only in the `sellerDecision` phase. */
+  /** Bidders with the highest total, in turn order after the seller; set only in `sellerDecision`. */
   finalists: PlayerId[];
 }
 
@@ -482,6 +483,62 @@ export type GameEventBody =
       paid: ContainerPlacement[];
       won: number;
       atGameEnd: boolean;
+    }
+  /**
+   * The ship arrived at Container Island and the delivery auction of all its cargo began
+   * (pg. 15, R-RULE-27): every opponent in `bidders` (turn order after the seller) now has an
+   * open sealed `deliveryBid` decision (R-RULE-28).
+   */
+  | { type: "deliveryStarted"; seller: PlayerId; cargo: ColorCounts; bidders: PlayerId[] }
+  /** `player` has made its sealed initial bid. Public, without the amount (R-AUC-7). */
+  | { type: "bidPlaced"; player: PlayerId }
+  /** `player` has made its sealed runoff bid. Public, without the amount (R-AUC-7). */
+  | { type: "runoffBidPlaced"; player: PlayerId }
+  /**
+   * Private to `player`: its own accepted sealed amount, moved from hand into escrow (R-AUC-1).
+   * Never public: other parties learn amounts only from the reveal events.
+   */
+  | { type: "bidEscrowed"; player: PlayerId; round: "initial" | "runoff"; amount: number }
+  /** The bidding round closed: every initial bid, in turn order after the seller (pg. 15). */
+  | { type: "bidsRevealed"; seller: PlayerId; bids: { player: PlayerId; amount: number }[] }
+  /** The bidders tied for the highest bid hold the one runoff (pg. 16, R-RULE-5c). */
+  | { type: "runoffStarted"; seller: PlayerId; players: PlayerId[] }
+  /** The runoff closed: each runoff bid and the bidder's new total (pg. 16). */
+  | {
+      type: "runoffRevealed";
+      seller: PlayerId;
+      bids: { player: PlayerId; amount: number; total: number }[];
+    }
+  /**
+   * The seller accepted the winner's total (`price`): the escrow went to the seller with an equal
+   * `subsidy` from the supply, and the cargo to the winner's scoring area (pg. 15-16). `refunds`
+   * are the other bidders' escrows returned to their hands.
+   */
+  | {
+      type: "deliverySettled";
+      action: "accept";
+      seller: PlayerId;
+      winner: PlayerId;
+      price: number;
+      subsidy: number;
+      containers: ColorCounts;
+      to: PlayerId;
+      refunds: { player: PlayerId; amount: number }[];
+    }
+  /**
+   * The seller bought the auction out: `price` (the winning total) paid into the Bank cash lots,
+   * `paid[i]` dollars to lot i (pg. 14, 16; R-BANK-1), and the cargo to the seller's own scoring
+   * area. Every bidder's escrow was returned (`refunds`).
+   */
+  | {
+      type: "deliverySettled";
+      action: "buyout";
+      seller: PlayerId;
+      price: number;
+      paid: Triple<number>;
+      containers: ColorCounts;
+      to: PlayerId;
+      refunds: { player: PlayerId; amount: number }[];
     }
   /** The supply ran out of a second colour; the game ends after this turn (pg. 18). */
   | { type: "gameEndTriggered"; player: PlayerId; emptyColors: Color[] }

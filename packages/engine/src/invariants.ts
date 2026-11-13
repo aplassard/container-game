@@ -358,6 +358,16 @@ function checkBankAuctions(state: GameState, fail: Fail): void {
 
 function checkDelivery(state: GameState, fail: Fail): void {
   const delivery = state.delivery;
+  // Arriving with cargo opens the auction at once, and settling it empties the ship (pg. 15,
+  // R-RULE-27); nothing loads at the island. So cargo there means an auction is in progress.
+  for (const p of state.players) {
+    if (p.ship.location === "island" && sumCounts(p.ship.cargo) > 0 && delivery?.seller !== p.id) {
+      fail(
+        "deliveryAuction",
+        `player ${p.id}'s ship has cargo at Container Island outside an auction`,
+      );
+    }
+  }
   if (!delivery) return;
   if (state.phase !== "playing")
     fail("deliveryAuction", `a delivery auction in phase ${state.phase}`);
@@ -368,6 +378,13 @@ function checkDelivery(state: GameState, fail: Fail): void {
   }
   if (delivery.seller !== state.turn.activePlayer) {
     fail("deliveryAuction", `seller ${delivery.seller} is not the active player (pg. 15)`);
+  }
+  // Sailing to Container Island is a regular action of the actions step (pg. 11).
+  if (state.turn.step !== "actions" || state.turn.actionsUsed < 1) {
+    fail(
+      "deliveryAuction",
+      `a delivery auction must follow the seller's Sail action (step ${state.turn.step}, ${state.turn.actionsUsed} actions used)`,
+    );
   }
   if (seller.ship.location !== "island" || sumCounts(seller.ship.cargo) === 0) {
     fail("deliveryAuction", "the seller's ship must be at Container Island with cargo (R-RULE-4)");

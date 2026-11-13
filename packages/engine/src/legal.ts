@@ -3,7 +3,8 @@
 // options (and any arrangement of the resulting district contents) is accepted.
 //
 // Call Bank lists each lot that can be started or outbid with its minimum bid; the out-of-turn
-// Bank decisions have their own helpers (returnPlacementMoves, bankPlacementMoves).
+// Bank decisions have their own helpers (returnPlacementMoves, bankPlacementMoves), and so have
+// the delivery auction decisions (deliveryBidMoves, runoffBidMoves, sellerMoves).
 //
 // Loans: a move that pays is offered when it is affordable with the loans the player may still
 // take (R-RULE-23, R-AUC-6). Fixed-cost moves say how many loans they need (`loansNeeded`); a
@@ -22,6 +23,7 @@ import {
 } from "./actions/call-bank.js";
 import { produceOptions } from "./actions/produce.js";
 import { dockedAt } from "./actions/purchase.js";
+import { checkDeliver } from "./actions/sail.js";
 import { paymentLots } from "./bank.js";
 import {
   bankPlacementContainers,
@@ -30,6 +32,16 @@ import {
 } from "./bank-auctions.js";
 import { factorySpace, harborSpace, playerAt, playerOnRight, shipSpace } from "./board.js";
 import { sumCounts } from "./counts.js";
+import {
+  checkAcceptWinner,
+  checkBuyout,
+  defaultDeliveryBid,
+  defaultRunoffBid,
+  defaultSellerChoice,
+  maxSealedAmount,
+  turnOrderAfter,
+  winningTotal,
+} from "./delivery.js";
 import { loansAvailable, loansNeededFor, repayableLoans } from "./loans.js";
 import { cloneJson } from "./lots.js";
 import {
@@ -45,6 +57,7 @@ import type {
   BankPlacementChoice,
   Color,
   ColorCounts,
+  DeliveryBidChoice,
   District,
   FactoryLots,
   GameState,
@@ -52,8 +65,10 @@ import type {
   PlayerId,
   PlayerState,
   ReturnPlacementChoice,
+  RunoffBidChoice,
   SeizureChoice,
   SeizureLocation,
+  SellerChoice,
   TileContainers,
 } from "./types.js";
 
@@ -156,6 +171,11 @@ export interface TurnMoves {
     harbors: SellerOffer[];
     /** The Bank, reachable from the ocean: load up to `maxLoad` of `holdingArea`. */
     bank: { holdingArea: ColorCounts; maxLoad: number } | null;
+    /**
+     * Container Island, reachable from the ocean with cargo (R-RULE-4): opens the delivery
+     * auction of all the cargo, after which the turn ends (pg. 11, 15).
+     */
+    island: boolean;
     /** Free ship capacity for an anchor purchase or load. */
     shipSpace: number;
   } | null;
@@ -335,9 +355,8 @@ function harborPurchaseMoves(state: GameState, player: PlayerState): TurnMoves["
 function sailMoves(state: GameState, player: PlayerState): TurnMoves["sail"] {
   const space = shipSpace(player);
   if (player.ship.location !== "ocean") {
-    return { ocean: true, harbors: [], bank: null, shipSpace: space };
+    return { ocean: true, harbors: [], bank: null, island: false, shipSpace: space };
   }
-  // Container Island is not offered in this engine version (scope.ts).
   const harbors = state.players
     .filter((p) => p.id !== player.id)
     .map((p) => offer(p, p.harborLots, HARBOR_LOT_PRICES));
@@ -346,6 +365,7 @@ function sailMoves(state: GameState, player: PlayerState): TurnMoves["sail"] {
     ocean: false,
     harbors,
     bank: { holdingArea: cloneJson(player.holdingArea), maxLoad },
+    island: checkDeliver(player) === null,
     shipSpace: space,
   };
 }
@@ -431,5 +451,176 @@ export function bankPlacementMoves(
     containers,
     lots: paymentLots(state.bank, "container", sumCounts(containers)),
     default: defaultBankPlacement(state, decision.player),
+  };
+}
+
+// --- delivery auctions (pg. 15-16) ---------------------------------------------------------------
+//
+// Each helper takes the perspective of `player` and answers only for that player's own open
+// decision (null otherwise). It reads that player's own cash and loans and public information
+// only: never another player's cash in hand, and never a bid before its round is revealed
+// (R-AUC-7, R-RULE-13). The per-player views are built on them.
+
+/** A revealed initial bid, and the runoff bid once the runoff is revealed (pg. 15-16). */
+export interface RevealedBid {
+  player: PlayerId;
+  bid: number;
+  /** null when the bidder was not in the runoff. */
+  runoffBid: number | null;
+  total: number;
+}
+
+export interface SealedBidMoves {
+  decisionId: number;
+  player: PlayerId;
+  seller: PlayerId;
+  /** The containers auctioned, all of the seller's cargo (public, R-RULE-27). */
+  cargo: ColorCounts;
+  /** Cash in hand: a bid comes from it (pg. 15); cash on a Bank bid tile is not in it. */
+  cash: number;
+  loans: LoanMoves;
+  /** Any whole amount 0..maxAmount is legal, with `loansNeededFor(cash, amount)` loans. */
+  maxAmount: number;
+}
+
+export interface DeliveryBidMoves extends SealedBidMoves {
+  /** What a timeout applies: $0, no loan (R-AUC-2). */
+  default: DeliveryBidChoice;
+}
+
+export interface RunoffBidMoves extends SealedBidMoves {
+  /** The runoff bidders, tied at `tiedAt` (pg. 16, R-RULE-5c). */
+  runoffBidders: PlayerId[];
+  tiedAt: number;
+  /** Every initial bid: revealed when the runoff began. */
+  bids: RevealedBid[];
+  /** What a timeout applies: $0 more, no loan (R-AUC-3). */
+  default: RunoffBidChoice;
+}
+
+export interface SellerMoves {
+  decisionId: number;
+  player: PlayerId;
+  cargo: ColorCounts;
+  /** Every bid, revealed (and every runoff bid, if there was a runoff). */
+  bids: RevealedBid[];
+  /** The bidders with the highest total; several only if a tie survived the runoff. */
+  finalists: PlayerId[];
+  /** The winning total: what accepting earns twice over and buying out costs (pg. 16). */
+  price: number;
+  cash: number;
+  loans: LoanMoves;
+  /** Accept: the seller gets `price` from the winner plus `price` from the supply (pg. 16). */
+  accept: {
+    /** Whether `winner` must be named: finalists still tied (pg. 16). */
+    winnerRequired: boolean;
+    /** The legal winners: the finalists. */
+    winners: PlayerId[];
+  };
+  /** Buy out with `loansNeeded` loans (or more); null when unaffordable even with every loan (R-AUC-5). */
+  buyout: { price: number; loansNeeded: number } | null;
+  /** What a timeout applies: accept; a tie goes to the earliest finalist after the seller (R-AUC-4). */
+  default: SellerChoice;
+}
+
+function ownOpenDecision(
+  state: GameState,
+  decisionId: number,
+  player: PlayerId,
+  kind: "deliveryBid" | "runoffBid" | "sellerDecision",
+): boolean {
+  const decision = state.openDecisions.find((d) => d.id === decisionId);
+  return decision?.kind === kind && decision.player === player && state.delivery !== null;
+}
+
+function loanMoves(player: PlayerState): LoanMoves {
+  return { outstanding: player.loans, available: loansAvailable(player), amount: LOAN_AMOUNT };
+}
+
+function sealedBidMoves(state: GameState, decisionId: number, player: PlayerId): SealedBidMoves {
+  const me = playerAt(state, player);
+  const seller = state.delivery?.seller ?? -1;
+  return {
+    decisionId,
+    player,
+    seller,
+    cargo: cloneJson(playerAt(state, seller).ship.cargo),
+    cash: me.cash,
+    loans: loanMoves(me),
+    maxAmount: maxSealedAmount(me),
+  };
+}
+
+/** The revealed bids, in turn order after the seller. Call only after the bidding has closed. */
+function revealedBids(state: GameState): RevealedBid[] {
+  const delivery = state.delivery;
+  if (!delivery || delivery.phase === "bidding") throw new Error("the bids are not revealed yet");
+  const runoffRevealed = delivery.phase === "sellerDecision";
+  return turnOrderAfter(state, delivery.seller).map((p) => {
+    const b = delivery.bidders.find((x) => x.player === p);
+    if (!b) throw new Error(`no bidder ${p}`);
+    const runoffBid = runoffRevealed ? b.runoffBid : null;
+    return { player: p, bid: b.bid ?? 0, runoffBid, total: (b.bid ?? 0) + (runoffBid ?? 0) };
+  });
+}
+
+/** `player`'s own open `deliveryBid` decision `decisionId`, or null. */
+export function deliveryBidMoves(
+  state: GameState,
+  decisionId: number,
+  player: PlayerId,
+): DeliveryBidMoves | null {
+  if (!ownOpenDecision(state, decisionId, player, "deliveryBid")) return null;
+  return { ...sealedBidMoves(state, decisionId, player), default: defaultDeliveryBid() };
+}
+
+/** `player`'s own open `runoffBid` decision `decisionId`, or null. */
+export function runoffBidMoves(
+  state: GameState,
+  decisionId: number,
+  player: PlayerId,
+): RunoffBidMoves | null {
+  if (!ownOpenDecision(state, decisionId, player, "runoffBid") || !state.delivery) return null;
+  const bids = revealedBids(state);
+  const runoffBidders = [...state.delivery.runoffBidders];
+  const tiedAt = bids.find((b) => b.player === runoffBidders[0])?.bid ?? 0;
+  return {
+    ...sealedBidMoves(state, decisionId, player),
+    runoffBidders,
+    tiedAt,
+    bids,
+    default: defaultRunoffBid(),
+  };
+}
+
+/** The seller `player`'s own open `sellerDecision` decision `decisionId`, or null. */
+export function sellerMoves(
+  state: GameState,
+  decisionId: number,
+  player: PlayerId,
+): SellerMoves | null {
+  const delivery = state.delivery;
+  if (!ownOpenDecision(state, decisionId, player, "sellerDecision") || !delivery) return null;
+  const me = playerAt(state, player);
+  const price = winningTotal(delivery);
+  const loansNeeded = loansNeededFor(me.cash, price);
+  return {
+    decisionId,
+    player,
+    cargo: cloneJson(me.ship.cargo),
+    bids: revealedBids(state),
+    finalists: [...delivery.finalists],
+    price,
+    cash: me.cash,
+    loans: loanMoves(me),
+    accept: {
+      winnerRequired: checkAcceptWinner(delivery, undefined) !== null,
+      winners: delivery.finalists.filter((w) => checkAcceptWinner(delivery, w) === null),
+    },
+    // The same rule as validate: affordable with the fewest loans that cover the price.
+    buyout: checkBuyout(delivery, me, Math.min(loansNeeded, loansAvailable(me)))
+      ? null
+      : { price, loansNeeded },
+    default: defaultSellerChoice(state),
   };
 }
