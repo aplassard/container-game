@@ -84,10 +84,18 @@ const ACTION_KINDS: readonly TurnChoice["kind"][] = [
   "reprice",
 ];
 
+/**
+ * A checked choice for one open decision. Accepted results carry `kind`, the decision kind, as the
+ * single discriminant: switch on it to get the matching decision and choice types. A later
+ * decision kind adds one variant here and one case in `resolve`.
+ */
 export type Checked =
-  | { ok: true; decision: TurnDecision; choice: TurnChoice }
-  | { ok: true; decision: SeizureDecision; choice: SeizureChoice }
+  | { ok: true; kind: "turn"; decision: TurnDecision; choice: TurnChoice }
+  | { ok: true; kind: "seizure"; decision: SeizureDecision; choice: SeizureChoice }
   | { ok: false; reason: string };
+
+/** The reason `validate` gives when the engine itself fails while checking (a bug, not the player's). */
+export const INTERNAL_ERROR = "internal error";
 
 /** The open decision `decisionId` names, or why there is none. Never throws. */
 function findOpen(
@@ -144,7 +152,9 @@ function checkTurn(
   const parsed = parseTurnChoice(fields);
   if (!parsed.ok) return parsed;
   const problem = checkTurnChoice(state, parsed.value);
-  return problem ? { ok: false, reason: problem } : { ok: true, decision, choice: parsed.value };
+  return problem
+    ? { ok: false, reason: problem }
+    : { ok: true, kind: "turn", decision, choice: parsed.value };
 }
 
 /** A seizure decision's choice, already snapshotted to plain data. */
@@ -169,7 +179,9 @@ function checkSeizure(
   const parsed = parseSeizureChoice(fields);
   if (!parsed.ok) return parsed;
   const problem = checkSeizureChoice(state, decision, parsed.value);
-  return problem ? { ok: false, reason: problem } : { ok: true, decision, choice: parsed.value };
+  return problem
+    ? { ok: false, reason: problem }
+    : { ok: true, kind: "seizure", decision, choice: parsed.value };
 }
 
 /** The loans a turn choice takes before its payment (R-AUC-6, R-RULE-23). */
@@ -225,15 +237,17 @@ function checkPayingMove(state: GameState, player: PlayerState, choice: TurnChoi
 }
 
 /**
- * Whether `choice` may resolve the open decision `decisionId`. Never throws: should checkMove
- * ever throw (an engine bug), the choice is reported as malformed instead.
+ * Whether `choice` may resolve the open decision `decisionId`. Never throws. A hostile choice that
+ * throws while it is read is "malformed choice" (untrusted.ts); should checkMove itself throw, that
+ * is an engine bug (for example a corrupt state), reported as INTERNAL_ERROR rather than blamed on
+ * the player.
  */
 export function validate(state: GameState, decisionId: unknown, choice: unknown): Validation {
   try {
     const checked = checkMove(state, decisionId, choice);
     return checked.ok ? { ok: true } : { ok: false, reason: checked.reason };
   } catch {
-    return { ok: false, reason: "malformed choice" };
+    return { ok: false, reason: INTERNAL_ERROR };
   }
 }
 
@@ -254,13 +268,15 @@ export function resolve(state: GameState, decisionId: unknown, choice: unknown):
       player: decision.player,
     }),
   ];
-  if (checked.decision.kind === "seizure") {
-    const seizure = checked.choice as SeizureChoice;
-    events.push(...applySeizure(draft, checked.decision, seizure).map(publicEvent));
-    // The turn start continues: the next step, then the defaulter's first turn move.
-    events.push(...resumeTurnStart(draft));
-  } else {
-    events.push(...applyTurnChoice(draft, checked.choice as TurnChoice));
+  switch (checked.kind) {
+    case "seizure":
+      events.push(...applySeizure(draft, checked.decision, checked.choice).map(publicEvent));
+      // The turn start continues: the next step, then the defaulter's first turn move.
+      events.push(...resumeTurnStart(draft));
+      break;
+    case "turn":
+      events.push(...applyTurnChoice(draft, checked.choice));
+      break;
   }
   // Events and state must not share objects with each other or with the caller's choice.
   return { state: draft, events: cloneJson(events) };
