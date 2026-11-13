@@ -16,6 +16,7 @@ import {
 import { configArb, seedArb } from "./arbitraries.js";
 import { playRandomGame, type Step } from "./driver.js";
 import { deepFreeze } from "./fixtures.js";
+import { privateEventProblems, sealedRoundLeaks } from "./sealed.js";
 
 const MAX_STEPS = 600;
 
@@ -99,6 +100,114 @@ export function emptyAuctionCounts(): AuctionCounts {
     loadedFromHoldingArea: 0,
     twoActive: 0,
   };
+}
+
+/** How often the delivery auction rules fired, over a whole run. */
+export interface DeliveryCounts {
+  deliveries: number;
+  /** Settled with a single highest bid and no runoff. */
+  singleWinner: number;
+  runoffs: number;
+  /** Finalists still tied after the runoff. */
+  tieSurvived: number;
+  /** The seller named the winner among tied finalists. */
+  sellerPick: number;
+  accepted: number;
+  buyouts: number;
+  buyoutWithLoan: number;
+  /** Delivery or runoff bids that carried loans. */
+  bidWithLoan: number;
+  /** Every initial bid was $0. */
+  allZero: number;
+  /** A delivery settled in the turn that triggered the game end. */
+  inGameEndTurn: number;
+  /** A delivery settled after the seller's first action of the turn (no other action taken). */
+  onFirstAction: number;
+  onSecondAction: number;
+}
+
+export function emptyDeliveryCounts(): DeliveryCounts {
+  return {
+    deliveries: 0,
+    singleWinner: 0,
+    runoffs: 0,
+    tieSurvived: 0,
+    sellerPick: 0,
+    accepted: 0,
+    buyouts: 0,
+    buyoutWithLoan: 0,
+    bidWithLoan: 0,
+    allZero: 0,
+    inGameEndTurn: 0,
+    onFirstAction: 0,
+    onSecondAction: 0,
+  };
+}
+
+/**
+ * The step-level delivery auction checks: no sealed amount leaks before its round closes, and the
+ * open decisions are exactly the phase's (also an invariant; checked here from the events).
+ */
+function checkDeliveryStep(
+  before: GameState,
+  after: GameState,
+  decisionId: number,
+  choice: Choice,
+  events: readonly GameEvent[],
+  where: string,
+  counts: DeliveryCounts,
+): void {
+  const decision = before.openDecisions.find((d) => d.id === decisionId);
+  if (decision?.kind === "deliveryBid" || decision?.kind === "runoffBid") {
+    const leaks = sealedRoundLeaks(events, decision.player);
+    assert(leaks.length === 0, `${where}: sealed bid leaked: ${leaks.join("; ")}`);
+    if ("loans" in choice && (choice.loans ?? 0) > 0) counts.bidWithLoan += 1;
+  }
+  const problems = privateEventProblems(events);
+  assert(problems.length === 0, `${where}: ${problems.join("; ")}`);
+  for (const e of events) {
+    if (e.type === "runoffStarted") counts.runoffs += 1;
+    if (e.type === "bidsRevealed" && e.bids.every((b) => b.amount === 0)) counts.allZero += 1;
+    if (e.type === "deliverySettled") {
+      counts.deliveries += 1;
+      if (e.action === "buyout") counts.buyouts += 1;
+      else counts.accepted += 1;
+      const delivery = before.delivery;
+      assert(delivery !== null, `${where}: settled without an auction`);
+      if (delivery.runoffBidders.length === 0) counts.singleWinner += 1;
+      if (delivery.finalists.length > 1) {
+        counts.tieSurvived += 1;
+        if (choice.kind === "seller" && choice.action === "accept" && choice.winner !== undefined)
+          counts.sellerPick += 1;
+      }
+      if (choice.kind === "seller" && choice.action === "buyout" && (choice.loans ?? 0) > 0)
+        counts.buyoutWithLoan += 1;
+      if (before.turn.gameEndTriggered) counts.inGameEndTurn += 1;
+      if (before.turn.actionsUsed === 1) counts.onFirstAction += 1;
+      else counts.onSecondAction += 1;
+      // The seller's turn ended in the same step (R-RULE-6).
+      assert(
+        events.some((x) => x.type === "turnEnded" && x.player === delivery.seller),
+        `${where}: the seller's turn did not end after the auction`,
+      );
+    }
+  }
+  if (after.delivery) {
+    const { phase, bidders, runoffBidders } = after.delivery;
+    const open = after.openDecisions.map((d) => `${d.kind}:${d.player}`).sort();
+    const expected =
+      phase === "bidding"
+        ? bidders.filter((b) => b.bid === null).map((b) => `deliveryBid:${b.player}`)
+        : phase === "runoff"
+          ? bidders
+              .filter((b) => runoffBidders.includes(b.player) && b.runoffBid === null)
+              .map((b) => `runoffBid:${b.player}`)
+          : [`sellerDecision:${after.delivery.seller}`];
+    assert(
+      open.join() === expected.sort().join(),
+      `${where}: open decisions [${open}] in the ${phase} phase, expected [${expected}]`,
+    );
+  }
 }
 
 function bidOf(a: BankAuction): number {
@@ -209,10 +318,14 @@ function checkLoanBookkeeping(
   const taken = sumOf(events, "loanTaken", (e) => e.count);
   const repaid = sumOf(events, "loanRepaid", (e) => e.count);
   const builds = sumOf(events, "built", (e) => e.cost);
+  // The government subsidy of an accepted delivery comes from the supply (pg. 16).
+  const subsidies = sumOf(events, "deliverySettled", (e) =>
+    e.action === "accept" ? e.subsidy : 0,
+  );
   const supplyDelta = after.supply.cash - before.supply.cash;
   assert(
-    supplyDelta === builds + LOAN_AMOUNT * (repaid - taken),
-    `${where}: supply cash moved by ${supplyDelta}, loans ${taken} taken / ${repaid} repaid, builds ${builds}`,
+    supplyDelta === builds + LOAN_AMOUNT * (repaid - taken) - subsidies,
+    `${where}: supply cash moved by ${supplyDelta}, loans ${taken} taken / ${repaid} repaid, builds ${builds}, subsidies ${subsidies}`,
   );
   const bankDelta =
     after.bank.cashLots.reduce((a, b) => a + b, 0) -
@@ -221,9 +334,11 @@ function checkLoanBookkeeping(
   // Bank auctions: a cash bid is paid into the cash lots, a won cash lot is emptied (pg. 14).
   const bidsPaid = sumOf(events, "auctionWon", (e) => (e.lotKind === "container" ? e.bid : 0));
   const lotsWon = sumOf(events, "auctionWon", (e) => (e.lotKind === "cash" ? e.won : 0));
+  // A delivery buyout pays the winning total into the Bank cash lots (pg. 16).
+  const buyouts = sumOf(events, "deliverySettled", (e) => (e.action === "buyout" ? e.price : 0));
   assert(
-    bankDelta === interest + bidsPaid - lotsWon,
-    `${where}: Bank cash lots moved by ${bankDelta}, interest ${interest}, bids ${bidsPaid}, won ${lotsWon}`,
+    bankDelta === interest + bidsPaid - lotsWon + buyouts,
+    `${where}: Bank cash lots moved by ${bankDelta}, interest ${interest}, bids ${bidsPaid}, won ${lotsWon}, buyouts ${buyouts}`,
   );
 
   for (const started of events.filter((e) => e.type === "turnStarted")) {
@@ -265,6 +380,7 @@ function checkedStep(
   seenIds: Set<number>,
   counts = emptyLoanCounts(),
   auctions = emptyAuctionCounts(),
+  deliveries = emptyDeliveryCounts(),
 ): GameState {
   const { before, decisionId, choice } = step;
   const where = `decision ${decisionId} ${JSON.stringify(choice)}`;
@@ -285,17 +401,30 @@ function checkedStep(
   checkInvariants(after);
   assert(totalCash(after) === 0, `${where}: cash not conserved`);
   const open = openDecisions(after);
+  // Every decision opened by this step has a fresh id, larger than every earlier one (R-PROTO-1).
+  for (const e of result.events) {
+    if (e.type !== "decisionOpened") continue;
+    assert(e.decision.id > decisionId, `${where}: id did not increase`);
+    assert(!seenIds.has(e.decision.id), `${where}: id ${e.decision.id} reused`);
+    seenIds.add(e.decision.id);
+  }
   if (after.phase === "finished") {
     assert(open.length === 0, `${where}: finished with open decisions`);
+  } else if (after.delivery) {
+    // A delivery auction: exactly the decisions of its phase are open (checkDeliveryStep): every
+    // missing bid at once while bidding (R-PROTO-7), else one per runoff bidder, else the
+    // seller's. Never a turn move, seizure or re-placement alongside (checkInvariants).
+    assert(open.length >= 1, `${where}: a delivery auction with no open decision`);
+    assert(!validate(after, decisionId, choice).ok, `${where}: resolved decision still open`);
   } else {
-    // Exactly one open decision, with a fresh id larger than every earlier one (R-PROTO-1): the
-    // active player's turn move, or one out-of-turn decision while the turn waits (R-PROTO-7,
-    // R-PROTO-8): a seizure for the player on the defaulter's right in the interest step, the
-    // active player's Bank placement in the bankAuctions step, or the outbid player's
-    // re-placement after the Call Bank. In the game-end sequence only Bank placements.
+    // Otherwise exactly one open decision (R-PROTO-1): the active player's turn move, or one
+    // out-of-turn decision while the turn waits (R-PROTO-7, R-PROTO-8): a seizure for the player
+    // on the defaulter's right in the interest step, the active player's Bank placement in the
+    // bankAuctions step, or the outbid player's re-placement after the Call Bank. In the
+    // game-end sequence only Bank placements.
     assert(open.length === 1, `${where}: ${open.length} open decisions`);
     const next = open[0];
-    assert(next !== undefined && next.id > decisionId, `${where}: id did not increase`);
+    assert(next !== undefined, `${where}: no open decision`);
     const active = after.turn.activePlayer;
     const n = after.players.length;
     const step = after.turn.step;
@@ -313,21 +442,18 @@ function checkedStep(
             step === "actions" &&
             choice.kind === "callBank");
     assert(expected, `${where}: unexpected open decision ${JSON.stringify(next)} (${after.phase})`);
-    assert(!seenIds.has(next.id), `${where}: id ${next.id} reused`);
-    seenIds.add(next.id);
     assert(!validate(after, decisionId, choice).ok, `${where}: resolved decision still open`);
   }
   checkAuctionStep(before, after, choice, result.events, where, auctions);
-  for (const event of result.events) {
-    assert(event.visibility.to === "all", `${where}: a non-public event`);
-  }
+  checkDeliveryStep(before, after, decisionId, choice, result.events, where, deliveries);
   checkLoanBookkeeping(before, after, result.events, where, counts);
   return after;
 }
 
 describe("random games", () => {
-  // Accumulated over the runs below and checked by the last test (they run in order).
+  // Accumulated over the runs below and checked by the last tests (they run in order).
   const auctions = emptyAuctionCounts();
+  const deliveries = emptyDeliveryCounts();
 
   it("keep every invariant and the loan bookkeeping, step by step, and reach defaults", async ({
     annotate,
@@ -339,7 +465,7 @@ describe("random games", () => {
       fc.property(configArb, seedArb, (config, driverSeed) => {
         const seenIds = new Set<number>([0]);
         const { state } = playRandomGame(config, driverSeed, MAX_STEPS, (step) =>
-          checkedStep(step, seenIds, counts, auctions),
+          checkedStep(step, seenIds, counts, auctions, deliveries),
         );
         runs += 1;
         if (state.phase === "finished") finished += 1;
@@ -349,9 +475,9 @@ describe("random games", () => {
     await annotate(
       `${finished}/${runs} random games finished within ${MAX_STEPS} steps; loans: ${JSON.stringify(counts)}`,
     );
-    // Most finish: won Bank cash lots bring cash back into the hands. Without delivery income (a
-    // later part of the engine) some still stall with every player at the loan limit.
-    expect(finished).toBeGreaterThanOrEqual(10);
+    // Nearly all finish: games end when Produce empties a second colour of the supply, and
+    // delivery subsidies and won Bank cash lots keep money coming into the hands.
+    expect(finished).toBeGreaterThanOrEqual(25);
     // The random players exercise every loan rule.
     expect(counts.loansTaken).toBeGreaterThan(0);
     expect(counts.repaid).toBeGreaterThan(0);
@@ -362,25 +488,31 @@ describe("random games", () => {
     expect(counts.forgiven).toBeGreaterThan(0);
   }, 60_000);
 
-  it("finish in most short games without loans, with the same step checks", async ({
+  it("finish in short games with and without loans, with the same step checks", async ({
     annotate,
   }) => {
-    const finished = { 3: 0, 4: 0, 5: 0 };
-    for (const players of [3, 4, 5] as const) {
-      for (let seed = 0; seed < 10; seed++) {
-        const seenIds = new Set<number>([0]);
-        const { state } = playRandomGame(
-          { players, length: "short", seed },
-          seed + 100,
-          1500,
-          (step) => checkedStep(step, seenIds, emptyLoanCounts(), auctions),
-          { loans: false },
-        );
-        if (state.phase === "finished") finished[players] += 1;
+    // Fixed seeds, so every rule counted below is reached on every run, not only on lucky ones.
+    const finished = { loans: { 3: 0, 4: 0, 5: 0 }, noLoans: { 3: 0, 4: 0, 5: 0 } };
+    for (const loans of [false, true]) {
+      for (const players of [3, 4, 5] as const) {
+        for (let seed = 0; seed < 10; seed++) {
+          const seenIds = new Set<number>([0]);
+          const { state } = playRandomGame(
+            { players, length: "short", seed },
+            seed + 100,
+            1500,
+            (step) => checkedStep(step, seenIds, emptyLoanCounts(), auctions, deliveries),
+            { loans },
+          );
+          if (state.phase === "finished") finished[loans ? "loans" : "noLoans"][players] += 1;
+        }
       }
     }
     await annotate(`short games finished out of 10, by player count: ${JSON.stringify(finished)}`);
-    expect(finished[3]).toBeGreaterThanOrEqual(5);
+    for (const players of [3, 4, 5] as const) {
+      expect(finished.noLoans[players]).toBeGreaterThanOrEqual(8);
+      expect(finished.loans[players]).toBeGreaterThanOrEqual(8);
+    }
   }, 60_000);
 
   it("exercise every Bank auction rule across the runs", async ({ annotate }) => {
@@ -395,5 +527,12 @@ describe("random games", () => {
     expect(auctions.loadedFromHoldingArea).toBeGreaterThan(0);
     expect(auctions.wonAtGameEnd).toBeGreaterThan(0);
     expect(auctions.twoActive).toBeGreaterThan(0);
+  });
+
+  it("exercise every delivery auction rule across the runs", async ({ annotate }) => {
+    await annotate(`delivery auctions: ${JSON.stringify(deliveries)}`);
+    for (const [name, n] of Object.entries(deliveries)) {
+      expect(n, name).toBeGreaterThan(0);
+    }
   });
 });

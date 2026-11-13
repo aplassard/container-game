@@ -199,15 +199,17 @@ describe("specs/BankAuction.tla properties on random games", () => {
     expect(calls).toBeGreaterThan(0);
   });
 
-  it("MoneyConserved: hands, bid-tile cash, Bank cash lots and the supply ledger sum to 0", () => {
+  it("MoneyConserved: hands, bid-tile cash, delivery escrow, Bank cash lots and the supply ledger sum to 0", () => {
     for (const s of STATES) {
       const hands = s.players.reduce((sum, p) => sum + p.cash, 0);
       const tiles = s.bank.auctions.reduce(
         (sum, a) => sum + (a.lotKind === "container" ? a.cash : 0),
         0,
       );
+      // Delivery bids are escrowed (R-AUC-1): out of hand, not yet anyone's.
+      const escrow = s.delivery?.bidders.reduce((sum, b) => sum + b.escrow, 0) ?? 0;
       const lots = s.bank.cashLots.reduce((a, b) => a + b, 0);
-      expect(hands + tiles + lots + s.supply.cash).toBe(0);
+      expect(hands + tiles + escrow + lots + s.supply.cash).toBe(0);
     }
   });
 

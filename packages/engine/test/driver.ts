@@ -7,6 +7,13 @@
 // cash bids sometimes with loans) and resolves returnPlacement / bankPlacement decisions at
 // random (the timeout default a fifth of the time).
 //
+// Delivery: a ship in the ocean with cargo often sails to Container Island, and a ship with
+// cargo elsewhere often heads for the ocean. Bids and runoff bids are random ($0, the maximum,
+// anything in between, sometimes with loans; the timeout default a sixth of the time); the
+// seller accepts (naming a random finalist when tied, sometimes also when not) or buys out (with
+// the loans it needs, sometimes one more). While several bid decisions are open, a random one is
+// resolved next, so the order of sealed bids varies.
+//
 // Loans: every player sometimes borrows (as a free action or attached to a payment) and repays.
 // Some players are "borrowers" (see `isBorrower`): they borrow to the limit, spend everything and
 // never repay, so random games reach forced loans, defaults, seizures and forgiven interest.
@@ -19,6 +26,8 @@ import {
   type Color,
   type ColorCounts,
   createGame,
+  type DeliveryBidChoice,
+  deliveryBidMoves,
   emptyCounts,
   type GameConfig,
   type GameState,
@@ -27,13 +36,18 @@ import {
   loansNeededFor,
   type PrngState,
   type ReturnPlacementChoice,
+  type RunoffBidChoice,
   randomInt,
   resolve,
   returnPlacementMoves,
+  runoffBidMoves,
+  type SealedBidMoves,
   type SeizureChoice,
+  type SellerChoice,
   type SellerOffer,
   seedPrng,
   seizureMoves,
+  sellerMoves,
   type TileContainers,
   type TurnChoice,
   type TurnMoves,
@@ -270,7 +284,16 @@ function candidates(state: GameState, moves: TurnMoves, rng: Rng): Candidate[] {
       },
     ]);
   }
-  if (sail?.ocean) list.push([6, () => ({ kind: "sail", to: "ocean" })]);
+  const cargo = COLOR_ORDER.reduce((n, c) => n + me.ship.cargo[c], 0);
+  // Leave a harbor or the Bank for the ocean on the way to the island with cargo, and leave the
+  // island after a delivery.
+  const leave = me.ship.location === "island" ? 30 : cargo > 0 ? 8 + 4 * cargo : 6;
+  if (sail?.ocean) list.push([leave, () => ({ kind: "sail", to: "ocean" })]);
+  // In the game-end turn a last delivery is worth a lot (R-RULE-15): take it when it is there.
+  const lastChance = state.turn.gameEndTriggered ? 200 : 0;
+  if (sail?.island) {
+    list.push([15 + 10 * cargo + lastChance, () => ({ kind: "sail", to: "island" })]);
+  }
   if (sail && sail.harbors.length > 0) {
     list.push([
       10,
@@ -394,10 +417,91 @@ function randomSeizureChoice(state: GameState, decisionId: number, rng: Rng): Se
   return rng.chance(20) ? moves.default : rng.pick(moves.choices);
 }
 
-/** A random legal choice for the open decision (a turn move or an out-of-turn choice). */
+/**
+ * A random sealed amount within `moves`: $0, the most the hand holds, the most with every loan,
+ * or anything up to the hand; sometimes with a loan that is not needed. The loans are the fewest
+ * that cover the amount, plus the extra one.
+ */
+function randomSealed(rng: Rng, moves: SealedBidMoves): { amount: number; loans?: number } {
+  const { cash, maxAmount, loans } = moves;
+  const roll = rng.int(100);
+  let amount: number;
+  if (roll < 25) amount = 0;
+  else if (roll < 35) amount = cash;
+  else if (roll < 45 && rng.loans) amount = maxAmount;
+  else amount = rng.int(cash + 1);
+  const needed = loansNeededFor(cash, amount);
+  const extra = rng.loans && needed < loans.available && rng.chance(10) ? 1 : 0;
+  return { amount, ...withLoans(needed + extra) };
+}
+
+function randomDeliveryBid(
+  state: GameState,
+  decisionId: number,
+  player: number,
+  rng: Rng,
+): DeliveryBidChoice {
+  const moves = deliveryBidMoves(state, decisionId, player);
+  if (!moves) throw new Error(`decision ${decisionId} is not ${player}'s deliveryBid decision`);
+  if (rng.chance(15)) return moves.default;
+  return { kind: "deliveryBid", ...randomSealed(rng, moves) };
+}
+
+function randomRunoffBid(
+  state: GameState,
+  decisionId: number,
+  player: number,
+  rng: Rng,
+): RunoffBidChoice {
+  const moves = runoffBidMoves(state, decisionId, player);
+  if (!moves) throw new Error(`decision ${decisionId} is not ${player}'s runoffBid decision`);
+  if (rng.chance(15)) return moves.default;
+  return { kind: "runoffBid", ...randomSealed(rng, moves) };
+}
+
+function randomSellerChoice(
+  state: GameState,
+  decisionId: number,
+  player: number,
+  rng: Rng,
+): SellerChoice {
+  const moves = sellerMoves(state, decisionId, player);
+  if (!moves) throw new Error(`decision ${decisionId} is not ${player}'s sellerDecision`);
+  if (rng.chance(15)) return moves.default;
+  const { buyout } = moves;
+  if (buyout && rng.chance(buyout.loansNeeded > 0 ? (rng.loans ? 50 : 0) : 30)) {
+    const extra = rng.loans && buyout.loansNeeded < moves.loans.available && rng.chance(10);
+    return { kind: "seller", action: "buyout", ...withLoans(buyout.loansNeeded + (extra ? 1 : 0)) };
+  }
+  if (moves.accept.winnerRequired || rng.chance(20)) {
+    return { kind: "seller", action: "accept", winner: rng.pick(moves.accept.winners) };
+  }
+  return { kind: "seller", action: "accept" };
+}
+
+/**
+ * A random legal choice for a random open decision (a turn move or an out-of-turn choice). Only
+ * a delivery auction opens several decisions at once.
+ */
 export function randomChoice(state: GameState, rng: Rng): { decisionId: number; choice: Choice } {
-  const [decision] = state.openDecisions;
+  const decision =
+    state.openDecisions.length > 1 ? rng.pick(state.openDecisions) : state.openDecisions[0];
   switch (decision?.kind) {
+    case "deliveryBid":
+      return {
+        decisionId: decision.id,
+        choice: randomDeliveryBid(state, decision.id, decision.player, rng),
+      };
+    case "runoffBid":
+      return {
+        decisionId: decision.id,
+        choice: randomRunoffBid(state, decision.id, decision.player, rng),
+      };
+    case "sellerDecision":
+      return {
+        decisionId: decision.id,
+        choice: randomSellerChoice(state, decision.id, decision.player, rng),
+      };
     case "seizure":
       return { decisionId: decision.id, choice: randomSeizureChoice(state, decision.id, rng) };
     case "returnPlacement":
