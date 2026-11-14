@@ -37,16 +37,22 @@ interface Traced {
 interface Auction {
   steps: Traced[];
   settled: boolean;
+  /** Index of the random game it belongs to. */
+  game: number;
 }
+
+/** Index of every traced game that the step cap cut off before it finished. */
+const CUT_OFF: number[] = [];
 
 const AUCTIONS: Auction[] = (() => {
   const auctions: Auction[] = [];
   let seed = 1;
+  let game = 0;
   for (const players of [3, 4, 5] as const) {
     for (const loans of [true, false]) {
-      for (let i = 0; i < 3; i++, seed++) {
+      for (let i = 0; i < 3; i++, seed++, game++) {
         let current: Auction | null = null;
-        playRandomGame(
+        const { state: last } = playRandomGame(
           { players, length: "short", seed: seed * 6271 },
           seed,
           800,
@@ -62,7 +68,7 @@ const AUCTIONS: Auction[] = (() => {
               events,
             };
             if (events.some((e) => e.type === "deliveryStarted")) {
-              current = { steps: [], settled: false };
+              current = { steps: [], settled: false, game };
               auctions.push(current);
             }
             if (current) {
@@ -76,6 +82,7 @@ const AUCTIONS: Auction[] = (() => {
           },
           { loans },
         );
+        if (last.phase !== "finished") CUT_OFF.push(game);
       }
     }
   }
@@ -355,7 +362,8 @@ describe("specs/DeliveryAuction.tla properties on random games", () => {
       const bankCash = (s: GameState) => s.bank.cashLots.reduce((x, y) => x + y, 0);
       const best = Math.max(...delivery.bidders.map(total));
       const price = best;
-      const sellerLoans = choice.action === "buyout" ? (choice.loans ?? 0) : 0;
+      // Loans may ride on either action (R-AUC-6).
+      const sellerLoans = choice.loans ?? 0;
       const winner =
         choice.action === "accept" ? (choice.winner ?? delivery.finalists[0] ?? -1) : null;
       if (winner !== null) {
@@ -377,8 +385,8 @@ describe("specs/DeliveryAuction.tla properties on random games", () => {
         expect(cash(after, b.player)).toBe(b.player === winner ? base - price : base);
       }
       if (choice.action === "accept") {
-        expect(cash(after, seller)).toBe(cash(before, seller) + 2 * price);
-        expect(after.supply.cash).toBe(before.supply.cash - price);
+        expect(cash(after, seller)).toBe(cash(before, seller) + LOAN_AMOUNT * sellerLoans + 2 * price);
+        expect(after.supply.cash).toBe(before.supply.cash - LOAN_AMOUNT * sellerLoans - price);
         expect(bankCash(after)).toBe(bankCash(before));
       } else {
         expect(cash(after, seller)).toBe(cash(before, seller) + LOAN_AMOUNT * sellerLoans - price);
@@ -421,7 +429,13 @@ describe("specs/DeliveryAuction.tla properties on random games", () => {
       expect(state.delivery).toBeNull();
       expect(steps).toBeLessThanOrEqual(bound);
     }
-    // Every auction the random games opened settled, except one cut off by the step limit.
-    expect(AUCTIONS.length - SETTLED.length).toBeLessThanOrEqual(18);
+    // Every auction the random games opened settled, except at most the last one of a game cut
+    // off by the step limit.
+    const unsettled = AUCTIONS.filter((a) => !a.settled);
+    for (const a of unsettled) {
+      expect(CUT_OFF).toContain(a.game);
+      expect(AUCTIONS.filter((x) => x.game === a.game).at(-1)).toBe(a);
+    }
+    expect(unsettled.length).toBeLessThanOrEqual(CUT_OFF.length);
   });
 });

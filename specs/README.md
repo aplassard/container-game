@@ -467,6 +467,10 @@ Each item becomes a conformance or property test.
    - Before the bid phase closes, no message to anyone but the bidder
      (seller included) contains that bidder's amount.
    - Runoff amounts are hidden until the runoff closes.
+   - Whether a bid or runoff bid was resolved by timeout (`by: timeout`) is
+     hidden from everyone but its owner until that round closes: a timed-out
+     bid is known to be $0 (R-AUC-2). A loan taken with a bid is public at
+     once (loan cards are public) and reveals nothing about the amount.
    - Escrow moves are not public events before the reveal. This is **not**
      model-checked (the specs have no event log of public events) and must
      be covered by a redaction test.

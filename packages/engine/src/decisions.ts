@@ -501,10 +501,11 @@ function applyAction(draft: GameState, choice: TurnChoice): GameEventBody[] {
 
 /**
  * What a timeout applies (R-PROTO-3). A missed turn move is a pass: the turn ends (R-PROTO-4,
- * R-RULE-25). A missed delivery or runoff bid is $0 with no loan; a missed seller decision accepts,
- * a surviving tie going to the finalist earliest in turn order after the seller (R-AUC-2..4). A missed seizure choice takes from the cheapest lot, then by colour order, and pays
- * in colour order (R-PROTO-8). A missed re-placement leaves the returned containers in the lots
- * they came from; a missed Bank placement pays in colour order (R-PROTO-8, R-RULE-29).
+ * R-RULE-25). A missed delivery or runoff bid is $0 with no loan; a missed seller decision
+ * accepts with no loan, a surviving tie going to the finalist earliest in turn order after the
+ * seller (R-AUC-2..4). A missed seizure choice takes from the cheapest lot, then by colour order,
+ * and pays in colour order (R-PROTO-8). A missed re-placement leaves the returned containers in
+ * the lots they came from; a missed Bank placement pays in colour order (R-PROTO-8, R-RULE-29).
  */
 export function defaultChoice(state: GameState, decisionId: unknown): Choice {
   const found = findOpen(state, decisionId);

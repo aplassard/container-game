@@ -10,8 +10,8 @@
 // Delivery: a ship in the ocean with cargo often sails to Container Island, and a ship with
 // cargo elsewhere often heads for the ocean. Bids and runoff bids are random ($0, the maximum,
 // anything in between, sometimes with loans; the timeout default a sixth of the time); the
-// seller accepts (naming a random finalist when tied, sometimes also when not) or buys out (with
-// the loans it needs, sometimes one more). While several bid decisions are open, a random one is
+// seller accepts (naming a random finalist when tied, sometimes also when not, sometimes with a
+// loan) or buys out (with the loans it needs, sometimes one more). While several bid decisions are open, a random one is
 // resolved next, so the order of sealed bids varies.
 //
 // Loans: every player sometimes borrows (as a free action or attached to a payment) and repays.
@@ -480,10 +480,12 @@ function randomSellerChoice(
     const extra = rng.loans && buyout.loansNeeded < moves.loans.available && rng.chance(10);
     return { kind: "seller", action: "buyout", ...withLoans(buyout.loansNeeded + (extra ? 1 : 0)) };
   }
+  // Sometimes a loan rides along with the accept (R-AUC-6), only when the player may borrow.
+  const loan = withLoans(rng.loans && moves.loans.available > 0 && rng.chance(10) ? 1 : 0);
   if (moves.accept.winnerRequired || rng.chance(20)) {
-    return { kind: "seller", action: "accept", winner: rng.pick(moves.accept.winners) };
+    return { kind: "seller", action: "accept", winner: rng.pick(moves.accept.winners), ...loan };
   }
-  return { kind: "seller", action: "accept" };
+  return { kind: "seller", action: "accept", ...loan };
 }
 
 /**
