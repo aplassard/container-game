@@ -274,8 +274,8 @@ function checkFinished(game: PlayedGame): Scores {
  * (Produce needs the $1 wage, a purchase needs a seller with containers, Call Bank needs cash or
  * containers, Build needs cash) unless a player borrows. With loans, every player has taken both,
  * so interest is unpaid, the scoring area is seized and then the interest is forgiven every turn
- * (pg. 17): the supply never empties and the game never ends. The rulebook does not address this;
- * random "borrower" players (driver.ts) occasionally reach it. Without loans (`loans: false`, a
+ * (pg. 17): the supply never empties and the game never ends. The rulebook does not address this
+ * (R-RULE-36, open); random "borrower" players (driver.ts) occasionally reach it. Without loans (`loans: false`, a
  * driver mode, not a rule) players could still borrow, but the driver never does. A game that hits
  * the step cap must be in this state, never stuck for another reason.
  */

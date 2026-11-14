@@ -648,6 +648,17 @@ See R-RULE-26 (purchases) and R-RULE-8a (Bank bids). Delivery bids may be $0 (R-
 - **Ruling:** Legal. It uses one action and changes nothing. The arrangement must hold exactly the district's containers.
 - **Rationale:** Like passing (R-RULE-25), a wasted action gives no advantage.
 
+### R-RULE-36: A dead economy that cannot reach the game end
+- **Question:** What happens when no player can do anything that moves the game toward its end?
+- **Rulebook:** not addressed. The only end condition is the supply running out of 2 colours (pg. 18); unpaid interest with nothing left to seize is forgiven "for the current turn only" (pg. 17).
+- **Status:** Open. Flagged to the owner as a non-blocking question.
+- **Facts:**
+  - The state: every player has $0 in hand and no container on any board (factory and harbor districts, ship, holding area), except possibly in the scoring area. If loans are taken, every player is at 2 loans; their interest goes unpaid, the scoring area is seized, and from then on the interest is forgiven every turn (pg. 17).
+  - From there no Produce ($1 wage), purchase (no seller has containers), Call Bank (no cash or containers to bid), or Build (no cash) is possible, so the supply never empties and the game cannot reach its end condition.
+  - The protocol is never stuck: a pass is always legal, so turns keep passing (R-RULE-25).
+  - It requires every player, the human included, to be bankrupt. Random play in the engine's property tests reaches it in about 0.5% of games (9 of 2000 in one measured run).
+- **Ruling:** None. No rule has been invented; the engine keeps passing turns. The full-game property tests require any game that hits their step cap to be in this state.
+
 ---
 
 ## Rules data
