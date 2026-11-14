@@ -1,5 +1,5 @@
 // The one gate for moves this engine version does not offer yet. Each entry names a move that the
-// rules allow but that a later part of the engine implements (Bank auctions, delivery);
+// rules allow but that a later part of the engine implements (delivery);
 // validate() rejects it here with a reason saying the move is not available. Delete entries as the
 // moves land.
 
@@ -15,10 +15,6 @@ interface UnavailableMove {
 
 export const UNAVAILABLE_MOVES: readonly UnavailableMove[] = [
   {
-    matches: (c) => c.kind === "callBank",
-    reason: "Call Bank is not available in this version of the game",
-  },
-  {
     matches: (c) => c.kind === "sail" && c.to === "island",
     reason:
       "sailing to Container Island (delivery auctions) is not available in this version of the game",
@@ -30,8 +26,6 @@ const UNAVAILABLE_DECISION_KINDS: readonly DecisionKind[] = [
   "deliveryBid",
   "runoffBid",
   "sellerDecision",
-  "returnPlacement",
-  "bankPlacement",
 ];
 
 /** The reason a raw choice is not available yet, or null if the gate lets it through. */

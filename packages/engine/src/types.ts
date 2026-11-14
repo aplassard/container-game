@@ -447,6 +447,46 @@ export type GameEventBody =
     }
   /** Unpaid interest with no container left to seize is forgiven for this turn (pg. 17). */
   | { type: "interestForgiven"; player: PlayerId; amount: number }
+  /**
+   * Call Bank started an auction: the token is on the lot and the opening bid on the tile
+   * (pg. 12). Bank bids are public: cash bids are face up, container bids sit on the tile
+   * (R-RULE-13).
+   */
+  | { type: "auctionStarted"; player: PlayerId; auction: BankAuction }
+  /**
+   * Call Bank outbid `previous.holder` on the same lot (pg. 12-13). Their bid went back at once:
+   * cash to their hand, containers to the lots they came from (reserve tokens removed); a
+   * container return is followed by their `returnPlacement` decision.
+   */
+  | { type: "outbid"; player: PlayerId; auction: BankAuction; previous: BankAuction }
+  /** The outbid player re-placed the returned containers within their districts (pg. 13). */
+  | { type: "returnPlaced"; player: PlayerId; placement: TileContainers }
+  /**
+   * A Bank auction won (pg. 14): at the holder's turn start, or at game end (`atGameEnd`, pg. 18).
+   * `paid` is the bid as paid into the Bank lots (dollars per cash lot, or each container's lot);
+   * `won` is what was collected: a container lot's containers (to the holding area) or a cash
+   * lot's cash (to the hand).
+   */
+  | {
+      type: "auctionWon";
+      player: PlayerId;
+      lotKind: "container";
+      lot: BankLotIndex;
+      bid: number;
+      paid: Triple<number>;
+      won: ColorCounts;
+      atGameEnd: boolean;
+    }
+  | {
+      type: "auctionWon";
+      player: PlayerId;
+      lotKind: "cash";
+      lot: BankLotIndex;
+      bid: TileContainers;
+      paid: ContainerPlacement[];
+      won: number;
+      atGameEnd: boolean;
+    }
   /** The supply ran out of a second colour; the game ends after this turn (pg. 18). */
   | { type: "gameEndTriggered"; player: PlayerId; emptyColors: Color[] }
   | { type: "gameFinished" };

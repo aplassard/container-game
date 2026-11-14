@@ -93,7 +93,12 @@ function excludedChoices(state: GameState): TurnChoice[] {
       out.push({ kind: "sail", to: "bank", load });
     }
   }
-  return [...out, ...withMaxLoans(out, moves.loans.available), ...loanExclusions(moves, me)];
+  return [
+    ...out,
+    ...withMaxLoans(out, moves.loans.available),
+    ...loanExclusions(moves, me),
+    ...callBankExclusions(moves, me),
+  ];
 }
 
 const PAYING: readonly string[] = ["build", "produce", "factoryPurchase", "harborPurchase"];
@@ -129,6 +134,86 @@ function loanExclusions(moves: TurnMoves, me: PlayerState): TurnChoice[] {
   return out;
 }
 
+/**
+ * Call Bank choices legalMoves leaves out, each with every loan still available on a cash bid
+ * (legalMoves offers a cash bid whenever the loans make it affordable): a bid on a lot that is not
+ * offered, a bid below the minimum, more cash than the budget, more containers than held.
+ */
+function callBankExclusions(moves: TurnMoves, me: PlayerState): TurnChoice[] {
+  const out: TurnChoice[] = [];
+  const offered = moves.callBank?.lots ?? [];
+  const loans = moves.loans.available > 0 ? { loans: moves.loans.available } : {};
+  const all = {
+    factory: structuredCloneJson(me.factoryLots),
+    harbor: structuredCloneJson(me.harborLots),
+  };
+  const held = COLOR_LIST.reduce(
+    (n, c) => n + [...all.factory, ...all.harbor].reduce((m, lot) => m + lot[c], 0),
+    0,
+  );
+  /** The first `n` of the player's district containers, by lot. */
+  const firstN = (n: number) => {
+    const tile = { factory: emptyFactoryLots(), harbor: emptyHarborLots() };
+    let left = n;
+    for (const district of ["factory", "harbor"] as const) {
+      all[district].forEach((lot, i) => {
+        for (const c of COLOR_LIST) {
+          const take = Math.min(left, lot[c]);
+          const target = tile[district][i];
+          if (target) target[c] += take;
+          left -= take;
+        }
+      });
+    }
+    return tile;
+  };
+  const budgetCash = Math.min(moves.budget, 1000);
+  for (const lot of [0, 1, 2] as const) {
+    const cashOffer = offered.find((l) => l.lotKind === "container" && l.lot === lot);
+    if (cashOffer) {
+      if (cashOffer.minBid > 1) {
+        out.push({
+          kind: "callBank",
+          lotKind: "container",
+          lot,
+          cash: cashOffer.minBid - 1,
+          ...loans,
+        });
+      }
+      if (moves.budget + 1 <= 1000) {
+        out.push({ kind: "callBank", lotKind: "container", lot, cash: moves.budget + 1, ...loans });
+      }
+    } else {
+      out.push({
+        kind: "callBank",
+        lotKind: "container",
+        lot,
+        cash: Math.max(1, budgetCash),
+        ...loans,
+      });
+    }
+    const containerOffer = offered.find((l) => l.lotKind === "cash" && l.lot === lot);
+    if (containerOffer) {
+      if (containerOffer.minBid > 1) {
+        out.push({
+          kind: "callBank",
+          lotKind: "cash",
+          lot,
+          containers: firstN(containerOffer.minBid - 1),
+        });
+      }
+      const more = structuredCloneJson(all);
+      more.factory[0].red += 1;
+      out.push({ kind: "callBank", lotKind: "cash", lot, containers: more });
+    } else if (held > 0) {
+      out.push({ kind: "callBank", lotKind: "cash", lot, containers: all });
+    } else {
+      out.push({ kind: "callBank", lotKind: "cash", lot, containers: firstN(0) });
+    }
+  }
+  return out;
+}
+
 describe("legalMoves", () => {
   it("is consistent with validate along random games", () => {
     let checked = 0;
@@ -159,6 +244,23 @@ describe("legalMoves", () => {
 
   it("reports the parameters of a fresh turn", () => {
     const state = fixture();
+    const containerLot = (lot: 0 | 1 | 2) => ({
+      lotKind: "container" as const,
+      lot,
+      holder: null,
+      currentBid: null,
+      minBid: 1,
+      loansNeeded: 0,
+      containers: state.bank.containerLots[lot],
+    });
+    const cashLot = (lot: 0 | 1 | 2) => ({
+      lotKind: "cash" as const,
+      lot,
+      holder: null,
+      currentBid: null,
+      minBid: 1,
+      cash: lot + 1,
+    });
     expect(legalMoves(state, 0)).toEqual({
       decisionId: 0,
       player: 0,
@@ -208,6 +310,21 @@ describe("legalMoves", () => {
         ],
         bank: { holdingArea: { red: 0, yellow: 0, green: 0, blue: 0, white: 0 }, maxLoad: 0 },
         shipSpace: 5,
+      },
+      callBank: {
+        lots: [
+          containerLot(0),
+          cashLot(0),
+          containerLot(1),
+          cashLot(1),
+          containerLot(2),
+          cashLot(2),
+        ],
+        biddable: {
+          factory: player(state, 0).factoryLots,
+          harbor: player(state, 0).harborLots,
+          count: 1,
+        },
       },
     });
   });

@@ -222,6 +222,8 @@ describe("Produce", () => {
       },
     ];
     state.supply.containers.red -= 2;
+    // It took the tile this turn: a held tile is won at the holder's turn start (pg. 14).
+    Object.assign(state.turn, { calledBank: true, actionsUsed: 1 });
     checkInvariants(state);
     expectRejected(
       state,

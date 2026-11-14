@@ -229,13 +229,29 @@ describe("loans riding along with a payment (R-AUC-6, R-RULE-23)", () => {
     expectRejected(state, { kind: "sail", to: "ocean", loans: 1 }, 'unexpected field "loans"');
   });
 
-  it("keeps Call Bank gated, with or without loans", () => {
+  it("takes the loans of a cash bid before the bid (R-AUC-6, R-RULE-23)", () => {
     const state = withCash(0);
     expectRejected(
       state,
-      { kind: "callBank", lotKind: "container", lot: 0, cash: 1, loans: 1 },
-      "Call Bank is not available",
+      { kind: "callBank", lotKind: "container", lot: 0, cash: 1 },
+      "more than the $0 in your hand",
     );
+    expectRejected(
+      state,
+      { kind: "callBank", lotKind: "container", lot: 0, cash: 11, loans: 1 },
+      "(your cash includes the $10 from the 1 loan(s) in this choice)",
+    );
+    const { state: after, events } = play(state, {
+      kind: "callBank",
+      lotKind: "container",
+      lot: 0,
+      cash: 12,
+      loans: 2,
+    });
+    expect(eventTypes(events).slice(1, 3)).toEqual(["loanTaken", "auctionStarted"]);
+    expect(player(after, 0).cash).toBe(8);
+    expect(player(after, 0).loans).toBe(2);
+    expect(after.bank.auctions).toEqual([{ lotKind: "container", lot: 0, holder: 0, cash: 12 }]);
   });
 });
 

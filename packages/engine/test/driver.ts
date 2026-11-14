@@ -3,11 +3,19 @@
 // producing and buying so that random games reach the game end. Later parts of the engine extend
 // `candidates` with their moves and decision kinds.
 //
+// Bank: every player sometimes calls the Bank (starting or outbidding, with cash or containers,
+// cash bids sometimes with loans) and resolves returnPlacement / bankPlacement decisions at
+// random (the timeout default a fifth of the time).
+//
 // Loans: every player sometimes borrows (as a free action or attached to a payment) and repays.
 // Some players are "borrowers" (see `isBorrower`): they borrow to the limit, spend everything and
 // never repay, so random games reach forced loans, defaults, seizures and forgiven interest.
 
 import {
+  type BankPlacementChoice,
+  bankPlacementMoves,
+  type CallBankMoves,
+  type Choice,
   type Color,
   type ColorCounts,
   createGame,
@@ -18,12 +26,15 @@ import {
   legalMoves,
   loansNeededFor,
   type PrngState,
+  type ReturnPlacementChoice,
   randomInt,
   resolve,
+  returnPlacementMoves,
   type SeizureChoice,
   type SellerOffer,
   seedPrng,
   seizureMoves,
+  type TileContainers,
   type TurnChoice,
   type TurnMoves,
 } from "../src/index.js";
@@ -295,7 +306,92 @@ function candidates(state: GameState, moves: TurnMoves, rng: Rng): Candidate[] {
       },
     ]);
   }
+  // Without loans, only lots whose minimum bid needs no loan.
+  const bank = moves.callBank && {
+    ...moves.callBank,
+    lots: moves.callBank.lots.filter(
+      (l) => l.lotKind === "cash" || rng.loans || l.minBid <= moves.cash,
+    ),
+  };
+  if (bank && bank.lots.length > 0) {
+    list.push([15, () => randomCallBank(rng, moves, bank, borrower)]);
+  }
   return list;
+}
+
+/**
+ * A random Call Bank on a random lot of `bank` (already filtered for the no-loans mode): a cash bid a little above the minimum (within cash,
+ * or with loans for a borrower or when only a loan makes it affordable), or a container bid of a
+ * few more containers than the minimum, taken from random lots of both districts.
+ */
+function randomCallBank(
+  rng: Rng,
+  moves: TurnMoves,
+  bank: CallBankMoves,
+  borrower: boolean,
+): TurnChoice {
+  const target = rng.pick(bank.lots);
+  if (target.lotKind === "container") {
+    // A loan only for a borrower, or when only a loan makes the minimum bid affordable.
+    const limit = rng.loans && (borrower || target.minBid > moves.cash) ? moves.budget : moves.cash;
+    const cash = target.minBid + rng.int(Math.min(4, limit - target.minBid) + 1);
+    const loans = loansNeededFor(moves.cash, cash);
+    return { kind: "callBank", lotKind: "container", lot: target.lot, cash, ...withLoans(loans) };
+  }
+  const { biddable } = bank;
+  const units: { district: "factory" | "harbor"; lot: number; color: Color }[] = [];
+  for (const district of ["factory", "harbor"] as const) {
+    biddable[district].forEach((lot, i) => {
+      for (const color of COLOR_ORDER)
+        for (let n = 0; n < lot[color]; n++) units.push({ district, lot: i, color });
+    });
+  }
+  shuffleInPlace(rng, units);
+  const size = target.minBid + rng.int(Math.min(2, units.length - target.minBid) + 1);
+  const containers: TileContainers = {
+    factory: Array.from({ length: 4 }, emptyCounts) as TileContainers["factory"],
+    harbor: Array.from({ length: 5 }, emptyCounts) as TileContainers["harbor"],
+  };
+  for (const unit of units.slice(0, size)) {
+    const lot = containers[unit.district][unit.lot];
+    if (lot) lot[unit.color] += 1;
+  }
+  return { kind: "callBank", lotKind: "cash", lot: target.lot, containers };
+}
+
+function shuffleInPlace<T>(rng: Rng, items: T[]): void {
+  for (let i = items.length - 1; i > 0; i--) {
+    const j = rng.int(i + 1);
+    [items[i], items[j]] = [items[j] as T, items[i] as T];
+  }
+}
+
+/** A random re-placement of the returned containers within their districts (pg. 13). */
+function randomReturnPlacement(
+  state: GameState,
+  decisionId: number,
+  rng: Rng,
+): ReturnPlacementChoice {
+  const moves = returnPlacementMoves(state, decisionId);
+  if (!moves) throw new Error(`decision ${decisionId} is not a returnPlacement decision`);
+  if (rng.chance(20)) return moves.default;
+  return {
+    kind: "returnPlacement",
+    placement: {
+      factory: randomArrangement(rng, totals(moves.returned.factory), 4),
+      harbor: randomArrangement(rng, totals(moves.returned.harbor), 5),
+    },
+  };
+}
+
+/** A random order of the paid colours (pg. 15). */
+function randomBankPlacement(state: GameState, decisionId: number, rng: Rng): BankPlacementChoice {
+  const moves = bankPlacementMoves(state, decisionId);
+  if (!moves) throw new Error(`decision ${decisionId} is not a bankPlacement decision`);
+  if (rng.chance(20)) return moves.default;
+  const order = [...moves.default.paymentOrder];
+  shuffleInPlace(rng, order);
+  return { kind: "bankPlacement", paymentOrder: order };
 }
 
 /** A random legal choice for an open seizure decision: the timeout default a fifth of the time. */
@@ -305,16 +401,19 @@ function randomSeizureChoice(state: GameState, decisionId: number, rng: Rng): Se
   return rng.chance(20) ? moves.default : rng.pick(moves.choices);
 }
 
-/** A random legal choice for the open decision (a turn move, or a seizure choice). */
-export function randomChoice(
-  state: GameState,
-  rng: Rng,
-): { decisionId: number; choice: TurnChoice | SeizureChoice } {
+/** A random legal choice for the open decision (a turn move or an out-of-turn choice). */
+export function randomChoice(state: GameState, rng: Rng): { decisionId: number; choice: Choice } {
   const [decision] = state.openDecisions;
-  if (decision?.kind === "seizure") {
-    return { decisionId: decision.id, choice: randomSeizureChoice(state, decision.id, rng) };
+  switch (decision?.kind) {
+    case "seizure":
+      return { decisionId: decision.id, choice: randomSeizureChoice(state, decision.id, rng) };
+    case "returnPlacement":
+      return { decisionId: decision.id, choice: randomReturnPlacement(state, decision.id, rng) };
+    case "bankPlacement":
+      return { decisionId: decision.id, choice: randomBankPlacement(state, decision.id, rng) };
+    default:
+      return randomTurnChoice(state, rng);
   }
-  return randomTurnChoice(state, rng);
 }
 
 /** A random legal choice for the open turn decision. */
@@ -349,7 +448,7 @@ export function everyCandidateChoice(state: GameState, rng: Rng): TurnChoice[] {
 export interface Step {
   before: GameState;
   decisionId: number;
-  choice: TurnChoice | SeizureChoice;
+  choice: Choice;
 }
 
 /**
@@ -367,7 +466,7 @@ export function playRandomGame(
   const rng = new Rng(driverSeed, options);
   let state = createGame(config);
   let steps = 0;
-  while (state.phase === "playing" && steps < maxSteps) {
+  while (state.phase !== "finished" && steps < maxSteps) {
     const { decisionId, choice } = randomChoice(state, rng);
     state = onStep({ before: state, decisionId, choice });
     steps += 1;

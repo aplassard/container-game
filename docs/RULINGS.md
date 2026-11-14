@@ -137,6 +137,8 @@ There are no open owner decisions.
 - **Rulebook:** pg. 13, 15, 17 (who chooses). Timeouts: not in rulebook — digital adaptation.
 - **Ruling:** Each is a decision (R-PROTO-1), issued when the choice is real, that is, when more than one outcome is possible. The active player's next turn decision waits for it (R-PROTO-7).
   - An outcome is what the choice changes: which containers leave which lots, and which colour goes into which Bank lot. Example: a default that seizes both of two red containers, one from each of two harbor lots, has one outcome; it is applied at once, with no decision.
+  - Outbid return: the outcome is the arrangement of the outbid player's districts. Every district has 4 or 5 lots and a container bid holds at least 1 container (R-RULE-8a), so an outbid on the container bid tile always opens the decision.
+  - Bank payment in containers: the outcome is the colours each container lot receives. It is a real choice exactly when at least 2 containers of at least 2 colours are paid; a single container, or containers of one colour, are paid at once.
 
   | Decision | Owner | Timeout default |
   |---|---|---|

@@ -24,9 +24,15 @@ export {
   type Violation,
 } from "./invariants.js";
 export {
+  type BankPlacementMoves,
+  bankPlacementMoves,
+  type CallBankLot,
+  type CallBankMoves,
   type LoanMoves,
   type LotOffer,
   legalMoves,
+  type ReturnPlacementMoves,
+  returnPlacementMoves,
   type SeizureMoves,
   type SellerOffer,
   seizureMoves,
@@ -38,5 +44,4 @@ export { type Drawn, nextUint32, randomInt, seedPrng, shuffle } from "./prng.js"
 export * from "./rules.js";
 export { UNAVAILABLE_MOVES } from "./scope.js";
 export { createGame, validateConfig } from "./setup.js";
-export { UnsupportedStateError } from "./turn.js";
 export type * from "./types.js";

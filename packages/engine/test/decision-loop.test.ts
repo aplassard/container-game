@@ -62,20 +62,13 @@ describe("validate: decisions", () => {
 
 describe("the scope gate", () => {
   it("has one entry per unavailable move", () => {
-    expect(UNAVAILABLE_MOVES).toHaveLength(2);
+    expect(UNAVAILABLE_MOVES).toHaveLength(1);
   });
 
-  it("rejects Call Bank and sailing to Container Island as not available", () => {
+  it("rejects sailing to Container Island as not available, and lets Call Bank through", () => {
     const state = fixture();
-    expectRejected(
-      state,
-      { kind: "callBank", lotKind: "container", lot: 0, cash: 1 },
-      "Call Bank is not available",
-    );
-    expectRejected(
-      state,
-      { kind: "callBank", lotKind: "container", lot: 0, cash: 1, loans: 1 },
-      "Call Bank is not available",
+    expect(validate(state, 0, { kind: "callBank", lotKind: "container", lot: 0, cash: 1 })).toEqual(
+      { ok: true },
     );
     player(state, 0).ship.location = "ocean";
     expectRejected(
