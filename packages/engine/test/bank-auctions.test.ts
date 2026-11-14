@@ -686,6 +686,32 @@ describe("game end (pg. 18, R-RULE-15)", () => {
     expect(wins.map((w) => w.player)).toEqual([3, 1]);
     expect(wins[1]?.paid).toEqual([1, 1, 1]);
   });
+
+  it("waits for the first winner's bankPlacement before the next auction (5 players, R-BANK-4)", () => {
+    const state = game(5);
+    // Player 1 holds a red + yellow container bid on cash lot III; player 4 $3 on container lot II.
+    setBuildings(state, 1, ["green"], 2);
+    giveHarborLots(state, 1, harbor({ 0: { red: 1, yellow: 1 } }));
+    placeContainerBid(state, 1, 2, tile(factory(), harbor({ 0: { red: 1, yellow: 1 } })));
+    cashBid(state, 4, 1, 3);
+    const { produce } = oneProduceFromEnd(state);
+    const cashLots = [...state.bank.cashLots];
+    const { state: ending, events } = play(play(state, produce).state, END);
+    // Player 1 comes first from player 0: the sequence stops at its placement, nothing is won yet.
+    expect(ending.phase).toBe("ending");
+    expect(ending.openDecisions).toEqual([
+      { id: openId(ending), kind: "bankPlacement", player: 1 },
+    ]);
+    expect(ofType(events, "auctionWon")).toEqual([]);
+    expect(ending.bank.auctions.map((a) => a.holder)).toEqual([1, 4]);
+    expect(ending.bank.cashLots).toEqual(cashLots);
+    const { state: after, events: last } = play(ending, defaultChoice(ending, openId(ending)));
+    expect(ofType(last, "auctionWon").map((w) => w.player)).toEqual([1, 4]);
+    // Player 4's $3 is paid after cash lot III lost its token: one dollar in each lot. (Paid
+    // while player 1's token was still on lot III it would have gone to lots I, II, I.)
+    expect(ofType(last, "auctionWon")[1]).toMatchObject({ paid: [1, 1, 1] });
+    expect(after.phase).toBe("finished");
+  });
 });
 
 describe("Bank auction events", () => {

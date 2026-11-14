@@ -92,6 +92,7 @@ describe("specs/BankAuction.tla properties on random games", () => {
         exits += 1;
         if (b) {
           expect(choice).toMatchObject({ kind: "callBank", lotKind: a.lotKind, lot: a.lot });
+          expect(b.holder).toBe(before.turn.activePlayer);
           continue;
         }
         const win = events.find(
