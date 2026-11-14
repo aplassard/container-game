@@ -29,7 +29,9 @@ export function redact(text: string, secrets: readonly string[]): string {
     if (secret.length >= 4) out = out.split(secret).join("[redacted]");
   }
   // Belt and braces: anything shaped like an OpenRouter key or a bearer header.
-  return out.replace(/sk-or-[A-Za-z0-9_-]+/g, "[redacted]").replace(/Bearer\s+\S+/g, "Bearer [redacted]");
+  return out
+    .replace(/sk-or-[A-Za-z0-9_-]+/g, "[redacted]")
+    .replace(/Bearer\s+\S+/g, "Bearer [redacted]");
 }
 
 function errorFields(value: unknown): unknown {
@@ -42,7 +44,12 @@ export function createLogger(options: LoggerOptions): Logger {
   const min = ORDER[options.level];
   const emit = (level: Level, msg: string, fields?: Record<string, unknown>): void => {
     if (ORDER[level] < min) return;
-    const record: Record<string, unknown> = { t: new Date().toISOString(), level, agent: options.name, msg };
+    const record: Record<string, unknown> = {
+      t: new Date().toISOString(),
+      level,
+      agent: options.name,
+      msg,
+    };
     if (fields) for (const [k, v] of Object.entries(fields)) record[k] = errorFields(v);
     let line: string;
     try {

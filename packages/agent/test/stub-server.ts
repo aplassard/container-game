@@ -65,7 +65,10 @@ export class StubServer {
 
   constructor(readonly options: StubOptions) {
     this.state = createGame(options.config);
-    this.tokens = Array.from({ length: options.config.players }, (_, i) => `tok-${i}-${Math.random().toString(36).slice(2)}`);
+    this.tokens = Array.from(
+      { length: options.config.players },
+      (_, i) => `tok-${i}-${Math.random().toString(36).slice(2)}`,
+    );
     this.trackOpened();
   }
 
@@ -137,11 +140,14 @@ export class StubServer {
   private arm(d: Decision): void {
     const at = this.deadlineOf(d.id);
     if (at === null || this.timers.has(d.id)) return;
-    const timer = setTimeout(() => {
-      this.timers.delete(d.id);
-      // Compare-and-set: only if still open.
-      if (!this.stopped) this.timeout(d.id);
-    }, Math.max(0, at - Date.now()));
+    const timer = setTimeout(
+      () => {
+        this.timers.delete(d.id);
+        // Compare-and-set: only if still open.
+        if (!this.stopped) this.timeout(d.id);
+      },
+      Math.max(0, at - Date.now()),
+    );
     this.timers.set(d.id, timer);
   }
 
@@ -199,7 +205,11 @@ export class StubServer {
       return this.send(res, 200, {
         gameId: "stub",
         you: seat,
-        seats: this.tokens.map((_, i) => ({ seat: i, name: `P${i}`, kind: this.options.agentSeats.includes(i) ? "agent" : "human" })),
+        seats: this.tokens.map((_, i) => ({
+          seat: i,
+          name: `P${i}`,
+          kind: this.options.agentSeats.includes(i) ? "agent" : "human",
+        })),
         seq: this.seq,
         phase: this.state.phase,
         view,
@@ -210,7 +220,8 @@ export class StubServer {
     if (req.method === "GET" && url.pathname === "/api/events") {
       const after = Number(url.searchParams.get("after") ?? 0);
       const waitMs = Math.min(25_000, Number(url.searchParams.get("waitMs") ?? 0));
-      const visible = (): (GameEvent & { seq: number })[] => this.events.filter((e) => e.seq > after && visibleTo(e, seat));
+      const visible = (): (GameEvent & { seq: number })[] =>
+        this.events.filter((e) => e.seq > after && visibleTo(e, seat));
       if (visible().length === 0 && waitMs > 0 && !this.stopped) {
         await new Promise<void>((done) => {
           const timer = setTimeout(done, waitMs);
@@ -247,12 +258,21 @@ export class StubServer {
       const stored = this.resolutions.get(id);
       if (stored) {
         record("already_resolved");
-        return this.send(res, 200, { status: "already_resolved", resolution: { choice: stored.choice, by: stored.by } });
+        return this.send(res, 200, {
+          status: "already_resolved",
+          resolution: { choice: stored.choice, by: stored.by },
+        });
       }
-      const choice = typeof body === "object" && body !== null ? (body as { choice?: unknown }).choice : undefined;
+      const choice =
+        typeof body === "object" && body !== null
+          ? (body as { choice?: unknown }).choice
+          : undefined;
       if (this.options.forceReject?.(id, seat)) {
         record("rejected");
-        return this.send(res, 422, { status: "rejected", reason: "the table is not ready for that move (test)" });
+        return this.send(res, 422, {
+          status: "rejected",
+          reason: "the table is not ready for that move (test)",
+        });
       }
       const v = validate(this.state, id, choice);
       if (!v.ok) {

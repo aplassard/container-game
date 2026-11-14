@@ -3,17 +3,26 @@
 
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { StubServer } from "./stub-server.js";
 import { startAgent, tempDir } from "./helpers.js";
+import { StubServer } from "./stub-server.js";
 
 describe("full game", () => {
   it("three faux agents play a 3-seat game to finished", async () => {
-    const stub = new StubServer({ config: { players: 3, length: "short", seed: 11 }, agentSeats: [0, 1, 2], deadlineMs: 20_000 });
+    const stub = new StubServer({
+      config: { players: 3, length: "short", seed: 11 },
+      agentSeats: [0, 1, 2],
+      deadlineMs: 20_000,
+    });
     await stub.start();
     const dir = tempDir();
     const agents = await Promise.all(
       [0, 1, 2].map((seat) =>
-        startAgent({ url: stub.url, token: stub.tokens[seat] ?? "", dbPath: join(dir, `a${seat}.sqlite`), seed: seat + 1 }),
+        startAgent({
+          url: stub.url,
+          token: stub.tokens[seat] ?? "",
+          dbPath: join(dir, `a${seat}.sqlite`),
+          seed: seat + 1,
+        }),
       ),
     );
     const controller = new AbortController();
@@ -26,7 +35,9 @@ describe("full game", () => {
       const ids = accepted.map((s) => s.decisionId);
       expect(new Set(ids).size).toBe(ids.length);
       expect([...stub.resolutions.values()].filter((r) => r.by === "timeout")).toEqual([]);
-      expect(stub.submissions.filter((s) => s.status === "not_owner" || s.status === "rejected")).toEqual([]);
+      expect(
+        stub.submissions.filter((s) => s.status === "not_owner" || s.status === "rejected"),
+      ).toEqual([]);
       const records = agents.flatMap((a) => a.loop.records);
       expect(records.filter((r) => r.by === "fallback")).toEqual([]);
       expect(records.filter((r) => r.by === "model").length).toBeGreaterThan(50);

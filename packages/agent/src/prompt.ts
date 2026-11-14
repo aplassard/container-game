@@ -54,7 +54,9 @@ function lots(lotsList: readonly ColorCounts[], prices: readonly number[]): stri
 
 function where(location: ShipLocation): string {
   if (typeof location === "object") return `at P${location.harbor}'s harbor`;
-  return { ocean: "in the ocean", island: "at Container Island", bank: "at the Off-Shore Bank" }[location];
+  return { ocean: "in the ocean", island: "at Container Island", bank: "at the Off-Shore Bank" }[
+    location
+  ];
 }
 
 function playerLine(p: PublicPlayer, me: boolean): string {
@@ -141,7 +143,10 @@ export function decisionPrompt(input: DecisionPromptInput): string {
   lines.push(`Supply left: ${counts(view.supply.containers)}.`);
   const bank = view.bank;
   const bankLots = [0, 1, 2]
-    .map((i) => `${LOT_NAMES[i]}: ${counts(bank.containerLots[i] as ColorCounts)} / $${bank.cashLots[i]}`)
+    .map(
+      (i) =>
+        `${LOT_NAMES[i]}: ${counts(bank.containerLots[i] as ColorCounts)} / $${bank.cashLots[i]}`,
+    )
     .join("; ");
   const auctions = bank.auctions
     .map((a) =>
@@ -150,12 +155,16 @@ export function decisionPrompt(input: DecisionPromptInput): string {
         : `P${a.holder} holds cash lot ${LOT_NAMES[a.lot]} with ${Object.values(totals([...a.containers.factory, ...a.containers.harbor])).reduce((s, n) => s + n, 0)} containers`,
     )
     .join("; ");
-  lines.push(`Off-Shore Bank lots (containers / cash): ${bankLots}.${auctions ? ` Auctions: ${auctions}.` : ""}`);
+  lines.push(
+    `Off-Shore Bank lots (containers / cash): ${bankLots}.${auctions ? ` Auctions: ${auctions}.` : ""}`,
+  );
   const d = view.delivery;
   if (d) {
     lines.push(
       `Delivery auction: P${d.seller} sells ${counts(d.cargo)} (${d.phase}); bids ${d.bidders
-        .map((b) => `P${b.player} ${b.bid === null ? (b.hasBid ? "sealed" : "pending") : `$${b.bid}`}`)
+        .map(
+          (b) => `P${b.player} ${b.bid === null ? (b.hasBid ? "sealed" : "pending") : `$${b.bid}`}`,
+        )
         .join(", ")}.`,
     );
   }
@@ -166,7 +175,8 @@ export function decisionPrompt(input: DecisionPromptInput): string {
   if (recent.length > 0) lines.push(`Recent: ${recent.join("; ")}.`);
   if (input.note) lines.push(`Note: ${input.note}`);
   lines.push("Options:");
-  for (const o of input.menu.options) lines.push(`- ${o.id}: ${o.text}${o.params ? ` [params: ${o.params}]` : ""}`);
+  for (const o of input.menu.options)
+    lines.push(`- ${o.id}: ${o.text}${o.params ? ` [params: ${o.params}]` : ""}`);
   lines.push('Call choose({"option": "<id>"}) now.');
   return lines.join("\n");
 }

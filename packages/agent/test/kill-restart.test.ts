@@ -92,8 +92,13 @@ async function newStub(seed: number, deadlineMs = 6_000): Promise<StubServer> {
 
 function checkInvariants(stub: StubServer, logs: string[]): void {
   const accepted = stub.submissions.filter((s) => s.status === "accepted").map((s) => s.decisionId);
-  expect(new Set(accepted).size, "at most one accepted submission per decision").toBe(accepted.length);
-  expect(stub.submissions.filter((s) => s.status === "not_owner"), "never a decision it does not own").toEqual([]);
+  expect(new Set(accepted).size, "at most one accepted submission per decision").toBe(
+    accepted.length,
+  );
+  expect(
+    stub.submissions.filter((s) => s.status === "not_owner"),
+    "never a decision it does not own",
+  ).toEqual([]);
   const text = logs.join("");
   expect(text).not.toContain(FAKE_KEY);
   expect(text).not.toContain(stub.tokens[AGENT]);
@@ -117,7 +122,9 @@ describe("kill and restart (child processes)", () => {
       const died = await first.exit;
       expect(died.signal).toBe("SIGKILL");
       expect(first.logs.join("")).toContain("test hook: dying");
-      const openAtKill = stub.state.openDecisions.filter((d) => d.player === AGENT).map((d) => d.id);
+      const openAtKill = stub.state.openDecisions
+        .filter((d) => d.player === AGENT)
+        .map((d) => d.id);
       const resolvedBefore = resolvedFor(stub, AGENT);
 
       const second = spawnAgent(stub, db);
@@ -125,7 +132,11 @@ describe("kill and restart (child processes)", () => {
         second.proc.kill("SIGKILL");
         await second.exit;
       });
-      await until(() => resolvedFor(stub, AGENT) >= resolvedBefore + 4, 25_000, "decisions after the restart");
+      await until(
+        () => resolvedFor(stub, AGENT) >= resolvedBefore + 4,
+        25_000,
+        "decisions after the restart",
+      );
       // The decisions open at the kill were resolved, by the agent where its deadline allowed.
       for (const id of openAtKill) expect(stub.resolutions.has(id)).toBe(true);
       second.proc.kill("SIGTERM");
@@ -155,7 +166,11 @@ describe("kill and restart (child processes)", () => {
     await sleep(1_200);
     await stub.start();
     const before = resolvedFor(stub, AGENT);
-    await until(() => resolvedFor(stub, AGENT) >= before + 3, 25_000, "decisions after the server restart");
+    await until(
+      () => resolvedFor(stub, AGENT) >= before + 3,
+      25_000,
+      "decisions after the server restart",
+    );
     child.proc.kill("SIGTERM");
     expect((await child.exit).code).toBe(0);
     checkInvariants(stub, child.logs);

@@ -22,7 +22,13 @@ import { decisionPrompt } from "./prompt.js";
 
 /** What the loop needs from the durable model side (the Pi Durable `Brain`, or a test double). */
 export interface DecisionBrain {
-  ask(decisionId: number, attempt: number, content: string, deadline: number, signal: AbortSignal): Promise<RunOutcome>;
+  ask(
+    decisionId: number,
+    attempt: number,
+    content: string,
+    deadline: number,
+    signal: AbortSignal,
+  ): Promise<RunOutcome>;
   abortDecision(decisionId: number): Promise<void>;
   mappedDecisions(): Promise<number[]>;
 }
@@ -83,7 +89,10 @@ export class AgentLoop {
   private eventSeq = 0;
   private eventsLoaded = false;
   private readonly recent: ServerEvent[] = [];
-  private readonly menus = new Map<number, { menu: Menu; view: PlayerView; decision: OwnDecision }>();
+  private readonly menus = new Map<
+    number,
+    { menu: Menu; view: PlayerView; decision: OwnDecision }
+  >();
   private readonly perDecision = new Map<number, DecisionState>();
   private readonly gaveUp = new Set<number>();
   private handled = 0;
@@ -145,7 +154,12 @@ export class AgentLoop {
    * The `choose` tool. Idempotent: it re-reads the state, does nothing for a decision that is no
    * longer open, and relies on the server's dedupe by decision id for the POST.
    */
-  async choose(decisionId: number, option: unknown, params: unknown, signal: AbortSignal): Promise<ChooseResult> {
+  async choose(
+    decisionId: number,
+    option: unknown,
+    params: unknown,
+    signal: AbortSignal,
+  ): Promise<ChooseResult> {
     this.die("tool-before-post");
     let st: StateResponse;
     try {
@@ -154,20 +168,31 @@ export class AgentLoop {
       return { text: "The game server is unreachable; your move was not made.", terminate: true };
     }
     const decision = st.decisions.find((d) => d.id === decisionId);
-    if (!decision) return { text: "This decision is already resolved. Nothing more to do.", terminate: true };
+    if (!decision)
+      return { text: "This decision is already resolved. Nothing more to do.", terminate: true };
     const ds = this.decisionState(decisionId);
     const menu = this.remember(st.view, decision);
     const expanded = expandPick(menu, option, params);
     if (!expanded.ok) {
       ds.invalid += 1;
-      this.log.info("invalid pick", { decision: decisionId, option: String(option), reason: expanded.reason });
-      return { text: `Not accepted: ${expanded.reason}. Call choose again with a listed option id.`, terminate: ds.invalid >= this.settings.maxInvalidPicks };
+      this.log.info("invalid pick", {
+        decision: decisionId,
+        option: String(option),
+        reason: expanded.reason,
+      });
+      return {
+        text: `Not accepted: ${expanded.reason}. Call choose again with a listed option id.`,
+        terminate: ds.invalid >= this.settings.maxInvalidPicks,
+      };
     }
     let result: SubmitResult;
     try {
       result = await this.submitWithRetry(decisionId, expanded.choice, signal, this.now() + 20_000);
     } catch {
-      return { text: "The game server is unreachable; your move may not have been made.", terminate: true };
+      return {
+        text: "The game server is unreachable; your move may not have been made.",
+        terminate: true,
+      };
     }
     this.die("tool-after-post");
     switch (result.status) {
@@ -181,12 +206,24 @@ export class AgentLoop {
         return { text: "This decision is not yours. Nothing more to do.", terminate: true };
       case "rejected":
         ds.invalid += 1;
-        this.log.warn("server rejected an expanded option", { decision: decisionId, option: String(option), reason: result.reason });
-        return { text: `The server rejected that move: ${result.reason}. Pick another option.`, terminate: ds.invalid >= this.settings.maxInvalidPicks };
+        this.log.warn("server rejected an expanded option", {
+          decision: decisionId,
+          option: String(option),
+          reason: result.reason,
+        });
+        return {
+          text: `The server rejected that move: ${result.reason}. Pick another option.`,
+          terminate: ds.invalid >= this.settings.maxInvalidPicks,
+        };
     }
   }
 
-  private submitWithRetry(decisionId: number, choice: Choice, signal: AbortSignal, until: number): Promise<SubmitResult> {
+  private submitWithRetry(
+    decisionId: number,
+    choice: Choice,
+    signal: AbortSignal,
+    until: number,
+  ): Promise<SubmitResult> {
     return withRetry(() => this.api.submit(decisionId, choice, signal), { signal, until });
   }
 
@@ -249,13 +286,19 @@ export class AgentLoop {
     }
   }
 
-  private async handle(decision: ServerDecision, st: StateResponse, signal: AbortSignal): Promise<void> {
+  private async handle(
+    decision: ServerDecision,
+    st: StateResponse,
+    signal: AbortSignal,
+  ): Promise<void> {
     const start = this.now();
     const menu = this.remember(st.view, decision);
     const ds = this.decisionState(decision.id);
     const deadline = decision.deadline === null ? null : Date.parse(decision.deadline);
     const fallbackAt =
-      deadline === null || Number.isNaN(deadline) ? start + this.settings.noDeadlineMs : deadline - this.settings.marginMs;
+      deadline === null || Number.isNaN(deadline)
+        ? start + this.settings.noDeadlineMs
+        : deadline - this.settings.marginMs;
     const record = (by: ResolvedBy, attempts: number): void => {
       const r: DecisionRecord = {
         decisionId: decision.id,
@@ -322,19 +365,40 @@ export class AgentLoop {
     // Fall back to the decision's default (what the server's timeout would apply), then stop the
     // decision's run in the background: an abort waits for the model call to wind down, and the
     // deadline must not wait for that. The next decision has its own conversation.
-    const result = await this.post(decision.id, menu.fallback, signal, fallbackAt + this.settings.marginMs);
+    const result = await this.post(
+      decision.id,
+      menu.fallback,
+      signal,
+      fallbackAt + this.settings.marginMs,
+    );
     this.brain?.abortDecision(decision.id).catch((error: unknown) => {
       this.log.warn("abort failed", { decision: decision.id, error });
     });
-    record(result === "accepted" ? "fallback" : ds.acceptedByTool ? "model" : "elsewhere", attempts);
+    record(
+      result === "accepted" ? "fallback" : ds.acceptedByTool ? "model" : "elsewhere",
+      attempts,
+    );
   }
 
   /** POSTs a choice the agent made itself; never throws on server trouble. */
-  private async post(decisionId: number, choice: Choice, signal: AbortSignal, until: number): Promise<SubmitResult["status"] | "unreachable"> {
+  private async post(
+    decisionId: number,
+    choice: Choice,
+    signal: AbortSignal,
+    until: number,
+  ): Promise<SubmitResult["status"] | "unreachable"> {
     try {
-      const result = await this.submitWithRetry(decisionId, choice, signal, Math.max(until, this.now() + 5_000));
+      const result = await this.submitWithRetry(
+        decisionId,
+        choice,
+        signal,
+        Math.max(until, this.now() + 5_000),
+      );
       if (result.status === "rejected") {
-        this.log.error("fallback rejected; leaving the decision to the server timeout", { decision: decisionId, reason: result.reason });
+        this.log.error("fallback rejected; leaving the decision to the server timeout", {
+          decision: decisionId,
+          reason: result.reason,
+        });
         this.gaveUp.add(decisionId);
       }
       return result.status;

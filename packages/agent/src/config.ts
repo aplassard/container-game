@@ -46,7 +46,8 @@ function flags(argv: readonly string[]): Map<string, string> {
     if (!arg.startsWith("--")) continue;
     const eq = arg.indexOf("=");
     if (eq > 0) out.set(arg.slice(2, eq), arg.slice(eq + 1));
-    else if (argv[i + 1] !== undefined && !(argv[i + 1] ?? "").startsWith("--")) out.set(arg.slice(2), argv[++i] ?? "");
+    else if (argv[i + 1] !== undefined && !(argv[i + 1] ?? "").startsWith("--"))
+      out.set(arg.slice(2), argv[++i] ?? "");
     else out.set(arg.slice(2), "true");
   }
   return out;
@@ -55,7 +56,8 @@ function flags(argv: readonly string[]): Map<string, string> {
 function int(value: string | undefined, fallback: number, name: string): number {
   if (value === undefined || value === "") return fallback;
   const n = Number(value);
-  if (!Number.isInteger(n) || n < 0) throw new ConfigError(`${name} must be a non-negative integer`);
+  if (!Number.isInteger(n) || n < 0)
+    throw new ConfigError(`${name} must be a non-negative integer`);
   return n;
 }
 
@@ -68,13 +70,16 @@ export function loadConfig(env: NodeJS.ProcessEnv, argv: readonly string[]): Age
   };
   const faux = f.get("faux") === "true" || env.CONTAINER_AGENT_FAUX === "1";
   if (!faux && !env.OPENROUTER_API_KEY) {
-    throw new ConfigError("OPENROUTER_API_KEY is not set; run with --faux (CONTAINER_AGENT_FAUX=1) for the scripted model");
+    throw new ConfigError(
+      "OPENROUTER_API_KEY is not set; run with --faux (CONTAINER_AGENT_FAUX=1) for the scripted model",
+    );
   }
   let dieAt: AgentConfig["dieAt"] = null;
   const die = env.CONTAINER_AGENT_TEST_DIE_AT;
   if (die) {
     const [point, n] = die.split(":");
-    if (!DIE_POINTS.includes(point as DiePoint)) throw new ConfigError(`unknown CONTAINER_AGENT_TEST_DIE_AT point ${point}`);
+    if (!DIE_POINTS.includes(point as DiePoint))
+      throw new ConfigError(`unknown CONTAINER_AGENT_TEST_DIE_AT point ${point}`);
     dieAt = { point: point as DiePoint, n: int(n, 1, "CONTAINER_AGENT_TEST_DIE_AT count") };
   }
   return {
@@ -91,9 +96,24 @@ export function loadConfig(env: NodeJS.ProcessEnv, argv: readonly string[]): Age
     logLevel: parseLevel(f.get("log-level") ?? env.CONTAINER_AGENT_LOG_LEVEL),
     settings: {
       ...DEFAULT_SETTINGS,
-      marginMs: int(f.get("margin-ms") ?? env.CONTAINER_AGENT_MARGIN_MS, DEFAULT_SETTINGS.marginMs, "margin"),
-      maxAttempts: Math.max(1, int(f.get("max-attempts") ?? env.CONTAINER_AGENT_MAX_ATTEMPTS, DEFAULT_SETTINGS.maxAttempts, "max attempts")),
-      noDeadlineMs: int(env.CONTAINER_AGENT_NO_DEADLINE_MS, DEFAULT_SETTINGS.noDeadlineMs, "no-deadline think time"),
+      marginMs: int(
+        f.get("margin-ms") ?? env.CONTAINER_AGENT_MARGIN_MS,
+        DEFAULT_SETTINGS.marginMs,
+        "margin",
+      ),
+      maxAttempts: Math.max(
+        1,
+        int(
+          f.get("max-attempts") ?? env.CONTAINER_AGENT_MAX_ATTEMPTS,
+          DEFAULT_SETTINGS.maxAttempts,
+          "max attempts",
+        ),
+      ),
+      noDeadlineMs: int(
+        env.CONTAINER_AGENT_NO_DEADLINE_MS,
+        DEFAULT_SETTINGS.noDeadlineMs,
+        "no-deadline think time",
+      ),
       pollWaitMs: int(env.CONTAINER_AGENT_POLL_WAIT_MS, DEFAULT_SETTINGS.pollWaitMs, "poll wait"),
     },
     dieAt,

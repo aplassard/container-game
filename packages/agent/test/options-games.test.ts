@@ -3,13 +3,7 @@
 // engine's `validate` accepts; and a scripted policy that only ever picks menu options plays the
 // games to `finished`.
 
-import {
-  createGame,
-  type GameState,
-  resolve,
-  validate,
-  viewFor,
-} from "@container/engine";
+import { createGame, type GameState, resolve, validate, viewFor } from "@container/engine";
 import { describe, expect, it } from "vitest";
 import { buildMenu, expandPick, type Params } from "../src/options.js";
 import { Rng, scriptedPick } from "../src/policy.js";
@@ -57,15 +51,21 @@ function playGame(
       for (const decision of view.decisions) {
         const menu = buildMenu(view, decision);
         seenKinds.add(decision.kind);
-        for (const o of menu.options) seenOptions.add(o.id.replace(/P\d+/, "P").replace(/-(red|yellow|green|blue|white|I|II|III)$/, ""));
+        for (const o of menu.options)
+          seenOptions.add(
+            o.id.replace(/P\d+/, "P").replace(/-(red|yellow|green|blue|white|I|II|III)$/, ""),
+          );
         expect(menu.options.length).toBeGreaterThan(0);
         expect(validate(state, decision.id, menu.fallback)).toEqual({ ok: true });
         for (const option of menu.options) {
           const expanded = option.expand({});
-          if (!expanded.ok) throw new Error(`seed ${seed} step ${steps}: ${option.id} failed: ${expanded.reason}`);
+          if (!expanded.ok)
+            throw new Error(`seed ${seed} step ${steps}: ${option.id} failed: ${expanded.reason}`);
           const v = validate(state, decision.id, expanded.choice);
           if (!v.ok) {
-            throw new Error(`seed ${seed} step ${steps}: ${option.id} -> ${JSON.stringify(expanded.choice)}: ${v.reason}`);
+            throw new Error(
+              `seed ${seed} step ${steps}: ${option.id} -> ${JSON.stringify(expanded.choice)}: ${v.reason}`,
+            );
           }
           // Random parameters may be refused by the options layer, never produce an illegal choice.
           const params = randomParams(rng);
@@ -73,7 +73,9 @@ function playGame(
           if (withParams.ok) {
             const vp = validate(state, decision.id, withParams.choice);
             if (!vp.ok) {
-              throw new Error(`seed ${seed}: ${option.id} ${JSON.stringify(params)} -> ${vp.reason}`);
+              throw new Error(
+                `seed ${seed}: ${option.id} ${JSON.stringify(params)} -> ${vp.reason}`,
+              );
             }
           }
           checked += 2;
@@ -95,8 +97,15 @@ function playGame(
     state = resolve(state, decision.id, expanded.choice).state;
   }
   if (state.phase !== "finished") {
-    const summary = state.players.map((p) => `cash ${p.cash} loans ${p.loans} f ${p.factories.length}`);
-    console.log(seed, summary.join(" | "), JSON.stringify(state.supply.containers), recent.join(" "));
+    const summary = state.players.map(
+      (p) => `cash ${p.cash} loans ${p.loans} f ${p.factories.length}`,
+    );
+    console.log(
+      seed,
+      summary.join(" | "),
+      JSON.stringify(state.supply.containers),
+      recent.join(" "),
+    );
   }
   return { state, steps, checked };
 }
@@ -117,7 +126,21 @@ describe("options layer over whole games", () => {
     for (const kind of ["turn", "deliveryBid", "sellerDecision", "bankPlacement"]) {
       expect(seenKinds).toContain(kind);
     }
-    for (const id of ["end", "produce", "buy-P", "sail-ocean", "deliver", "sail-P-buy", "harbor-buy", "bank-goods", "bank-cash", "bid", "accept", "warehouse", "factory"]) {
+    for (const id of [
+      "end",
+      "produce",
+      "buy-P",
+      "sail-ocean",
+      "deliver",
+      "sail-P-buy",
+      "harbor-buy",
+      "bank-goods",
+      "bank-cash",
+      "bid",
+      "accept",
+      "warehouse",
+      "factory",
+    ]) {
       expect(seenOptions).toContain(id);
     }
   });

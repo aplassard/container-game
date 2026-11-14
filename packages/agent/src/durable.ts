@@ -20,8 +20,8 @@ import {
   createModels,
   createProvider,
   envApiKeyAuth,
-  fauxAssistantMessage,
   type FauxResponseFactory,
+  fauxAssistantMessage,
   fauxProvider,
   fauxText,
   fauxToolCall,
@@ -30,9 +30,9 @@ import {
 } from "@earendil-works/pi-ai";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import {
-  configure,
   type Conversation,
   type ConversationId,
+  configure,
   createRegistry,
   defineDoc,
   defineExtension,
@@ -108,7 +108,10 @@ export interface BrainOptions {
   maxTurns: number;
 }
 
-export type RunOutcome = { status: "done" } | { status: "unanswered"; reason: string } | { status: "timeout" };
+export type RunOutcome =
+  | { status: "done" }
+  | { status: "unanswered"; reason: string }
+  | { status: "timeout" };
 
 export interface UsageTotals {
   input: number;
@@ -149,7 +152,10 @@ function textOf(message: Message): string {
 }
 
 function fauxModels(respond: FauxResponder): { models: Models; modelId: string } {
-  const faux = fauxProvider({ provider: FAUX_PROVIDER, models: [{ id: "scripted", reasoning: false }] });
+  const faux = fauxProvider({
+    provider: FAUX_PROVIDER,
+    models: [{ id: "scripted", reasoning: false }],
+  });
   const factory: FauxResponseFactory = async (context, streamOptions) => {
     faux.appendResponses([factory]); // an endless queue
     const messages = context.messages;
@@ -190,7 +196,12 @@ function openRouterModels(config: Extract<ModelConfig, { kind: "openrouter" }>):
         baseUrl: config.baseUrl,
         reasoning: false,
         input: ["text"],
-        cost: { input: config.prices.input, output: config.prices.output, cacheRead: config.prices.cacheRead, cacheWrite: 0 },
+        cost: {
+          input: config.prices.input,
+          output: config.prices.output,
+          cacheRead: config.prices.cacheRead,
+          cacheWrite: 0,
+        },
         contextWindow: 1_048_576,
         maxTokens: config.maxTokens,
       },
@@ -222,7 +233,8 @@ export class Brain {
       model = { provider: OPENROUTER_PROVIDER, modelId: options.model.modelId };
     }
     const maxTokens = options.model.kind === "openrouter" ? options.model.maxTokens : 512;
-    const requestTimeoutMs = options.model.kind === "openrouter" ? options.model.requestTimeoutMs : 30_000;
+    const requestTimeoutMs =
+      options.model.kind === "openrouter" ? options.model.requestTimeoutMs : 30_000;
 
     const choose = defineTool({
       name: "choose",
@@ -236,7 +248,12 @@ export class Brain {
         const mapped = await api.snapshot(DecisionOfDoc, api.conversationId, context);
         const decision = mapped?.decision ?? -1;
         const controller = new AbortController();
-        const result = await options.onChoose(decision, args.option, args.params, controller.signal);
+        const result = await options.onChoose(
+          decision,
+          args.option,
+          args.params,
+          controller.signal,
+        );
         return {
           output: [{ type: "text", text: result.text }],
           ...(result.terminate ? { control: { terminate: true } } : {}),
@@ -289,7 +306,10 @@ export class Brain {
           restartLimit: 3,
         },
         onReport: (report) =>
-          log.warn("durable report", { kind: report.kind, reason: "reason" in report ? report.reason : undefined }),
+          log.warn("durable report", {
+            kind: report.kind,
+            reason: "reason" in report ? report.reason : undefined,
+          }),
       },
       BACKGROUND_CONTEXT,
     );
@@ -308,7 +328,11 @@ export class Brain {
       const found = map.entries.find((e) => e.decision === decisionId);
       if (found) return found.conversation;
       const record = await tx.createConversation({ ownership: { kind: "ownerless" } });
-      await configure(tx, record.id, { model: this.model, thinkingLevel: "off", maxTurns: this.options.maxTurns });
+      await configure(tx, record.id, {
+        model: this.model,
+        thinkingLevel: "off",
+        maxTurns: this.options.maxTurns,
+      });
       (await tx.doc(DecisionOfDoc, record.id)).decision = decisionId;
       map.entries.push({ decision: decisionId, conversation: record.id });
       if (map.entries.length > MAP_LIMIT) map.entries.splice(0, map.entries.length - MAP_LIMIT);
@@ -330,16 +354,28 @@ export class Brain {
    * until the run settles, `deadline` (ms epoch) passes, or `signal` aborts. Idempotent per
    * (decision, attempt): resubmitting finds the existing submission.
    */
-  async ask(decisionId: number, attempt: number, content: string, deadline: number, signal: AbortSignal): Promise<RunOutcome> {
+  async ask(
+    decisionId: number,
+    attempt: number,
+    content: string,
+    deadline: number,
+    signal: AbortSignal,
+  ): Promise<RunOutcome> {
     const conversation = await this.conversationFor(decisionId);
     const requestId = attempt === 1 ? String(decisionId) : `${decisionId}#${attempt}`;
-    const submission = await conversation.submit({ type: "input", content, requestId }, BACKGROUND_CONTEXT);
+    const submission = await conversation.submit(
+      { type: "input", content, requestId },
+      BACKGROUND_CONTEXT,
+    );
     const timer = AbortSignal.timeout(Math.max(1, deadline - Date.now()));
     const waitSignal = AbortSignal.any([signal, timer]);
     try {
       const settled = await submission.wait(withAbortSignal(waitSignal, BACKGROUND_CONTEXT));
       if (settled.status === "done") return { status: "done" };
-      return { status: "unanswered", reason: settled.status === "unanswered" ? settled.reason : "unknown" };
+      return {
+        status: "unanswered",
+        reason: settled.status === "unanswered" ? settled.reason : "unknown",
+      };
     } catch (error) {
       if (timer.aborted && !signal.aborted) return { status: "timeout" };
       throw error;

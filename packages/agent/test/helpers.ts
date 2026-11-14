@@ -56,7 +56,10 @@ export async function startAgent(options: {
     maxTurns: options.maxTurns ?? 3,
     system: () => systemPrompt(loop.scoringCard()),
     onChoose: (d, o, p, s) => loop.choose(d, o, p, s),
-    model: { kind: "faux", respond: options.respond ? options.respond(loop) : scriptedResponder(loop, options.seed ?? 1) },
+    model: {
+      kind: "faux",
+      respond: options.respond ? options.respond(loop) : scriptedResponder(loop, options.seed ?? 1),
+    },
   });
   loop.attach(brain);
   brain.resume();

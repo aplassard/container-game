@@ -197,7 +197,8 @@ function units(offer: SellerOffer, color: Color | undefined): Unit[] {
   for (const lot of [...offer.lots].sort((a: LotOffer, b: LotOffer) => a.price - b.price)) {
     for (const c of COLORS) {
       if (color !== undefined && c !== color) continue;
-      for (let i = 0; i < lot.containers[c]; i++) out.push({ lot: lot.lot, price: lot.price, color: c });
+      for (let i = 0; i < lot.containers[c]; i++)
+        out.push({ lot: lot.lot, price: lot.price, color: c });
     }
   }
   return out;
@@ -278,7 +279,12 @@ function turnOptions(view: PlayerView, moves: TurnMoves): MenuOption[] {
             pricing,
             () => DEFAULT_FACTORY_PRICE,
           ) as FactoryLots;
-          return ok({ kind: "produce", colors: [...set], factoryLots, ...loansField(produce.loansNeeded) });
+          return ok({
+            kind: "produce",
+            colors: [...set],
+            factoryLots,
+            ...loansField(produce.loansNeeded),
+          });
         },
       );
     }
@@ -287,33 +293,36 @@ function turnOptions(view: PlayerView, moves: TurnMoves): MenuOption[] {
   const fp = moves.factoryPurchase;
   if (fp) {
     for (const seller of fp.sellers) {
-      const buyFrom = (fixed: Color | undefined) => (params: Params): Expansion => {
-        const colorP = colorParam(params, "color");
-        if (typeof colorP === "object") return fail(colorP.error);
-        const color = fixed ?? colorP;
-        const all = units(seller, color);
-        const count = intParam(params, "count", 1, fp.harborSpace, fp.harborSpace);
-        if (typeof count === "string") return fail(count);
-        const picked = pickUnits(all, count, budget);
-        if (picked.length === 0) return fail(`nothing affordable to buy from P${seller.player}`);
-        const resale = params.resale === undefined ? undefined : intParam(params, "resale", 2, 6, 4);
-        if (typeof resale === "string") return fail(resale);
-        const bought = unitsToLots(emptyFactoryLots(), picked) as FactoryLots;
-        const price = picked.reduce((s, u) => s + u.price, 0);
-        // Kept containers stay put; each bought one is priced from its cost unless `resale` is given.
-        const harborLots = structuredClone(me.harborLots);
-        for (const u of picked) {
-          const p = resale ?? defaultResale(u.price);
-          (harborLots[HARBOR_PRICES.indexOf(p)] as ColorCounts)[u.color] += 1;
-        }
-        return ok({
-          kind: "factoryPurchase",
-          from: seller.player,
-          bought,
-          harborLots: harborLots as HarborLots,
-          ...loansField(loansNeededFor(cash, price)),
-        });
-      };
+      const buyFrom =
+        (fixed: Color | undefined) =>
+        (params: Params): Expansion => {
+          const colorP = colorParam(params, "color");
+          if (typeof colorP === "object") return fail(colorP.error);
+          const color = fixed ?? colorP;
+          const all = units(seller, color);
+          const count = intParam(params, "count", 1, fp.harborSpace, fp.harborSpace);
+          if (typeof count === "string") return fail(count);
+          const picked = pickUnits(all, count, budget);
+          if (picked.length === 0) return fail(`nothing affordable to buy from P${seller.player}`);
+          const resale =
+            params.resale === undefined ? undefined : intParam(params, "resale", 2, 6, 4);
+          if (typeof resale === "string") return fail(resale);
+          const bought = unitsToLots(emptyFactoryLots(), picked) as FactoryLots;
+          const price = picked.reduce((s, u) => s + u.price, 0);
+          // Kept containers stay put; each bought one is priced from its cost unless `resale` is given.
+          const harborLots = structuredClone(me.harborLots);
+          for (const u of picked) {
+            const p = resale ?? defaultResale(u.price);
+            (harborLots[HARBOR_PRICES.indexOf(p)] as ColorCounts)[u.color] += 1;
+          }
+          return ok({
+            kind: "factoryPurchase",
+            from: seller.player,
+            bought,
+            harborLots: harborLots as HarborLots,
+            ...loansField(loansNeededFor(cash, price)),
+          });
+        };
       const preview = pickUnits(units(seller, undefined), fp.harborSpace, budget);
       const cost = preview.reduce((s, u) => s + u.price, 0);
       add(
@@ -340,20 +349,22 @@ function turnOptions(view: PlayerView, moves: TurnMoves): MenuOption[] {
 
   const hp = moves.harborPurchase;
   if (hp) {
-    const buy = (fixed: Color | undefined) => (params: Params): Expansion => {
-      const colorP = colorParam(params, "color");
-      if (typeof colorP === "object") return fail(colorP.error);
-      const count = intParam(params, "count", 1, hp.shipSpace, hp.shipSpace);
-      if (typeof count === "string") return fail(count);
-      const picked = pickUnits(units(hp.seller, fixed ?? colorP), count, budget);
-      if (picked.length === 0) return fail("nothing affordable in this harbor");
-      const price = picked.reduce((s, u) => s + u.price, 0);
-      return ok({
-        kind: "harborPurchase",
-        bought: unitsToLots(emptyHarborLots(), picked) as HarborLots,
-        ...loansField(loansNeededFor(cash, price)),
-      });
-    };
+    const buy =
+      (fixed: Color | undefined) =>
+      (params: Params): Expansion => {
+        const colorP = colorParam(params, "color");
+        if (typeof colorP === "object") return fail(colorP.error);
+        const count = intParam(params, "count", 1, hp.shipSpace, hp.shipSpace);
+        if (typeof count === "string") return fail(count);
+        const picked = pickUnits(units(hp.seller, fixed ?? colorP), count, budget);
+        if (picked.length === 0) return fail("nothing affordable in this harbor");
+        const price = picked.reduce((s, u) => s + u.price, 0);
+        return ok({
+          kind: "harborPurchase",
+          bought: unitsToLots(emptyHarborLots(), picked) as HarborLots,
+          ...loansField(loansNeededFor(cash, price)),
+        });
+      };
     const preview = pickUnits(units(hp.seller, undefined), hp.shipSpace, budget);
     add(
       "harbor-buy",
@@ -373,7 +384,10 @@ function turnOptions(view: PlayerView, moves: TurnMoves): MenuOption[] {
         () => ok({ kind: "sail", to: "island" }),
       );
     }
-    if (sail.ocean) add("sail-ocean", "Sail to the open sea (needed before going anywhere else).", "", () => ok({ kind: "sail", to: "ocean" }));
+    if (sail.ocean)
+      add("sail-ocean", "Sail to the open sea (needed before going anywhere else).", "", () =>
+        ok({ kind: "sail", to: "ocean" }),
+      );
     for (const harbor of sail.harbors) {
       add(`sail-P${harbor.player}`, `Sail to P${harbor.player}'s harbor without buying.`, "", () =>
         ok({ kind: "sail", to: { harbor: harbor.player } }),
@@ -390,7 +404,8 @@ function turnOptions(view: PlayerView, moves: TurnMoves): MenuOption[] {
             const count = intParam(params, "count", 1, sail.shipSpace, sail.shipSpace);
             if (typeof count === "string") return fail(count);
             const picked = pickUnits(units(harbor, colorP), count, budget);
-            if (picked.length === 0) return fail(`nothing affordable in P${harbor.player}'s harbor`);
+            if (picked.length === 0)
+              return fail(`nothing affordable in P${harbor.player}'s harbor`);
             const price = picked.reduce((s, u) => s + u.price, 0);
             return ok({
               kind: "sail",
@@ -418,7 +433,12 @@ function turnOptions(view: PlayerView, moves: TurnMoves): MenuOption[] {
         "sail-bank",
         `Sail to the Off-Shore Bank${bank.maxLoad > 0 ? ` and load ${countsText(load)} from your holding area` : ""}.`,
         "",
-        () => ok(sumCounts(load) > 0 ? { kind: "sail", to: "bank", load: { ...load } } : { kind: "sail", to: "bank" }),
+        () =>
+          ok(
+            sumCounts(load) > 0
+              ? { kind: "sail", to: "bank", load: { ...load } }
+              : { kind: "sail", to: "bank" },
+          ),
       );
     }
   }
@@ -427,15 +447,21 @@ function turnOptions(view: PlayerView, moves: TurnMoves): MenuOption[] {
   if (build.factory) {
     const f = build.factory;
     for (const color of f.colors) {
-      add(`factory-${color}`, `Build a ${color} factory for $${f.cost}${loansNote(f.loansNeeded)}.`, "", () =>
-        ok({ kind: "build", building: "factory", color, ...loansField(f.loansNeeded) }),
+      add(
+        `factory-${color}`,
+        `Build a ${color} factory for $${f.cost}${loansNote(f.loansNeeded)}.`,
+        "",
+        () => ok({ kind: "build", building: "factory", color, ...loansField(f.loansNeeded) }),
       );
     }
   }
   if (build.warehouse) {
     const w = build.warehouse;
-    add("warehouse", `Build a warehouse for $${w.cost}${loansNote(w.loansNeeded)} (+1 harbor storage).`, "", () =>
-      ok({ kind: "build", building: "warehouse", ...loansField(w.loansNeeded) }),
+    add(
+      "warehouse",
+      `Build a warehouse for $${w.cost}${loansNote(w.loansNeeded)} (+1 harbor storage).`,
+      "",
+      () => ok({ kind: "build", building: "warehouse", ...loansField(w.loansNeeded) }),
     );
   }
 
@@ -443,7 +469,8 @@ function turnOptions(view: PlayerView, moves: TurnMoves): MenuOption[] {
   if (callBank) {
     for (const lot of callBank.lots) {
       const name = LOT_NAMES[lot.lot];
-      const against = lot.holder === null ? "start the auction" : `outbid P${lot.holder}'s ${lot.currentBid}`;
+      const against =
+        lot.holder === null ? "start the auction" : `outbid P${lot.holder}'s ${lot.currentBid}`;
       if (lot.lotKind === "container") {
         add(
           `bank-goods-${name}`,
@@ -484,48 +511,89 @@ function turnOptions(view: PlayerView, moves: TurnMoves): MenuOption[] {
 
   const factoryCount = sumCounts(lotTotals(me.factoryLots));
   if (moves.reprice.includes("factory") && factoryCount > 0) {
-    add("reprice-factory", "Reprice your factory containers (default: all at $2).", "price|prices ($1-4)", (params) => {
-      const pricing = priceParams(params, FACTORY_PRICES);
-      if (typeof pricing === "string") return fail(pricing);
-      if (pricing.all === undefined && Object.keys(pricing.byColor).length === 0) pricing.all = DEFAULT_FACTORY_PRICE;
-      return ok({
-        kind: "reprice",
-        district: "factory",
-        lots: arrange(emptyFactoryLots(), FACTORY_PRICES, me.factoryLots, emptyCounts(), pricing, () => 0) as FactoryLots,
-      });
-    });
+    add(
+      "reprice-factory",
+      "Reprice your factory containers (default: all at $2).",
+      "price|prices ($1-4)",
+      (params) => {
+        const pricing = priceParams(params, FACTORY_PRICES);
+        if (typeof pricing === "string") return fail(pricing);
+        if (pricing.all === undefined && Object.keys(pricing.byColor).length === 0)
+          pricing.all = DEFAULT_FACTORY_PRICE;
+        return ok({
+          kind: "reprice",
+          district: "factory",
+          lots: arrange(
+            emptyFactoryLots(),
+            FACTORY_PRICES,
+            me.factoryLots,
+            emptyCounts(),
+            pricing,
+            () => 0,
+          ) as FactoryLots,
+        });
+      },
+    );
   }
   const harborCount = sumCounts(lotTotals(me.harborLots));
   if (moves.reprice.includes("harbor") && harborCount > 0) {
-    add("reprice-harbor", `Reprice your harbor containers (default: all at $${DEFAULT_HARBOR_PRICE}).`, "price|prices ($2-6)", (params) => {
-      const pricing = priceParams(params, HARBOR_PRICES);
-      if (typeof pricing === "string") return fail(pricing);
-      if (pricing.all === undefined && Object.keys(pricing.byColor).length === 0) pricing.all = DEFAULT_HARBOR_PRICE;
-      return ok({
-        kind: "reprice",
-        district: "harbor",
-        lots: arrange(emptyHarborLots(), HARBOR_PRICES, me.harborLots, emptyCounts(), pricing, () => 0) as HarborLots,
-      });
-    });
+    add(
+      "reprice-harbor",
+      `Reprice your harbor containers (default: all at $${DEFAULT_HARBOR_PRICE}).`,
+      "price|prices ($2-6)",
+      (params) => {
+        const pricing = priceParams(params, HARBOR_PRICES);
+        if (typeof pricing === "string") return fail(pricing);
+        if (pricing.all === undefined && Object.keys(pricing.byColor).length === 0)
+          pricing.all = DEFAULT_HARBOR_PRICE;
+        return ok({
+          kind: "reprice",
+          district: "harbor",
+          lots: arrange(
+            emptyHarborLots(),
+            HARBOR_PRICES,
+            me.harborLots,
+            emptyCounts(),
+            pricing,
+            () => 0,
+          ) as HarborLots,
+        });
+      },
+    );
   }
 
   // Free actions and ending the turn.
   const take = moves.takeLoan;
   if (take) {
-    add("loan", `Take a $${LOAN_AMOUNT} loan (free action; $1 interest per loan each turn, -$11 each at game end).`, `count (1-${take.max})`, (params) => {
-      const count = intParam(params, "count", 1, take.max, 1);
-      return typeof count === "string" ? fail(count) : ok({ kind: "takeLoan", count });
-    });
+    add(
+      "loan",
+      `Take a $${LOAN_AMOUNT} loan (free action; $1 interest per loan each turn, -$11 each at game end).`,
+      `count (1-${take.max})`,
+      (params) => {
+        const count = intParam(params, "count", 1, take.max, 1);
+        return typeof count === "string" ? fail(count) : ok({ kind: "takeLoan", count });
+      },
+    );
   }
   const repay = moves.repayLoan;
   if (repay) {
-    add("repay", `Repay a loan for $${LOAN_AMOUNT} (free action).`, `count (1-${repay.max})`, (params) => {
-      const count = intParam(params, "count", 1, repay.max, 1);
-      return typeof count === "string" ? fail(count) : ok({ kind: "repayLoan", count });
-    });
+    add(
+      "repay",
+      `Repay a loan for $${LOAN_AMOUNT} (free action).`,
+      `count (1-${repay.max})`,
+      (params) => {
+        const count = intParam(params, "count", 1, repay.max, 1);
+        return typeof count === "string" ? fail(count) : ok({ kind: "repayLoan", count });
+      },
+    );
   }
-  add("end", moves.actionsLeft > 0 ? `End your turn now (${moves.actionsLeft} action(s) unused).` : "End your turn.", "", () =>
-    ok({ kind: "endTurn" }),
+  add(
+    "end",
+    moves.actionsLeft > 0
+      ? `End your turn now (${moves.actionsLeft} action(s) unused).`
+      : "End your turn.",
+    "",
+    () => ok({ kind: "endTurn" }),
   );
   return options;
 }
@@ -537,7 +605,11 @@ export function cardOrder(view: PlayerView): Color[] {
 }
 
 /** `count` containers from the districts, cheapest lot first, factory before harbor. */
-function pickOwnContainers(factory: FactoryLots, harbor: HarborLots, count: number): TileContainers {
+function pickOwnContainers(
+  factory: FactoryLots,
+  harbor: HarborLots,
+  count: number,
+): TileContainers {
   const out: TileContainers = { factory: emptyFactoryLots(), harbor: emptyHarborLots() };
   let left = count;
   const take = (from: readonly ColorCounts[], to: ColorCounts[]): void => {
@@ -582,7 +654,12 @@ function decisionOptions(view: PlayerView, decision: OwnDecision): MenuOption[] 
     case "runoffBid":
       return [
         bidOption(decision.kind, decision.moves),
-        { id: "pass", text: "Bid $0.", params: "", expand: () => ok({ kind: decision.kind, amount: 0 }) },
+        {
+          id: "pass",
+          text: "Bid $0.",
+          params: "",
+          expand: () => ok({ kind: decision.kind, amount: 0 }),
+        },
       ];
     case "sellerDecision": {
       const m = decision.moves;
@@ -619,7 +696,12 @@ function decisionOptions(view: PlayerView, decision: OwnDecision): MenuOption[] 
     case "returnPlacement": {
       const m = decision.moves;
       return [
-        { id: "keep", text: "Leave the returned containers where they came from.", params: "", expand: () => ok(m.default) },
+        {
+          id: "keep",
+          text: "Leave the returned containers where they came from.",
+          params: "",
+          expand: () => ok(m.default),
+        },
         {
           id: "place",
           text: "Put the returned containers at new prices.",
@@ -654,7 +736,12 @@ function decisionOptions(view: PlayerView, decision: OwnDecision): MenuOption[] 
     case "seizure": {
       const m = decision.moves;
       const options: MenuOption[] = [
-        { id: "default", text: "Seize the default containers.", params: "", expand: () => ok(m.default) },
+        {
+          id: "default",
+          text: "Seize the default containers.",
+          params: "",
+          expand: () => ok(m.default),
+        },
       ];
       const seen = new Set([JSON.stringify(m.default)]);
       for (const choice of m.choices) {
@@ -699,7 +786,9 @@ export function expandPick(menu: Menu, optionId: unknown, params: unknown): Expa
     );
   }
   const p: Params =
-    typeof params === "object" && params !== null && !Array.isArray(params) ? (params as Params) : {};
+    typeof params === "object" && params !== null && !Array.isArray(params)
+      ? (params as Params)
+      : {};
   try {
     return option.expand(p);
   } catch (error) {

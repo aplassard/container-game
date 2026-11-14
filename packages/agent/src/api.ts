@@ -89,7 +89,9 @@ export function createHttpApi(options: HttpApiOptions): ApiClient {
     } catch (error) {
       if (signal?.aborted) throw error;
       // Never include the URL's query or headers: the message is the cause's message only.
-      throw new TransientError(`${method} ${path.split("?")[0]} failed: ${error instanceof Error ? error.message : "network error"}`);
+      throw new TransientError(
+        `${method} ${path.split("?")[0]} failed: ${error instanceof Error ? error.message : "network error"}`,
+      );
     }
     let json: unknown = null;
     try {
@@ -97,28 +99,47 @@ export function createHttpApi(options: HttpApiOptions): ApiClient {
     } catch {
       json = null;
     }
-    if (response.status >= 500) throw new TransientError(`${method} ${path.split("?")[0]}: HTTP ${response.status}`);
-    if (response.status === 401) throw new FatalApiError(401, "the server refused this agent's token (401)");
+    if (response.status >= 500)
+      throw new TransientError(`${method} ${path.split("?")[0]}: HTTP ${response.status}`);
+    if (response.status === 401)
+      throw new FatalApiError(401, "the server refused this agent's token (401)");
     return { status: response.status, json };
   }
 
   return {
     async state(signal) {
       const { status, json } = await call("GET", "/api/state", undefined, 0, signal);
-      if (status !== 200 || !isObject(json) || !isObject(json.view) || !Array.isArray(json.decisions)) {
+      if (
+        status !== 200 ||
+        !isObject(json) ||
+        !isObject(json.view) ||
+        !Array.isArray(json.decisions)
+      ) {
         throw new TransientError(`GET /api/state: unexpected response (HTTP ${status})`);
       }
       return json as unknown as StateResponse;
     },
     async events(after, waitMs, signal) {
-      const { status, json } = await call("GET", `/api/events?after=${after}&waitMs=${waitMs}`, undefined, waitMs, signal);
+      const { status, json } = await call(
+        "GET",
+        `/api/events?after=${after}&waitMs=${waitMs}`,
+        undefined,
+        waitMs,
+        signal,
+      );
       if (status !== 200 || !isObject(json) || !Array.isArray(json.events)) {
         throw new TransientError(`GET /api/events: unexpected response (HTTP ${status})`);
       }
       return json as unknown as EventsResponse;
     },
     async submit(decisionId, choice, signal) {
-      const { status, json } = await call("POST", `/api/decisions/${decisionId}`, { choice }, 0, signal);
+      const { status, json } = await call(
+        "POST",
+        `/api/decisions/${decisionId}`,
+        { choice },
+        0,
+        signal,
+      );
       const s = isObject(json) ? json.status : undefined;
       if (status === 200 && s === "accepted") return json as unknown as SubmitResult;
       if (status === 200 && s === "already_resolved") return json as unknown as SubmitResult;
@@ -127,8 +148,11 @@ export function createHttpApi(options: HttpApiOptions): ApiClient {
         return { status: "rejected", reason };
       }
       if (status === 403) return { status: "not_owner" };
-      if (status === 400) throw new FatalApiError(400, `POST /api/decisions/${decisionId}: bad request`);
-      throw new TransientError(`POST /api/decisions/${decisionId}: unexpected response (HTTP ${status})`);
+      if (status === 400)
+        throw new FatalApiError(400, `POST /api/decisions/${decisionId}: bad request`);
+      throw new TransientError(
+        `POST /api/decisions/${decisionId}: unexpected response (HTTP ${status})`,
+      );
     },
   };
 }
@@ -163,7 +187,11 @@ export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
  */
 export async function withRetry<T>(
   fn: () => Promise<T>,
-  options: { signal?: AbortSignal; until?: number; onRetry?: (error: unknown, attempt: number) => void },
+  options: {
+    signal?: AbortSignal;
+    until?: number;
+    onRetry?: (error: unknown, attempt: number) => void;
+  },
 ): Promise<T> {
   for (let attempt = 0; ; attempt++) {
     try {

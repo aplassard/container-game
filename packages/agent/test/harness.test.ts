@@ -9,7 +9,7 @@ import { sleep } from "../src/api.js";
 import type { FauxResponder, FauxTurn } from "../src/durable.js";
 import { decisionIdOf, scriptedResponder } from "../src/faux.js";
 import { autoplayer, type InProcessAgent, startAgent, tempDir } from "./helpers.js";
-import { StubServer, type StubOptions } from "./stub-server.js";
+import { type StubOptions, StubServer } from "./stub-server.js";
 
 const AGENT = 1;
 let cleanup: (() => Promise<void>)[] = [];
@@ -22,7 +22,12 @@ afterEach(async () => {
 async function setup(
   respond: (loop: AgentLoop) => FauxResponder,
   options: Partial<StubOptions> & { settings?: Parameters<typeof startAgent>[0]["settings"] } = {},
-): Promise<{ stub: StubServer; agent: InProcessAgent; controller: AbortController; done: Promise<string> }> {
+): Promise<{
+  stub: StubServer;
+  agent: InProcessAgent;
+  controller: AbortController;
+  done: Promise<string>;
+}> {
   const stub = new StubServer({
     config: { players: 3, length: "short", seed: 5 },
     agentSeats: [AGENT],
@@ -58,7 +63,11 @@ async function until(check: () => boolean, ms = 20_000): Promise<void> {
 }
 
 /** Misbehaves on the first turn of each of the first `n` decisions, then plays properly. */
-function firstTurns(loop: AgentLoop, n: number, bad: (turn: FauxTurn) => ReturnType<FauxResponder>): FauxResponder {
+function firstTurns(
+  loop: AgentLoop,
+  n: number,
+  bad: (turn: FauxTurn) => ReturnType<FauxResponder>,
+): FauxResponder {
   const good = scriptedResponder(loop, 3);
   const seen = new Set<number>();
   return (turn) => {
@@ -98,7 +107,9 @@ describe("agent with faux models", () => {
   });
 
   it("no tool call first: the loop nudges with a second input and the model then moves", async () => {
-    const { stub, agent } = await setup((loop) => firstTurns(loop, 2, () => ({ kind: "text", text: "I think I will wait." })));
+    const { stub, agent } = await setup((loop) =>
+      firstTurns(loop, 2, () => ({ kind: "text", text: "I think I will wait." })),
+    );
     await until(() => agent.loop.records.filter((r) => r.attempts >= 2).length >= 2);
     const nudged = agent.loop.records.filter((r) => r.attempts >= 2);
     expect(nudged.every((r) => r.by === "model")).toBe(true);
@@ -109,7 +120,9 @@ describe("agent with faux models", () => {
     const { stub, agent } = await setup((loop) =>
       firstTurns(loop, 2, () => ({
         kind: "raw",
-        message: fauxAssistantMessage([fauxToolCall("choose", { opt: 7 } as never)], { stopReason: "toolUse" }),
+        message: fauxAssistantMessage([fauxToolCall("choose", { opt: 7 } as never)], {
+          stopReason: "toolUse",
+        }),
       })),
     );
     await until(() => agent.loop.records.filter((r) => r.by === "model").length >= 4);

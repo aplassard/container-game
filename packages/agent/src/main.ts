@@ -12,7 +12,10 @@ import { scriptedResponder } from "./faux.js";
 import { createLogger, type Logger } from "./log.js";
 import { systemPrompt } from "./prompt.js";
 
-function dieHook(dieAt: { point: DiePoint; n: number } | null, log: Logger): (point: DiePoint) => void {
+function dieHook(
+  dieAt: { point: DiePoint; n: number } | null,
+  log: Logger,
+): (point: DiePoint) => void {
   if (!dieAt) return () => {};
   let hits = 0;
   return (point) => {
@@ -93,7 +96,9 @@ async function main(): Promise<number> {
 main().then(
   (code) => process.exit(code),
   (error: unknown) => {
-    process.stderr.write(`${JSON.stringify({ level: "error", msg: "agent failed to start", error: error instanceof Error ? error.message : "unknown" })}\n`);
+    process.stderr.write(
+      `${JSON.stringify({ level: "error", msg: "agent failed to start", error: error instanceof Error ? error.message : "unknown" })}\n`,
+    );
     process.exit(1);
   },
 );
