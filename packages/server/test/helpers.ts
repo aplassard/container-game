@@ -28,8 +28,8 @@ import type {
 export { Rng };
 
 export const AGENT_MS = 90_000;
-/** A seed long enough that a string scan for it cannot hit by accident. */
-export const SECRET_SEED = 7_340_918_273_645;
+/** A seed long enough that a string scan for it cannot hit by accident; seat 0 starts (3 and 4 players). */
+export const SECRET_SEED = 7_340_918_273_650;
 
 const dirs: string[] = [];
 afterEach(() => {

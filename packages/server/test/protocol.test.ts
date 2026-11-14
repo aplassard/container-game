@@ -214,13 +214,18 @@ describe("obligation 3: one transaction per resolution", () => {
       clock.advance(AGENT_MS);
       expect(server.resolutionLog()).toEqual(log);
       server.close();
-      // The database holds exactly what memory held.
+      // The database held exactly what memory held; the reopened server re-armed the overdue
+      // deadline and fired it at once, which is the only new resolution.
       const reopened = GameServer.open(path, { clock: clock });
-      expect(reopened.resolutionLog()).toEqual(log);
-      expect(reopened.submit(open.seat, open.decision.id, choice).status).toBe(
-        // The reopened server re-armed the overdue deadline and fired it at once.
-        "already_resolved",
-      );
+      const after = reopened.resolutionLog();
+      expect(after.slice(0, log.length)).toEqual(log);
+      expect(after.slice(log.length)).toMatchObject([
+        { decisionId: open.decision.id, by: "timeout" },
+      ]);
+      expect(reopened.submit(open.seat, open.decision.id, choice)).toMatchObject({
+        status: "already_resolved",
+        resolution: { by: "timeout" },
+      });
       reopened.close();
     });
   }
