@@ -20,13 +20,16 @@
 
 import {
   type BankPlacementChoice,
+  type BankPlacementMoves,
   bankPlacementMoves,
   type CallBankMoves,
   type Choice,
   type Color,
   type ColorCounts,
   createGame,
+  type Decision,
   type DeliveryBidChoice,
+  type DeliveryBidMoves,
   deliveryBidMoves,
   emptyCounts,
   type GameConfig,
@@ -34,16 +37,22 @@ import {
   type LotOffer,
   legalMoves,
   loansNeededFor,
+  type OwnDecision,
+  type PlayerState,
   type PrngState,
   type ReturnPlacementChoice,
+  type ReturnPlacementMoves,
   type RunoffBidChoice,
+  type RunoffBidMoves,
   randomInt,
   resolve,
   returnPlacementMoves,
   runoffBidMoves,
   type SealedBidMoves,
   type SeizureChoice,
+  type SeizureMoves,
   type SellerChoice,
+  type SellerMoves,
   type SellerOffer,
   seedPrng,
   seizureMoves,
@@ -173,10 +182,29 @@ function withLoans(loans: number): { loans?: number } {
 
 type Candidate = [weight: number, make: () => TurnChoice];
 
-function candidates(state: GameState, moves: TurnMoves, rng: Rng): Candidate[] {
-  const me = state.players[moves.player];
-  if (!me) throw new Error("no active player");
-  const borrower = rng.loans && isBorrower(state, moves.player);
+/**
+ * What the random player knows about its own seat besides the moves: its board (from the state, or
+ * from its view), whether it plays as a borrower, and whether this is the game-end turn.
+ */
+export interface Seat {
+  me: Pick<PlayerState, "factoryLots" | "harborLots" | "ship">;
+  borrower: boolean;
+  gameEndTriggered: boolean;
+}
+
+function seatOf(state: GameState, player: number): Seat {
+  const me = state.players[player];
+  if (!me) throw new Error(`no player ${player}`);
+  return {
+    me,
+    borrower: isBorrower(state, player),
+    gameEndTriggered: state.turn.gameEndTriggered,
+  };
+}
+
+function candidates(seat: Seat, moves: TurnMoves, rng: Rng): Candidate[] {
+  const { me } = seat;
+  const borrower = rng.loans && seat.borrower;
   // Weight 0 drops a candidate.
   const lend = (weight: number): number => (rng.loans ? weight : 0);
   const list: Candidate[] = [[moves.actionsLeft === 0 ? 100 : 3, () => ({ kind: "endTurn" })]];
@@ -293,7 +321,7 @@ function candidates(state: GameState, moves: TurnMoves, rng: Rng): Candidate[] {
   const leave = me.ship.location === "island" ? 30 : cargo > 0 ? 8 + 4 * cargo : 6;
   if (sail?.ocean) list.push([leave, () => ({ kind: "sail", to: "ocean" })]);
   // In the game-end turn a last delivery is worth a lot (R-RULE-15): take it when it is there.
-  const lastChance = state.turn.gameEndTriggered ? 200 : 0;
+  const lastChance = seat.gameEndTriggered ? 200 : 0;
   if (sail?.island) {
     list.push([15 + 10 * cargo + lastChance, () => ({ kind: "sail", to: "island" })]);
   }
@@ -391,13 +419,7 @@ function shuffleInPlace<T>(rng: Rng, items: T[]): void {
 }
 
 /** A random re-placement of the returned containers within their districts (pg. 13). */
-function randomReturnPlacement(
-  state: GameState,
-  decisionId: number,
-  rng: Rng,
-): ReturnPlacementChoice {
-  const moves = returnPlacementMoves(state, decisionId);
-  if (!moves) throw new Error(`decision ${decisionId} is not a returnPlacement decision`);
+function randomReturnPlacement(moves: ReturnPlacementMoves, rng: Rng): ReturnPlacementChoice {
   if (rng.chance(20)) return moves.default;
   return {
     kind: "returnPlacement",
@@ -409,9 +431,7 @@ function randomReturnPlacement(
 }
 
 /** A random order of the paid colours (pg. 15). */
-function randomBankPlacement(state: GameState, decisionId: number, rng: Rng): BankPlacementChoice {
-  const moves = bankPlacementMoves(state, decisionId);
-  if (!moves) throw new Error(`decision ${decisionId} is not a bankPlacement decision`);
+function randomBankPlacement(moves: BankPlacementMoves, rng: Rng): BankPlacementChoice {
   if (rng.chance(20)) return moves.default;
   const order = [...moves.default.paymentOrder];
   shuffleInPlace(rng, order);
@@ -419,9 +439,7 @@ function randomBankPlacement(state: GameState, decisionId: number, rng: Rng): Ba
 }
 
 /** A random legal choice for an open seizure decision: the timeout default a fifth of the time. */
-function randomSeizureChoice(state: GameState, decisionId: number, rng: Rng): SeizureChoice {
-  const moves = seizureMoves(state, decisionId);
-  if (!moves) throw new Error(`decision ${decisionId} is not a seizure decision`);
+function randomSeizureChoice(moves: SeizureMoves, rng: Rng): SeizureChoice {
   return rng.chance(20) ? moves.default : rng.pick(moves.choices);
 }
 
@@ -443,38 +461,17 @@ function randomSealed(rng: Rng, moves: SealedBidMoves): { amount: number; loans?
   return { amount, ...withLoans(needed + extra) };
 }
 
-function randomDeliveryBid(
-  state: GameState,
-  decisionId: number,
-  player: number,
-  rng: Rng,
-): DeliveryBidChoice {
-  const moves = deliveryBidMoves(state, decisionId, player);
-  if (!moves) throw new Error(`decision ${decisionId} is not ${player}'s deliveryBid decision`);
+function randomDeliveryBid(moves: DeliveryBidMoves, rng: Rng): DeliveryBidChoice {
   if (rng.chance(15)) return moves.default;
   return { kind: "deliveryBid", ...randomSealed(rng, moves) };
 }
 
-function randomRunoffBid(
-  state: GameState,
-  decisionId: number,
-  player: number,
-  rng: Rng,
-): RunoffBidChoice {
-  const moves = runoffBidMoves(state, decisionId, player);
-  if (!moves) throw new Error(`decision ${decisionId} is not ${player}'s runoffBid decision`);
+function randomRunoffBid(moves: RunoffBidMoves, rng: Rng): RunoffBidChoice {
   if (rng.chance(15)) return moves.default;
   return { kind: "runoffBid", ...randomSealed(rng, moves) };
 }
 
-function randomSellerChoice(
-  state: GameState,
-  decisionId: number,
-  player: number,
-  rng: Rng,
-): SellerChoice {
-  const moves = sellerMoves(state, decisionId, player);
-  if (!moves) throw new Error(`decision ${decisionId} is not ${player}'s sellerDecision`);
+function randomSellerChoice(moves: SellerMoves, rng: Rng): SellerChoice {
   if (rng.chance(15)) return moves.default;
   const { buyout } = moves;
   if (buyout && rng.chance(buyout.loansNeeded > 0 ? (rng.loans ? 50 : 0) : 30)) {
@@ -489,6 +486,53 @@ function randomSellerChoice(
   return { kind: "seller", action: "accept", ...loan };
 }
 
+/** The moves of the open decision `decision`, from the engine's helpers (as a view lists them). */
+function movesOf(state: GameState, decision: Decision): OwnDecision {
+  const missing = (): never => {
+    throw new Error(`no moves for decision ${decision.id} (${decision.kind})`);
+  };
+  const { id, player } = decision;
+  switch (decision.kind) {
+    case "turn":
+      return { id, kind: "turn", moves: legalMoves(state, id) ?? missing() };
+    case "deliveryBid":
+      return { id, kind: "deliveryBid", moves: deliveryBidMoves(state, id, player) ?? missing() };
+    case "runoffBid":
+      return { id, kind: "runoffBid", moves: runoffBidMoves(state, id, player) ?? missing() };
+    case "sellerDecision":
+      return { id, kind: "sellerDecision", moves: sellerMoves(state, id, player) ?? missing() };
+    case "seizure":
+      return { id, kind: "seizure", moves: seizureMoves(state, id) ?? missing() };
+    case "returnPlacement":
+      return { id, kind: "returnPlacement", moves: returnPlacementMoves(state, id) ?? missing() };
+    case "bankPlacement":
+      return { id, kind: "bankPlacement", moves: bankPlacementMoves(state, id) ?? missing() };
+  }
+}
+
+/**
+ * A random legal choice for one open decision, from its moves and the seat's own board only: what
+ * a client has in its view. The state-driven and the view-driven players share it.
+ */
+export function chooseFor(decision: OwnDecision, seat: Seat, rng: Rng): Choice {
+  switch (decision.kind) {
+    case "deliveryBid":
+      return randomDeliveryBid(decision.moves, rng);
+    case "runoffBid":
+      return randomRunoffBid(decision.moves, rng);
+    case "sellerDecision":
+      return randomSellerChoice(decision.moves, rng);
+    case "seizure":
+      return randomSeizureChoice(decision.moves, rng);
+    case "returnPlacement":
+      return randomReturnPlacement(decision.moves, rng);
+    case "bankPlacement":
+      return randomBankPlacement(decision.moves, rng);
+    case "turn":
+      return randomTurnMove(seat, decision.moves, rng);
+  }
+}
+
 /**
  * A random legal choice for a random open decision (a turn move or an out-of-turn choice). Only
  * a delivery auction opens several decisions at once.
@@ -496,31 +540,20 @@ function randomSellerChoice(
 export function randomChoice(state: GameState, rng: Rng): { decisionId: number; choice: Choice } {
   const decision =
     state.openDecisions.length > 1 ? rng.pick(state.openDecisions) : state.openDecisions[0];
-  switch (decision?.kind) {
-    case "deliveryBid":
-      return {
-        decisionId: decision.id,
-        choice: randomDeliveryBid(state, decision.id, decision.player, rng),
-      };
-    case "runoffBid":
-      return {
-        decisionId: decision.id,
-        choice: randomRunoffBid(state, decision.id, decision.player, rng),
-      };
-    case "sellerDecision":
-      return {
-        decisionId: decision.id,
-        choice: randomSellerChoice(state, decision.id, decision.player, rng),
-      };
-    case "seizure":
-      return { decisionId: decision.id, choice: randomSeizureChoice(state, decision.id, rng) };
-    case "returnPlacement":
-      return { decisionId: decision.id, choice: randomReturnPlacement(state, decision.id, rng) };
-    case "bankPlacement":
-      return { decisionId: decision.id, choice: randomBankPlacement(state, decision.id, rng) };
-    default:
-      return randomTurnChoice(state, rng);
+  if (!decision) throw new Error("no open decision");
+  const choice = chooseFor(movesOf(state, decision), seatOf(state, decision.player), rng);
+  return { decisionId: decision.id, choice };
+}
+
+function randomTurnMove(seat: Seat, moves: TurnMoves, rng: Rng): TurnChoice {
+  const list = candidates(seat, moves, rng).filter(([weight]) => weight > 0);
+  const total = list.reduce((sum, [w]) => sum + w, 0);
+  let roll = rng.int(total);
+  for (const [weight, make] of list) {
+    if (roll < weight) return make();
+    roll -= weight;
   }
+  throw new Error("unreachable");
 }
 
 /** A random legal choice for the open turn decision. */
@@ -532,22 +565,18 @@ export function randomTurnChoice(
   if (!decision) throw new Error("no open decision");
   const moves = legalMoves(state, decision.id);
   if (!moves) throw new Error(`decision ${decision.id} is not a turn decision`);
-  const list = candidates(state, moves, rng).filter(([weight]) => weight > 0);
-  const total = list.reduce((sum, [w]) => sum + w, 0);
-  let roll = rng.int(total);
-  for (const [weight, make] of list) {
-    if (roll < weight) return { decisionId: decision.id, choice: make() };
-    roll -= weight;
-  }
-  throw new Error("unreachable");
+  return {
+    decisionId: decision.id,
+    choice: randomTurnMove(seatOf(state, decision.player), moves, rng),
+  };
 }
 
 /** One random choice for every move kind legalMoves offers (one per candidate), for consistency checks. */
 export function everyCandidateChoice(state: GameState, rng: Rng): TurnChoice[] {
   const [decision] = state.openDecisions;
   const moves = decision && legalMoves(state, decision.id);
-  if (!moves) return [];
-  return candidates(state, moves, rng)
+  if (!decision || !moves) return [];
+  return candidates(seatOf(state, decision.player), moves, rng)
     .filter(([weight]) => weight > 0)
     .map(([, make]) => make());
 }

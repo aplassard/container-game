@@ -7,7 +7,10 @@ import {
   fixture,
   giveCargo,
   giveFactoryLots,
+  giveHarborLots,
+  giveHolding,
   giveScoring,
+  harbor,
   setCash,
 } from "./fixtures.js";
 
@@ -49,10 +52,19 @@ describe("the dead economy predicate (R-RULE-36)", () => {
     expect(deadEconomy(oneDollar)).toBe(false);
     expect(deadForNonBorrowingDriver(oneDollar)).toBe(false);
 
-    const container = dead();
-    giveCargo(container, 0, { blue: 1 });
-    expect(deadEconomy(container)).toBe(false);
-    expect(deadForNonBorrowingDriver(container)).toBe(false);
+    // A container in any board location outside the scoring area keeps the economy alive.
+    const placements: ((s: GameState) => void)[] = [
+      (s) => giveCargo(s, 0, { blue: 1 }),
+      (s) => giveHolding(s, 1, { white: 1 }),
+      (s) => giveFactoryLots(s, 2, factory({ 3: { red: 1 } })),
+      (s) => giveHarborLots(s, 0, harbor({ 4: { yellow: 1 } })),
+    ];
+    for (const place of placements) {
+      const container = dead();
+      place(container);
+      expect(deadEconomy(container)).toBe(false);
+      expect(deadForNonBorrowingDriver(container)).toBe(false);
+    }
 
     const delivering = dead();
     delivering.delivery = {

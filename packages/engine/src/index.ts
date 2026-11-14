@@ -60,3 +60,17 @@ export {
 } from "./scoring.js";
 export { createGame, validateConfig } from "./setup.js";
 export type * from "./types.js";
+export {
+  type DeliveryBidderView,
+  type DeliveryView,
+  eventsFor,
+  type OtherDecision,
+  type OwnDecision,
+  type PlayerView,
+  type PlayerViewBase,
+  type PublicPlayer,
+  type PublicSupply,
+  viewFor,
+  visibleTo,
+  type YouView,
+} from "./views.js";
