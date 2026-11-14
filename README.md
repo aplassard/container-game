@@ -16,6 +16,7 @@ npm run typecheck   # tsc, strict
 npm run lint        # Biome lint + format check (npm run format to fix formatting)
 npm run build       # emit packages/*/dist (other packages import the engine from there)
 npm test            # vitest unit and property tests
+FC_NUM_RUNS=1000 FC_SEED=1 npm test -w packages/engine -- full-games   # more random full games
 ```
 
 ## Model checking
