@@ -1,0 +1,263 @@
+// An in-test game server implementing the agent-facing API (S/API-CONTRACT.md / docs/API.md) over
+// the REAL engine: bearer tokens per seat, per-seat views, long-polled events filtered by
+// visibility, POST /api/decisions/:id with the contract's check order (ownership, already resolved,
+// legality, apply) and dedupe by decision id, deadlines that apply the engine default "by timeout".
+// It records every submission so tests can assert at-most-once acceptance per decision.
+
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import {
+  type Choice,
+  createGame,
+  type Decision,
+  defaultChoice,
+  type GameConfig,
+  type GameEvent,
+  type GameState,
+  resolve,
+  validate,
+  viewFor,
+  visibleTo,
+} from "@container/engine";
+
+export interface Submission {
+  decisionId: number;
+  seat: number;
+  status: "accepted" | "already_resolved" | "rejected" | "not_owner";
+  at: number;
+}
+
+interface Resolution {
+  owner: number;
+  choice: Choice;
+  by: "player" | "timeout";
+}
+
+export interface StubOptions {
+  config: GameConfig;
+  /** Seats driven from outside (agents); the others are played by `autoplay`. */
+  agentSeats: number[];
+  deadlineMs: number;
+  /** Plays a non-agent seat's decision (in-process), or null to leave it open. */
+  autoplay?: ((state: GameState, decision: Decision) => Choice | null) | undefined;
+  autoplayDelayMs?: number;
+  /** Called before a submission is handled; a test can resolve the decision by timeout here. */
+  beforeSubmit?: (decisionId: number, seat: number) => void;
+}
+
+export class StubServer {
+  state: GameState;
+  readonly tokens: string[];
+  readonly submissions: Submission[] = [];
+  readonly resolutions = new Map<number, Resolution>();
+  private readonly owners = new Map<number, number>();
+  private readonly openedAt = new Map<number, number>();
+  private readonly events: (GameEvent & { seq: number; at: string })[] = [];
+  private seq = 0;
+  private server: Server | null = null;
+  private port = 0;
+  private readonly timers = new Map<number, NodeJS.Timeout>();
+  private waiters: (() => void)[] = [];
+  private autoplayTimer: NodeJS.Timeout | null = null;
+  private stopped = false;
+
+  constructor(readonly options: StubOptions) {
+    this.state = createGame(options.config);
+    this.tokens = Array.from({ length: options.config.players }, (_, i) => `tok-${i}-${Math.random().toString(36).slice(2)}`);
+    this.trackOpened();
+  }
+
+  get url(): string {
+    return `http://127.0.0.1:${this.port}`;
+  }
+
+  async start(): Promise<void> {
+    this.stopped = false;
+    const server = createServer((req, res) => {
+      this.handle(req, res).catch(() => {
+        if (!res.headersSent) res.writeHead(500).end();
+      });
+    });
+    await new Promise<void>((done) => server.listen(this.port, "127.0.0.1", () => done()));
+    this.port = (server.address() as AddressInfo).port;
+    this.server = server;
+    // Re-arm deadlines (overdue ones fire at once), as the real server does on boot.
+    for (const d of this.state.openDecisions) this.arm(d);
+    this.scheduleAutoplay();
+  }
+
+  /** Stops listening and every timer (a server crash); `start()` brings it back on the same port. */
+  async stop(): Promise<void> {
+    this.stopped = true;
+    for (const t of this.timers.values()) clearTimeout(t);
+    this.timers.clear();
+    if (this.autoplayTimer) clearTimeout(this.autoplayTimer);
+    const server = this.server;
+    this.server = null;
+    for (const w of this.waiters) w();
+    this.waiters = [];
+    if (server) {
+      server.closeAllConnections();
+      await new Promise<void>((done) => server.close(() => done()));
+    }
+  }
+
+  acceptedFor(decisionId: number): Submission[] {
+    return this.submissions.filter((s) => s.decisionId === decisionId && s.status === "accepted");
+  }
+
+  /** Resolves an open decision by timeout now (as if its deadline passed). */
+  timeout(decisionId: number): boolean {
+    const decision = this.state.openDecisions.find((d) => d.id === decisionId);
+    if (!decision) return false;
+    this.apply(decision, defaultChoice(this.state, decisionId), "timeout");
+    return true;
+  }
+
+  private trackOpened(): void {
+    const now = Date.now();
+    for (const d of this.state.openDecisions) {
+      if (!this.owners.has(d.id)) {
+        this.owners.set(d.id, d.player);
+        this.openedAt.set(d.id, now);
+        if (this.server) this.arm(d);
+      }
+    }
+  }
+
+  private deadlineOf(id: number): number | null {
+    const owner = this.owners.get(id);
+    if (owner === undefined || !this.options.agentSeats.includes(owner)) return null;
+    return (this.openedAt.get(id) ?? Date.now()) + this.options.deadlineMs;
+  }
+
+  private arm(d: Decision): void {
+    const at = this.deadlineOf(d.id);
+    if (at === null || this.timers.has(d.id)) return;
+    const timer = setTimeout(() => {
+      this.timers.delete(d.id);
+      // Compare-and-set: only if still open.
+      if (!this.stopped) this.timeout(d.id);
+    }, Math.max(0, at - Date.now()));
+    this.timers.set(d.id, timer);
+  }
+
+  private apply(decision: Decision, choice: Choice, by: "player" | "timeout"): void {
+    const result = resolve(this.state, decision.id, choice);
+    this.state = result.state;
+    this.resolutions.set(decision.id, { owner: decision.player, choice, by });
+    const t = this.timers.get(decision.id);
+    if (t) clearTimeout(t);
+    this.timers.delete(decision.id);
+    const at = new Date().toISOString();
+    for (const e of result.events) this.events.push({ ...e, seq: ++this.seq, at });
+    this.trackOpened();
+    const waiters = this.waiters;
+    this.waiters = [];
+    for (const w of waiters) w();
+    this.scheduleAutoplay();
+  }
+
+  private scheduleAutoplay(): void {
+    const autoplay = this.options.autoplay;
+    if (!autoplay || this.stopped || this.autoplayTimer) return;
+    this.autoplayTimer = setTimeout(() => {
+      this.autoplayTimer = null;
+      if (this.stopped) return;
+      const d = this.state.openDecisions.find((x) => !this.options.agentSeats.includes(x.player));
+      if (!d) return;
+      const choice = autoplay(this.state, d);
+      if (choice) this.apply(d, choice, "player");
+    }, this.options.autoplayDelayMs ?? 0);
+  }
+
+  private seatOf(req: IncomingMessage): number | null {
+    const auth = req.headers.authorization ?? "";
+    const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
+    const seat = this.tokens.indexOf(token);
+    return seat >= 0 ? seat : null;
+  }
+
+  private send(res: ServerResponse, status: number, body: unknown): void {
+    res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
+  }
+
+  private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const url = new URL(req.url ?? "/", "http://stub");
+    if (url.pathname === "/api/health") return this.send(res, 200, { ok: true });
+    const seat = this.seatOf(req);
+    if (seat === null) return this.send(res, 401, { error: "unauthorized" });
+    if (req.method === "GET" && url.pathname === "/api/state") {
+      const view = viewFor(this.state, seat);
+      const decisions = view.decisions.map((d) => {
+        const at = this.deadlineOf(d.id);
+        return { ...d, deadline: at === null ? null : new Date(at).toISOString() };
+      });
+      return this.send(res, 200, {
+        gameId: "stub",
+        you: seat,
+        seats: this.tokens.map((_, i) => ({ seat: i, name: `P${i}`, kind: this.options.agentSeats.includes(i) ? "agent" : "human" })),
+        seq: this.seq,
+        phase: this.state.phase,
+        view,
+        decisions,
+        ...(view.phase === "finished" ? { scores: view.scores } : {}),
+      });
+    }
+    if (req.method === "GET" && url.pathname === "/api/events") {
+      const after = Number(url.searchParams.get("after") ?? 0);
+      const waitMs = Math.min(25_000, Number(url.searchParams.get("waitMs") ?? 0));
+      const visible = (): (GameEvent & { seq: number })[] => this.events.filter((e) => e.seq > after && visibleTo(e, seat));
+      if (visible().length === 0 && waitMs > 0 && !this.stopped) {
+        await new Promise<void>((done) => {
+          const timer = setTimeout(done, waitMs);
+          this.waiters.push(() => {
+            clearTimeout(timer);
+            done();
+          });
+        });
+      }
+      const events = visible();
+      const mark = events.length > 0 ? (events[events.length - 1]?.seq ?? after) : after;
+      return this.send(res, 200, { events, seq: mark });
+    }
+    const match = /^\/api\/decisions\/(\d+)$/.exec(url.pathname);
+    if (req.method === "POST" && match) {
+      const id = Number(match[1]);
+      let body: unknown;
+      try {
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) chunks.push(chunk as Buffer);
+        body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      } catch {
+        return this.send(res, 400, { error: "malformed JSON" });
+      }
+      this.options.beforeSubmit?.(id, seat);
+      const record = (status: Submission["status"]): void => {
+        this.submissions.push({ decisionId: id, seat, status, at: Date.now() });
+      };
+      const owner = this.owners.get(id);
+      if (owner !== seat) {
+        record("not_owner");
+        return this.send(res, 403, { status: "not_owner" });
+      }
+      const stored = this.resolutions.get(id);
+      if (stored) {
+        record("already_resolved");
+        return this.send(res, 200, { status: "already_resolved", resolution: { choice: stored.choice, by: stored.by } });
+      }
+      const choice = typeof body === "object" && body !== null ? (body as { choice?: unknown }).choice : undefined;
+      const v = validate(this.state, id, choice);
+      if (!v.ok) {
+        record("rejected");
+        return this.send(res, 422, { status: "rejected", reason: v.reason });
+      }
+      const decision = this.state.openDecisions.find((d) => d.id === id);
+      if (!decision) return this.send(res, 500, {});
+      this.apply(decision, choice as Choice, "player");
+      record("accepted");
+      return this.send(res, 200, { status: "accepted", seq: this.seq });
+    }
+    return this.send(res, 404, { error: "not found" });
+  }
+}
