@@ -227,7 +227,7 @@ function checkEvents(
 ) {
   const decision = before.openDecisions.find((d) => d.id === decisionId);
   for (const p of before.players.map((x) => x.id)) {
-    const visible = eventsFor(events, p);
+    const visible = eventsFor(before, events, p);
     assert(
       visible.length === events.filter((e) => visibleTo(e, p)).length,
       `${where}: eventsFor and visibleTo disagree`,
