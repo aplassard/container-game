@@ -1,0 +1,255 @@
+// The in-browser demo client: the engine runs in the page and simple bots play the other seats.
+// It serves exactly what the server would — `viewFor` and `eventsFor` for the human seat — so
+// the UI is developed against the redacted shapes. Demo / dev / test only; never used by the
+// real launcher.
+
+import {
+  type Choice,
+  createGame,
+  type Decision,
+  eventsFor,
+  type GameConfig,
+  type GameLength,
+  type GameState,
+  type PlayerCount,
+  type PlayerId,
+  resolve,
+  validate,
+  viewFor,
+} from "@container/engine";
+import type {
+  EventsPage,
+  GameClient,
+  OpenDecision,
+  SeatInfo,
+  SeqEvent,
+  StateSnapshot,
+  SubmitResult,
+} from "../client/api.js";
+import { botChoice } from "./bot.js";
+import { Rng } from "./rng.js";
+
+export const BOT_NAMES = ["Marlow", "Odessa", "Kestrel", "Bramble", "Tamsin"] as const;
+
+export interface LocalClientOptions {
+  seed: number;
+  players: PlayerCount;
+  length?: GameLength;
+  /** The seat the page plays as. */
+  human?: PlayerId;
+  /** When true the human seat is played by a bot too (spectating / auto-pass). */
+  autoplayHuman?: boolean;
+  /** Pause before each bot move, in ms. 0 plays as fast as possible (still asynchronously). */
+  botDelayMs?: number;
+  /** Seconds a bot "has" for a decision, for the deadline display. */
+  botDeadlineMs?: number;
+  /** Injected clock for tests. */
+  now?: () => number;
+}
+
+type Waiter = () => void;
+
+export class LocalClient implements GameClient {
+  readonly mode = "demo" as const;
+  readonly human: PlayerId;
+  private state: GameState;
+  private readonly log: SeqEvent[] = [];
+  private readonly rng: Rng;
+  private waiters = new Set<Waiter>();
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private closed = false;
+  private botDelayMs: number;
+  private autoplay: boolean;
+  private readonly seats: SeatInfo[];
+  private readonly now: () => number;
+  private readonly botDeadlineMs: number;
+  private readonly opened = new Map<number, number>();
+  private readonly listeners = new Set<() => void>();
+
+  constructor(options: LocalClientOptions) {
+    const config: GameConfig = {
+      players: options.players,
+      length: options.length ?? "short",
+      seed: options.seed,
+    };
+    this.state = createGame(config);
+    this.human = options.human ?? 0;
+    this.autoplay = options.autoplayHuman ?? false;
+    this.botDelayMs = options.botDelayMs ?? 700;
+    this.botDeadlineMs = options.botDeadlineMs ?? 90_000;
+    this.now = options.now ?? (() => Date.now());
+    this.rng = new Rng(options.seed ^ 0x5eed);
+    this.seats = this.state.players.map((p) => ({
+      seat: p.id,
+      name: p.id === this.human ? "You" : (BOT_NAMES[p.id] ?? `Bot ${p.id}`),
+      kind: p.id === this.human ? "human" : "agent",
+    }));
+    this.markOpened();
+    this.schedule();
+  }
+
+  /** Whether the human seat is currently auto-played. */
+  get autoplaying(): boolean {
+    return this.autoplay;
+  }
+
+  get delay(): number {
+    return this.botDelayMs;
+  }
+
+  setBotDelay(ms: number): void {
+    this.botDelayMs = Math.max(0, ms);
+    this.reschedule();
+  }
+
+  setAutoplay(on: boolean): void {
+    this.autoplay = on;
+    this.reschedule();
+    this.emitChange();
+  }
+
+  /** Notified when demo settings change (for the demo controls). */
+  onChange(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  private emitChange(): void {
+    for (const l of this.listeners) l();
+  }
+
+  get finished(): boolean {
+    return this.state.phase === "finished";
+  }
+
+  private visible(): SeqEvent[] {
+    return eventsFor(this.state, this.log, this.human) as SeqEvent[];
+  }
+
+  private highWater(): number {
+    const visible = this.visible();
+    return visible.length > 0 ? (visible[visible.length - 1]?.seq ?? 0) : 0;
+  }
+
+  private markOpened(): void {
+    for (const d of this.state.openDecisions) {
+      if (!this.opened.has(d.id)) this.opened.set(d.id, this.now());
+    }
+  }
+
+  async getState(): Promise<StateSnapshot> {
+    const view = viewFor(this.state, this.human);
+    const decisions: OpenDecision[] = view.decisions.map((d) => ({
+      ...d,
+      deadline: null,
+    }));
+    const snapshot: StateSnapshot = {
+      gameId: `demo-${this.state.config.seed}`,
+      you: this.human,
+      seats: this.seats.map((s) => ({ ...s })),
+      seq: this.highWater(),
+      phase: this.state.phase,
+      view,
+      decisions,
+    };
+    if (view.phase === "finished") snapshot.scores = view.scores;
+    return structuredClone(snapshot);
+  }
+
+  /** When a bot's open decision would time out (demo display only). */
+  deadlineOf(decisionId: number): string | null {
+    const at = this.opened.get(decisionId);
+    return at === undefined ? null : new Date(at + this.botDeadlineMs).toISOString();
+  }
+
+  async getEvents(after: number, waitMs: number, signal?: AbortSignal): Promise<EventsPage> {
+    const page = (): EventsPage => {
+      const events = this.visible().filter((e) => e.seq > after);
+      return { events: structuredClone(events), seq: this.highWater() };
+    };
+    const first = page();
+    if (first.events.length > 0 || waitMs <= 0 || this.closed) return first;
+    return new Promise<EventsPage>((resolvePage) => {
+      let timeout: ReturnType<typeof setTimeout> | null = null;
+      const done = () => {
+        if (timeout) clearTimeout(timeout);
+        this.waiters.delete(check);
+        signal?.removeEventListener("abort", done);
+        resolvePage(page());
+      };
+      const check = () => {
+        if (page().events.length > 0) done();
+      };
+      this.waiters.add(check);
+      timeout = setTimeout(done, waitMs);
+      signal?.addEventListener("abort", done);
+    });
+  }
+
+  private apply(decision: Decision, choice: Choice): void {
+    const { state, events } = resolve(this.state, decision.id, choice);
+    this.state = state;
+    const at = new Date(this.now()).toISOString();
+    for (const event of events) {
+      this.log.push({ ...event, seq: this.log.length + 1, at });
+    }
+    this.markOpened();
+    for (const w of [...this.waiters]) w();
+  }
+
+  async submit(decisionId: number, choice: Choice): Promise<SubmitResult> {
+    const decision = this.state.openDecisions.find((d) => d.id === decisionId);
+    if (!decision || decision.player !== this.human) {
+      // Unknown, resolved or someone else's: as the server, never reveal which.
+      return { status: "not_owner" };
+    }
+    const check = validate(this.state, decisionId, choice);
+    if (!check.ok) return { status: "rejected", reason: check.reason };
+    this.apply(decision, choice);
+    this.reschedule();
+    return { status: "accepted", seq: this.highWater() };
+  }
+
+  /** The next decision a bot should take, if any. */
+  private nextBotDecision(): Decision | null {
+    const open = this.state.openDecisions.filter(
+      (d) => d.player !== this.human || this.autoplay,
+    );
+    if (open.length === 0) return null;
+    return open[this.rng.int(open.length)] ?? null;
+  }
+
+  private reschedule(): void {
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+    this.schedule();
+  }
+
+  private schedule(): void {
+    if (this.closed || this.timer || this.state.phase === "finished") return;
+    if (!this.nextBotDecision()) return;
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      this.step();
+      this.schedule();
+    }, this.botDelayMs);
+  }
+
+  /** Plays one bot decision now. Returns false when no bot decision is open. */
+  step(): boolean {
+    const decision = this.nextBotDecision();
+    if (!decision) return false;
+    const view = viewFor(this.state, decision.player);
+    const own = view.decisions.find((d) => d.id === decision.id);
+    if (!own) throw new Error(`no moves for decision ${decision.id}`);
+    this.apply(decision, botChoice(view, own, this.rng));
+    return true;
+  }
+
+  close(): void {
+    this.closed = true;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+    for (const w of [...this.waiters]) w();
+  }
+}
