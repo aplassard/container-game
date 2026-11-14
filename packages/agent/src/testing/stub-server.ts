@@ -1,4 +1,4 @@
-// An in-test game server implementing the agent-facing API (S/API-CONTRACT.md / docs/API.md) over
+// A test and smoke-test game server (not the real server: no persistence, no web UI) implementing the agent-facing API (S/API-CONTRACT.md / docs/API.md) over
 // the REAL engine: bearer tokens per seat, per-seat views, long-polled events filtered by
 // visibility, POST /api/decisions/:id with the contract's check order (ownership, already resolved,
 // legality, apply) and dedupe by decision id, deadlines that apply the engine default "by timeout".

@@ -1,33 +1,18 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type Choice, type Decision, type GameState, viewFor } from "@container/engine";
 import { AgentLoop, type AgentSettings, DEFAULT_SETTINGS } from "../src/agent.js";
 import { createHttpApi } from "../src/api.js";
 import { Brain, type FauxResponder } from "../src/durable.js";
 import { scriptedResponder } from "../src/faux.js";
 import { createLogger, type Logger, silentLogger } from "../src/log.js";
-import { buildMenu, expandPick } from "../src/options.js";
-import { Rng, scriptedPick } from "../src/policy.js";
 import { systemPrompt } from "../src/prompt.js";
 
 export function tempDir(prefix = "agent-test-"): string {
   return mkdtempSync(join(tmpdir(), prefix));
 }
 
-/** A scripted player for the stub's non-agent seats, through the options layer. */
-export function autoplayer(seed: number): (state: GameState, decision: Decision) => Choice {
-  const rng = new Rng(seed);
-  return (state, decision) => {
-    const view = viewFor(state, decision.player);
-    const own = view.decisions.find((d) => d.id === decision.id);
-    if (!own) throw new Error("no own decision");
-    const menu = buildMenu(view, own);
-    const pick = scriptedPick(view, own, menu, rng);
-    const e = expandPick(menu, pick.option, pick.params);
-    return e.ok ? e.choice : menu.fallback;
-  };
-}
+export { autoplayer } from "../src/testing/autoplay.js";
 
 export interface InProcessAgent {
   loop: AgentLoop;

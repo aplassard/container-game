@@ -11,8 +11,8 @@ import { decisionIdOf } from "../src/faux.js";
 import { createLogger, redact, silentLogger } from "../src/log.js";
 import { buildMenu, expandPick, intParam } from "../src/options.js";
 import { decisionPrompt, systemPrompt } from "../src/prompt.js";
+import { StubServer } from "../src/testing/stub-server.js";
 import { autoplayer } from "./helpers.js";
-import { StubServer } from "./stub-server.js";
 
 let stubs: StubServer[] = [];
 afterEach(async () => {

@@ -10,8 +10,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { sleep } from "../src/api.js";
+import { StubServer } from "../src/testing/stub-server.js";
 import { autoplayer, tempDir } from "./helpers.js";
-import { StubServer } from "./stub-server.js";
 
 const PACKAGE = fileURLToPath(new URL("..", import.meta.url));
 const MAIN = join(PACKAGE, "dist", "main.js");

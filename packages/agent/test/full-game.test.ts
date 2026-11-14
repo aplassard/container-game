@@ -3,8 +3,8 @@
 
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { StubServer } from "../src/testing/stub-server.js";
 import { startAgent, tempDir } from "./helpers.js";
-import { StubServer } from "./stub-server.js";
 
 describe("full game", () => {
   it("three faux agents play a 3-seat game to finished", async () => {

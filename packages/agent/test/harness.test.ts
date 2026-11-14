@@ -8,8 +8,8 @@ import type { AgentLoop } from "../src/agent.js";
 import { sleep } from "../src/api.js";
 import type { FauxResponder, FauxTurn } from "../src/durable.js";
 import { decisionIdOf, scriptedResponder } from "../src/faux.js";
+import { type StubOptions, StubServer } from "../src/testing/stub-server.js";
 import { autoplayer, type InProcessAgent, startAgent, tempDir } from "./helpers.js";
-import { type StubOptions, StubServer } from "./stub-server.js";
 
 const AGENT = 1;
 let cleanup: (() => Promise<void>)[] = [];
