@@ -161,6 +161,7 @@ There are no open owner decisions.
   - Escrow goes back to the hand at settlement, except an accepted winner's.
   - Other parties see only "has bid / has not bid" until the phase closes (R-AUC-7).
 - **Rationale:** Without escrow, a runoff bid can exceed the bidder's cash (SPEC_NOTES DA-F6).
+- **Note (timing of the return):** the rulebook has the losers return their bids at the reveal ("Everyone except the highest bidder returns their bid to their hand", pg. 15, step 2). Returning them at settlement instead changes nothing a player can do: a bidder who is not tied for the highest bid has no decision before settlement, and the tied bidders keep their bids for the runoff ("Without returning their initial bid", pg. 16). The amounts are public from the reveal on (R-AUC-7).
 
 ### R-AUC-2: Missed bid = $0
 - **Question:** What does an opponent who misses the bid deadline bid?
@@ -220,6 +221,7 @@ There are no open owner decisions.
 - **Rulebook:** not in rulebook — digital adaptation.
 - **Ruling:**
   - A phase closes in the same transaction that resolves its last open decision, whether by submission or timeout. The next decisions are issued in that transaction too: runoff decisions to the tied bidders in turn order after the seller, or the seller decision.
+  - The bid decisions are issued in the transaction of the Sail to Container Island, one per opponent, in turn order after the seller. Their order of resolution never matters: each bid only moves its own bidder's cash into escrow.
   - There is exactly one runoff (R-RULE-5c).
 - **Rationale:** Atomic phase transitions leave no window where a phase is "all bids in" but not yet closed.
 
@@ -320,7 +322,7 @@ These rulings come from the rulebook audit. Pages are printed pages.
     - After the winner is known, the seller chooses to accept or buy out.
     - If a tie survives the runoff, the seller either picks a winner and accepts, or buys out without picking anyone ("all tied bidders return their bids", pg. 16).
     - The buyout price is the tied total.
-  - **Note:** the spec's seller choice carries a `winner` field even for a buyout. It is irrelevant there, because every finalist has the same total.
+  - **Note:** the spec's seller choice carries a `winner` field even for a buyout. It is irrelevant there, because every finalist has the same total. The engine's buyout choice has no `winner`; its accept choice requires one only while finalists are tied, and accepts one naming the single finalist.
 - **5e. Buyout for $0.** Settled by arithmetic: allowed. The Bank receives nothing and the seller keeps the containers.
 - **5f. Seller takes a loan to fund a buyout.**
   - **Rulebook:** loans "at any time during the game… (even during delivery auctions)" (pg. 16). The free-action ban applies only "after the auction ends" (pg. 15).
@@ -346,6 +348,7 @@ These rulings come from the rulebook audit. Pages are printed pages.
 - **Status:** Settled.
 - **Ruling:**
   - Nothing more is allowed after the auction: no actions, no free actions, no loan repayment.
+  - The ship stays at Container Island; it can leave only by sailing to the ocean on a later turn (pg. 11 TIP).
   - Loans may be requested during the auction, to bid or to fund a buyout, but not after it.
   - An earlier Call Bank, or a Bank auction won at turn start, does not restrict delivery.
 - **Rationale:** Direct reading.
