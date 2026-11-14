@@ -255,10 +255,7 @@ function ownDecision(state: GameState, d: Decision): OwnDecision {
  * card and cash total (pg. 18). Never the seed or the PRNG state. Pure; plain JSON.
  */
 export function viewFor(state: GameState, player: PlayerId): PlayerView {
-  const me = state.players[player];
-  if (!Number.isInteger(player) || !me || me.id !== player) {
-    throw new Error(`no player ${String(player)} in this game`);
-  }
+  const me = seat(state, player);
   const base: PlayerViewBase = {
     config: { players: state.config.players, length: state.config.length },
     firstPlayer: state.firstPlayer,
@@ -285,12 +282,32 @@ export function viewFor(state: GameState, player: PlayerId): PlayerView {
   return { ...base, phase: state.phase };
 }
 
-/** Whether `player` may see `event`: public events and events private to that player. */
+/**
+ * The player at seat `player`. Throws for anything that is not a seat of this game (a string
+ * "0", a fraction, NaN, out of range, ...): a view or event list for a bad seat must never
+ * silently fall back to another seat's secrets or to public data only.
+ */
+function seat(state: GameState, player: PlayerId): PlayerState {
+  const me = Number.isInteger(player) ? state.players[player] : undefined;
+  if (!me || me.id !== player) throw new Error(`no player ${String(player)} in this game`);
+  return me;
+}
+
+/**
+ * Whether `player` may see `event`: public events and events private to that player. Total: any
+ * value that is not the event's private recipient sees public events only, so validate the seat
+ * first (`eventsFor` does).
+ */
 export function visibleTo(event: GameEvent, player: PlayerId): boolean {
   return event.visibility.to === "all" || event.visibility.player === player;
 }
 
-/** The events `player` may see, in order (obligation 8). */
-export function eventsFor(events: readonly GameEvent[], player: PlayerId): GameEvent[] {
+/** The events seat `player` of `state`'s game may see, in order (obligation 8). Throws for a bad seat. */
+export function eventsFor(
+  state: GameState,
+  events: readonly GameEvent[],
+  player: PlayerId,
+): GameEvent[] {
+  seat(state, player);
   return events.filter((e) => visibleTo(e, player));
 }

@@ -3,6 +3,8 @@
 
 import { describe, expect, it } from "vitest";
 import {
+  checkInvariants,
+  createGame,
   eventsFor,
   finalScores,
   type GameEvent,
@@ -12,7 +14,7 @@ import {
   viewFor,
   visibleTo,
 } from "../src/index.js";
-import { fixture, structuredCloneJson } from "./fixtures.js";
+import { cashBid, containerBid, fixture, structuredCloneJson } from "./fixtures.js";
 import { game, openOnly, player, setBids, withDelivery } from "./helpers.js";
 
 /** Every object key anywhere in `value`. */
@@ -116,11 +118,77 @@ describe("viewFor: the public board and the viewer's own secrets", () => {
     expect(structuredCloneJson(view)).toEqual(view);
   });
 
-  it("rejects a seat that is not in the game", () => {
+  it("rejects anything that is not a seat of the game, for views and events", () => {
     const state = fixture();
-    for (const bad of [-1, 3, 1.5, Number.NaN]) {
-      expect(() => viewFor(state, bad)).toThrow(/no player/);
+    const bad: unknown[] = [
+      "0",
+      "1",
+      true,
+      false,
+      null,
+      undefined,
+      1.5,
+      Number.NaN,
+      -1,
+      3,
+      1e9,
+      {},
+      [0],
+    ];
+    for (const seat of bad) {
+      expect(() => viewFor(state, seat as number)).toThrow(/no player/);
+      expect(() => eventsFor(state, [], seat as number)).toThrow(/no player/);
     }
+  });
+
+  it("shows the Bank lots and both held bid tiles with their contents", () => {
+    const state = createGame({ players: 5, length: "standard", seed: 3 });
+    const holder = player(state, 2);
+    const color = holder.factories[0] ?? "red";
+    containerBid(state, 2, 1, color);
+    cashBid(state, 4, 2, 5);
+    checkInvariants(state);
+    for (const id of [0, 2, 4]) {
+      const view = viewFor(state, id);
+      expect(view.bank).toEqual(state.bank);
+      expect(view.bank.auctions).toHaveLength(2);
+      expect(view.bank.auctions).toContainEqual({
+        lotKind: "container",
+        lot: 2,
+        holder: 4,
+        cash: 5,
+      });
+      const tile = view.bank.auctions.find((a) => a.lotKind === "cash");
+      expect(tile?.lotKind === "cash" && tile.containers.factory[1][color]).toBe(1);
+      expect(view.players[2]?.reserveTokens.factory[1]).toBe(1);
+    }
+  });
+
+  it("is a copy: changing any part of a view changes neither the state nor another view", () => {
+    const state = withDelivery(game());
+    setBids(state, [3, null]);
+    openOnly(state, { id: 2, kind: "deliveryBid", player: 2 });
+    containerBid(state, 1, 0, "green");
+    const before = structuredCloneJson(state);
+    const view = viewFor(state, 2);
+    const again = structuredCloneJson(viewFor(state, 2));
+    // Every nested object or array of the view is changed in place.
+    const scramble = (value: unknown): void => {
+      if (Array.isArray(value)) {
+        for (const v of value) scramble(v);
+        value.push(-1);
+      } else if (typeof value === "object" && value !== null) {
+        const record = value as Record<string, unknown>;
+        for (const [k, v] of Object.entries(record)) {
+          if (typeof v === "number") record[k] = v + 1000;
+          else scramble(v);
+        }
+      }
+    };
+    scramble(view);
+    expect(view.players[0]?.factoryLots[1]).not.toEqual(before.players[0]?.factoryLots[1]);
+    expect(state).toEqual(before);
+    expect(viewFor(state, 2)).toEqual(again);
   });
 });
 
@@ -240,15 +308,25 @@ describe("eventsFor / visibleTo (obligation 8)", () => {
   ];
 
   it("keeps public events and the viewer's own private events, in order", () => {
-    expect(eventsFor(events, 0).map((e) => e.type)).toEqual(["bidPlaced", "turnStarted"]);
-    expect(eventsFor(events, 1)).toEqual([events[0], events[1], events[3]]);
-    expect(eventsFor(events, 2)).toEqual([events[0], events[2], events[3]]);
-    expect(events.filter((e) => visibleTo(e, 1))).toEqual(eventsFor(events, 1));
+    expect(eventsFor(fixture(), events, 0).map((e) => e.type)).toEqual([
+      "bidPlaced",
+      "turnStarted",
+    ]);
+    expect(eventsFor(fixture(), events, 1)).toEqual([events[0], events[1], events[3]]);
+    expect(eventsFor(fixture(), events, 2)).toEqual([events[0], events[2], events[3]]);
+    expect(events.filter((e) => visibleTo(e, 1))).toEqual(eventsFor(fixture(), events, 1));
+  });
+
+  it("visibleTo is total: a non-seat sees public events only (eventsFor validates the seat)", () => {
+    expect(events.filter((e) => visibleTo(e, 7)).map((e) => e.type)).toEqual([
+      "bidPlaced",
+      "turnStarted",
+    ]);
   });
 
   it("does not change its input", () => {
     const before = structuredCloneJson(events);
-    eventsFor(events, 1);
+    eventsFor(fixture(), events, 1);
     expect(events).toEqual(before);
   });
 });
