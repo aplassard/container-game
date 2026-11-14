@@ -633,3 +633,37 @@ describe("events and waiting", () => {
     server.close();
   });
 });
+
+describe("obligation 7: escrow, as seen over the API", () => {
+  it("an accepted bid leaves the hand at once; the runoff is validated against what is left", () => {
+    const { server } = createServer();
+    const rng = new Rng(3);
+    playUntil(server, rng, () => {
+      const b = findOpen(server, "deliveryBid");
+      return b !== undefined && server.stateFor(b.seat).view.you.cash >= 2;
+    });
+    const bids = allOpen(server).filter((o) => o.decision.kind === "deliveryBid");
+    const [a, b] = bids;
+    assert(a && b, "two bidders");
+    const cashA = server.stateFor(a.seat).view.you.cash;
+    const amount = Math.min(cashA, 3);
+    server.submit(a.seat, a.decision.id, { kind: "deliveryBid", amount });
+    const you = server.stateFor(a.seat).view.you;
+    expect(you.cash).toBe(cashA - amount);
+    expect(you.delivery).toMatchObject({ bid: amount, escrow: amount });
+    // The other bidder ties, so both run off; the runoff may not exceed the remaining hand.
+    const cashB = server.stateFor(b.seat).view.you.cash;
+    assert(cashB >= amount, "the second bidder can tie");
+    server.submit(b.seat, b.decision.id, { kind: "deliveryBid", amount });
+    const runoff = server.stateFor(a.seat).decisions.find((d) => d.kind === "runoffBid");
+    assert(runoff, "a runoff for the first bidder");
+    const left = server.stateFor(a.seat).view.you.cash;
+    const reply = server.submit(a.seat, runoff.id, { kind: "runoffBid", amount: left + 1 + 20 });
+    expect(reply.status).toBe("rejected");
+    expect(server.submit(a.seat, runoff.id, { kind: "runoffBid", amount: left }).status).toBe(
+      "accepted",
+    );
+    expect(server.stateFor(a.seat).view.you.cash).toBe(0);
+    server.close();
+  });
+});
