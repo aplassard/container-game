@@ -385,7 +385,9 @@ describe("specs/DeliveryAuction.tla properties on random games", () => {
         expect(cash(after, b.player)).toBe(b.player === winner ? base - price : base);
       }
       if (choice.action === "accept") {
-        expect(cash(after, seller)).toBe(cash(before, seller) + LOAN_AMOUNT * sellerLoans + 2 * price);
+        expect(cash(after, seller)).toBe(
+          cash(before, seller) + LOAN_AMOUNT * sellerLoans + 2 * price,
+        );
         expect(after.supply.cash).toBe(before.supply.cash - LOAN_AMOUNT * sellerLoans - price);
         expect(bankCash(after)).toBe(bankCash(before));
       } else {
