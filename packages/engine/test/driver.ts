@@ -11,8 +11,8 @@
 // cargo elsewhere often heads for the ocean. Bids and runoff bids are random ($0, the maximum,
 // anything in between, sometimes with loans; the timeout default a sixth of the time); the
 // seller accepts (naming a random finalist when tied, sometimes also when not, sometimes with a
-// loan) or buys out (with the loans it needs, sometimes one more). While several bid decisions are open, a random one is
-// resolved next, so the order of sealed bids varies.
+// loan) or buys out (with the loans it needs, sometimes one more). While several bid decisions
+// are open, a random one is resolved next, so the order of sealed bids varies.
 //
 // Loans: every player sometimes borrows (as a free action or attached to a payment) and repays.
 // Some players are "borrowers" (see `isBorrower`): they borrow to the limit, spend everything and
@@ -343,9 +343,10 @@ function candidates(state: GameState, moves: TurnMoves, rng: Rng): Candidate[] {
 }
 
 /**
- * A random Call Bank on a random lot of `bank` (already filtered for the no-loans mode): a cash bid a little above the minimum (within cash,
- * or with loans for a borrower or when only a loan makes it affordable), or a container bid of a
- * few more containers than the minimum, taken from random lots of both districts.
+ * A random Call Bank on a random lot of `bank` (already filtered for the no-loans mode): a cash
+ * bid a little above the minimum (within cash, or with loans for a borrower or when only a loan
+ * makes it affordable), or a container bid of a few more containers than the minimum, taken from
+ * random lots of both districts.
  */
 function randomCallBank(
   rng: Rng,

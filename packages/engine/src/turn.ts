@@ -5,6 +5,7 @@
 import { resolveAuctionsAtEnd, winBankAuctions } from "./bank-auctions.js";
 import { nextPlayer } from "./board.js";
 import { payLoanInterest } from "./interest.js";
+import { finalScores } from "./scoring.js";
 import type { GameEvent, GameEventBody, GameState, PlayerId, TurnStep } from "./types.js";
 
 export function publicEvent(body: GameEventBody): GameEvent {
@@ -99,7 +100,8 @@ export function endTurn(draft: GameState): GameEvent[] {
  * The game-end sequence (pg. 18, R-RULE-15): no further turns and no interest; every active Bank
  * auction goes to its holder, in turn order from the active player (R-BANK-4). While a winner's
  * `bankPlacement` decision is open the game is in phase "ending"; resolving it calls this again.
- * Final scoring (pg. 18-19) is not implemented yet: "finished" is the terminal phase.
+ * Then the game is "finished" (the terminal phase) and the `gameFinished` event carries the final
+ * scoring (pg. 18-19, R-RULE-14), which reads the finished state without changing it.
  */
 export function endGame(draft: GameState): GameEvent[] {
   draft.phase = "ending";
@@ -107,5 +109,5 @@ export function endGame(draft: GameState): GameEvent[] {
   if (draft.openDecisions.length > 0) return events;
   // Every decision of the sequence is resolved (and the turn decision was closed by resolve).
   draft.phase = "finished";
-  return [...events, publicEvent({ type: "gameFinished" })];
+  return [...events, publicEvent({ type: "gameFinished", scores: finalScores(draft) })];
 }
