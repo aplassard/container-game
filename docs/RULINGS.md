@@ -500,7 +500,7 @@ These rulings come from the rulebook audit. Pages are printed pages.
     - the viewer's own cash, scoring card, sealed bids and escrow;
     - for each delivery bidder, whether it has bid (public through `bidPlaced` / `runoffBidPlaced`), and its amounts only once revealed; never another bidder's escrow;
     - the viewer's own open decisions with their legal moves, and the id, kind and owner of every other open decision (already public through `decisionOpened`);
-    - once the game is finished, the final scores, which reveal every scoring card and cash total (pg. 18, R-RULE-14);
+    - once the game is finished, the final scores, which reveal every scoring card and cash total (pg. 18, R-RULE-14). The scoring areas still hold the discarded containers (scoring moves nothing); a client shows the discards from `scores.players[i].island.discard`;
     - never the seed or the PRNG state, not even after the game ends (they would reveal the undealt scoring cards, R-RULE-31).
 - **Rationale:** At the table, every transfer is visible and starting cash is known. Note: with a public log, LLM agents can derive cash exactly, while a human usually cannot.
 
