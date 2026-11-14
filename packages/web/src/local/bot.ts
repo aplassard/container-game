@@ -90,7 +90,9 @@ function bestSeller(sellers: readonly SellerOffer[], cash: number): SellerOffer 
   let best: SellerOffer | null = null;
   let bestCount = 0;
   for (const s of sellers) {
-    const n = s.lots.filter((l) => l.price <= cash).reduce((k, l) => k + sumCounts(l.containers), 0);
+    const n = s.lots
+      .filter((l) => l.price <= cash)
+      .reduce((k, l) => k + sumCounts(l.containers), 0);
     if (n > bestCount) {
       best = s;
       bestCount = n;
@@ -184,11 +186,21 @@ function turnMove(view: PlayerView, me: PublicPlayer, m: TurnMoves, rng: Rng): T
     return { kind: "sail", to: "ocean" };
   }
   const factory = m.build.factory;
-  if (factory && factory.loansNeeded === 0 && me.factories.length < 3 && m.cash >= factory.cost + 4) {
+  if (
+    factory &&
+    factory.loansNeeded === 0 &&
+    me.factories.length < 3 &&
+    m.cash >= factory.cost + 4
+  ) {
     return { kind: "build", building: "factory", color: rng.pick(factory.colors) };
   }
   const warehouse = m.build.warehouse;
-  if (warehouse && warehouse.loansNeeded === 0 && me.warehouses < 4 && m.cash >= warehouse.cost + 4) {
+  if (
+    warehouse &&
+    warehouse.loansNeeded === 0 &&
+    me.warehouses < 4 &&
+    m.cash >= warehouse.cost + 4
+  ) {
     return { kind: "build", building: "warehouse" };
   }
   if (m.callBank && rng.chance(10)) {

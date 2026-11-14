@@ -10,7 +10,9 @@ describe("demo bots", () => {
         client.close();
         let steps = 0;
         while (!client.finished && steps < 6000 && client.step()) steps++;
-        results.push(`${players}p seed ${seed}: ${client.finished ? "finished" : "STUCK"} in ${steps}`);
+        results.push(
+          `${players}p seed ${seed}: ${client.finished ? "finished" : "STUCK"} in ${steps}`,
+        );
         expect(client.finished, results.join("\n")).toBe(true);
       }
     }

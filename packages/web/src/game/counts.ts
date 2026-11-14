@@ -67,8 +67,11 @@ export function countsEqual(a: ColorCounts, b: ColorCounts): boolean {
 }
 
 export function lotsEqual(a: readonly ColorCounts[], b: readonly ColorCounts[]): boolean {
-  return a.length === b.length && a.every((lot, i) => {
-    const other = b[i];
-    return other !== undefined && countsEqual(lot, other);
-  });
+  return (
+    a.length === b.length &&
+    a.every((lot, i) => {
+      const other = b[i];
+      return other !== undefined && countsEqual(lot, other);
+    })
+  );
 }

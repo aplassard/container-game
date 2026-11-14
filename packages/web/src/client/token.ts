@@ -3,7 +3,11 @@
 
 const KEY = "container.token";
 
-export function takeToken(location: Location, history: History, storage: Storage | null): string | null {
+export function takeToken(
+  location: Location,
+  history: History,
+  storage: Storage | null,
+): string | null {
   const params = new URLSearchParams(location.hash.replace(/^#/, ""));
   const fromHash = params.get("token");
   if (fromHash) {
@@ -14,7 +18,11 @@ export function takeToken(location: Location, history: History, storage: Storage
     }
     params.delete("token");
     const rest = params.toString();
-    history.replaceState(null, "", `${location.pathname}${location.search}${rest ? `#${rest}` : ""}`);
+    history.replaceState(
+      null,
+      "",
+      `${location.pathname}${location.search}${rest ? `#${rest}` : ""}`,
+    );
     return fromHash;
   }
   try {

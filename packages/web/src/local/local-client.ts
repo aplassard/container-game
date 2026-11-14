@@ -100,6 +100,7 @@ export class LocalClient implements GameClient {
   setBotDelay(ms: number): void {
     this.botDelayMs = Math.max(0, ms);
     this.reschedule();
+    this.emitChange();
   }
 
   setAutoplay(on: boolean): void {
@@ -212,9 +213,7 @@ export class LocalClient implements GameClient {
 
   /** The next decision a bot should take, if any. */
   private nextBotDecision(): Decision | null {
-    const open = this.state.openDecisions.filter(
-      (d) => d.player !== this.human || this.autoplay,
-    );
+    const open = this.state.openDecisions.filter((d) => d.player !== this.human || this.autoplay);
     if (open.length === 0) return null;
     return open[this.rng.int(open.length)] ?? null;
   }
