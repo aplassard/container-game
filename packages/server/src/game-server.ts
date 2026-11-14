@@ -388,7 +388,7 @@ export class GameServer {
   timeout(decisionId: number): boolean {
     return this.exclusive(() => {
       const row = this.decisionRow(decisionId);
-      if (!row || row.status !== "open" || row.deadlineAt === null) return false;
+      if (row?.status !== "open" || row.deadlineAt === null) return false;
       if (this.clock.now() < row.deadlineAt) return false;
       const choice = defaultChoice(this.state, decisionId);
       this.apply(this.openDecision(decisionId), choice, "timeout");
