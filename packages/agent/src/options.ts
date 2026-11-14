@@ -107,6 +107,12 @@ export function intParam(
   return value;
 }
 
+/** "Up to n" counts: a whole number of at least 1, clamped to `max`; `max` when absent. */
+function upTo(params: Params, name: string, max: number): number | string {
+  const value = intParam(params, name, 1, Number.MAX_SAFE_INTEGER, max);
+  return typeof value === "string" ? value : Math.min(value, max);
+}
+
 /** A colour parameter, undefined when absent, or an error message. */
 function colorParam(params: Params, name: string): Color | undefined | { error: string } {
   const raw = params[name];
@@ -125,9 +131,31 @@ function priceParams(
   const all = params.price === undefined ? undefined : intParam(params, "price", lo, hi, lo);
   if (typeof all === "string") return all;
   const byColor: Partial<Record<Color, number>> = {};
-  const raw = params.prices;
+  let raw = params.prices;
+  // Small models sometimes send the object as a JSON string, or a bare number.
+  if (typeof raw === "string") {
+    try {
+      raw = JSON.parse(raw);
+    } catch {
+      return 'prices must look like {"red": 3}';
+    }
+  }
+  if (typeof raw === "number" && all === undefined) {
+    const one = intParam({ price: raw }, "price", lo, hi, lo);
+    return typeof one === "string" ? one : { all: one, byColor: {} };
+  }
+  if (Array.isArray(raw)) {
+    // [{"color": "red", "price": 3}] is accepted too.
+    const entries: [string, unknown][] = [];
+    for (const item of raw) {
+      if (typeof item !== "object" || item === null) return 'prices must look like {"red": 3}';
+      const rec = item as Record<string, unknown>;
+      entries.push([String(rec.color ?? ""), rec.price]);
+    }
+    raw = Object.fromEntries(entries);
+  }
   if (raw !== undefined && raw !== null) {
-    if (typeof raw !== "object" || Array.isArray(raw)) return 'prices must look like {"red": 3}';
+    if (typeof raw !== "object") return 'prices must look like {"red": 3}';
     for (const [key, value] of Object.entries(raw)) {
       const color = key.toLowerCase();
       if (!isColor(color)) return `prices: unknown colour ${key}`;
@@ -300,7 +328,7 @@ function turnOptions(view: PlayerView, moves: TurnMoves): MenuOption[] {
           if (typeof colorP === "object") return fail(colorP.error);
           const color = fixed ?? colorP;
           const all = units(seller, color);
-          const count = intParam(params, "count", 1, fp.harborSpace, fp.harborSpace);
+          const count = upTo(params, "count", fp.harborSpace);
           if (typeof count === "string") return fail(count);
           const picked = pickUnits(all, count, budget);
           if (picked.length === 0) return fail(`nothing affordable to buy from P${seller.player}`);
@@ -354,7 +382,7 @@ function turnOptions(view: PlayerView, moves: TurnMoves): MenuOption[] {
       (params: Params): Expansion => {
         const colorP = colorParam(params, "color");
         if (typeof colorP === "object") return fail(colorP.error);
-        const count = intParam(params, "count", 1, hp.shipSpace, hp.shipSpace);
+        const count = upTo(params, "count", hp.shipSpace);
         if (typeof count === "string") return fail(count);
         const picked = pickUnits(units(hp.seller, fixed ?? colorP), count, budget);
         if (picked.length === 0) return fail("nothing affordable in this harbor");
@@ -401,7 +429,7 @@ function turnOptions(view: PlayerView, moves: TurnMoves): MenuOption[] {
           (params) => {
             const colorP = colorParam(params, "color");
             if (typeof colorP === "object") return fail(colorP.error);
-            const count = intParam(params, "count", 1, sail.shipSpace, sail.shipSpace);
+            const count = upTo(params, "count", sail.shipSpace);
             if (typeof count === "string") return fail(count);
             const picked = pickUnits(units(harbor, colorP), count, budget);
             if (picked.length === 0)
@@ -779,7 +807,18 @@ export function buildMenu(view: PlayerView, decision: OwnDecision): Menu {
 /** Expands a model's pick, with a helpful reason when it does not name a valid option. */
 export function expandPick(menu: Menu, optionId: unknown, params: unknown): Expansion {
   const id = typeof optionId === "string" ? optionId.trim() : "";
-  const option = menu.options.find((o) => o.id === id);
+  let option = menu.options.find((o) => o.id === id);
+  let extra: Params = {};
+  // "<option>-<colour>" for an option that takes a colour (e.g. buy-P2-blue when only buy-P2 is
+  // listed) means that option restricted to the colour.
+  const colored = /^(.+)-(red|yellow|green|blue|white)$/.exec(id);
+  if (!option && colored) {
+    const base = menu.options.find((o) => o.id === colored[1] && o.params.includes("color"));
+    if (base) {
+      option = base;
+      extra = { color: colored[2] };
+    }
+  }
   if (!option) {
     return fail(
       `unknown option ${JSON.stringify(optionId)}; choose one of: ${menu.options.map((o) => o.id).join(", ")}`,
@@ -787,8 +826,8 @@ export function expandPick(menu: Menu, optionId: unknown, params: unknown): Expa
   }
   const p: Params =
     typeof params === "object" && params !== null && !Array.isArray(params)
-      ? (params as Params)
-      : {};
+      ? { ...(params as Params), ...extra }
+      : extra;
   try {
     return option.expand(p);
   } catch (error) {

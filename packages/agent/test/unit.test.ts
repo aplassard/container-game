@@ -103,6 +103,36 @@ describe("options layer", () => {
     });
   });
 
+  it("is lenient with what small models send: prices as a JSON string, <option>-<colour> aliases", () => {
+    const { state, seat } = firstTurn();
+    const view = viewFor(state, seat);
+    const decision = view.decisions[0];
+    if (!decision) throw new Error("no own decision");
+    const menu = buildMenu(view, decision);
+    const produce = menu.options.find((o) => o.id.startsWith("produce"));
+    if (!produce) throw new Error("no produce");
+    expect(expandPick(menu, produce.id, { prices: '{"red": 3}' })).toMatchObject({ ok: true });
+    expect(expandPick(menu, produce.id, { prices: 3 })).toMatchObject({ ok: true });
+    let seen: unknown;
+    const fake = {
+      ...menu,
+      options: [
+        {
+          id: "buy-P2",
+          text: "",
+          params: "count, color",
+          expand: (p: Record<string, unknown>) => {
+            seen = p;
+            return { ok: true as const, choice: { kind: "endTurn" as const } };
+          },
+        },
+      ],
+    };
+    expect(expandPick(fake, "buy-P2-blue", { count: 1 })).toMatchObject({ ok: true });
+    expect(seen).toEqual({ count: 1, color: "blue" });
+    expect(expandPick(fake, "buy-P3-blue", {})).toMatchObject({ ok: false });
+  });
+
   it("intParam parses, clamps and explains", () => {
     expect(intParam({}, "n", 1, 3, 2)).toBe(2);
     expect(intParam({ n: "3" }, "n", 1, 3, 2)).toBe(3);

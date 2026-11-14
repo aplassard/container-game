@@ -178,6 +178,7 @@ export class AgentLoop {
       this.log.info("invalid pick", {
         decision: decisionId,
         option: String(option),
+        params: JSON.stringify(params ?? null).slice(0, 200),
         reason: expanded.reason,
       });
       return {

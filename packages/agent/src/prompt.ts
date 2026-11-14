@@ -18,9 +18,10 @@ import { LOT_NAMES, type Menu } from "./options.js";
 export const RULES_SUMMARY = `You play the board game Container against other players. Win by having the most money at the end.
 
 How money is made:
-- Produce (once per turn): pay a $1 wage to the player before you; each of your factories makes 1 container of its colour into your factory district, where you set its sale price ($1-$4).
+- Produce (once per turn): pay a $1 wage to the player on your right; each of your factories makes 1 container of its colour into your factory district, where you set its sale price ($1-$4).
 - Others buy your factory containers (Factory Purchase), paying you, and put them in their harbor for resale ($2-$6). Ships buy from harbors (Harbor Purchase), paying the harbor owner, max 5 cargo.
 - Delivery: sail a loaded ship to Container Island. Every other player makes one sealed bid; you may accept the best bid (you get the bid PLUS the same again from the bank) or buy the cargo yourself by paying that amount. Accepting is usually best. The cargo goes to the winner's island area and is only worth points at the end.
+- Off-Shore Bank: Call Bank auctions a Bank lot (containers for cash, or cash for your containers); if nobody outbids you, you win it at your next turn start. Won containers wait in your holding area until your ship loads them at the Bank.
 - Nobody may buy their own containers. Ships move ocean <-> (a harbor, the Off-Shore Bank, or the Island); leaving any place means sailing to the ocean first.
 
 Each turn: up to 2 actions (build, produce, buy, sail, reprice, call bank), plus free loans/repayments, then end. Unused actions are lost.
