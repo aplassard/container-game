@@ -1,0 +1,211 @@
+# Game server API
+
+The game server (`packages/server`) is the single authority for one game. Every client — the
+human's browser and each agent process — talks to it over this HTTP API with its own seat token,
+and sees only what its seat may see (R-RULE-13). This document is the contract for the agent and
+web packages.
+
+Engine types named below (`PlayerView`, `OwnDecision`, `GameEvent`, `Choice`, `Scores`,
+`GamePhase`, `PlayerId`, …) are the ones exported by `@container/engine`
+(`packages/engine/src/types.ts`, `views.ts`, `legal.ts`); server types (`SeatState`,
+`OpenDecision`, `EventsPage`, `ServedEvent`, `SubmitResult`) are exported by `@container/server`
+(`packages/server/src/types.ts`). Clients should import the types rather than copy them.
+
+## Running the server
+
+```sh
+node packages/server/dist/main.js --game <game.json> --db <file> --port <n> \
+  [--static <dir>] [--host <addr>] [--log-level debug|info|warn|error|silent]
+```
+
+- `--game`: the game file (the launcher writes it, mode 0600):
+
+  ```json
+  {
+    "config": { "players": 3, "length": "standard", "seed": 123456789 },
+    "seats": [
+      { "seat": 0, "name": "You", "kind": "human", "token": "<random, at least 16 chars>" },
+      { "seat": 1, "name": "Agent 1", "kind": "agent", "token": "<random>" },
+      { "seat": 2, "name": "Agent 2", "kind": "agent", "token": "<random>" }
+    ],
+    "deadlines": { "agentMs": 90000, "humanMs": null }
+  }
+  ```
+
+  One seat per player, listed in seat order 0..N-1; tokens distinct. `agentMs` is required (agents
+  always have a deadline); `humanMs: null` means the human has none (the default, R-PROTO-3).
+- `--db`: the game's SQLite file. If it does not exist, the game is created from the game file. If
+  it exists, the game is reopened (replayed and verified) and the game file must match it exactly
+  (config, seed, deadlines, seat names, kinds and tokens); on any mismatch the process exits with
+  an error naming the fields (never their values) before any deadline fires.
+- `--port`: `0` picks a free port; the bound port is logged (`{"msg":"listening","port":…}`).
+- `--host`: default `127.0.0.1`.
+- `--static`: the built web UI directory (`packages/web/dist`); without it non-API paths are 404.
+- Logs are JSON lines on stderr. SIGINT / SIGTERM stop the HTTP server (ending streams and
+  long-polls), close the database and exit 0. One server process per database file: a second one
+  fails with "database is locked".
+- The process reads no environment variable; in particular it never reads `OPENROUTER_API_KEY`.
+
+## Conventions
+
+- All `/api/*` responses are JSON (`application/json; charset=utf-8`) with
+  `Cache-Control: no-store`, except the SSE stream. No CORS headers are sent: the web UI is served
+  from the same origin.
+- Authentication: `Authorization: Bearer <seat token>` on every `/api/*` request except
+  `/api/health`. A missing, malformed or unknown token gives
+  `401 {"error":"unauthorized"}` with `WWW-Authenticate: Bearer`. The server stores only SHA-256
+  hashes of tokens and compares in constant time. Never put the token in a URL (the web UI keeps
+  it in the URL fragment and sends it as a header).
+- Errors: `400` bad parameters or body, `404` unknown path, `405` wrong method (with `Allow`),
+  `413` body above 64 KiB, `415` POST body not `application/json`, `500` internal error,
+  `503` the game is shutting down or restarting (retry).
+- Times are ISO 8601 strings in UTC.
+
+## `GET /api/health`
+
+No auth. `200 {"ok":true}` once the game is loaded and serving. Carries no game details. The
+launcher polls it before printing the human's URL.
+
+## `GET /api/state`
+
+Everything the caller's seat may know now: `200 SeatState`.
+
+```ts
+interface SeatState {
+  gameId: string;            // random id of this game (not derived from the seed)
+  you: PlayerId;             // the caller's seat
+  seats: { seat: PlayerId; name: string; kind: "human" | "agent" }[];
+  seq: number;               // the caller's event high-water mark (see Events); 0 = none yet
+  phase: GamePhase;          // "playing" | "ending" | "finished"
+  view: PlayerView;          // engine viewFor(state, you)
+  decisions: OpenDecision[]; // the caller's own open decisions
+  scores?: Scores;           // only when phase === "finished"
+}
+type OpenDecision = OwnDecision & { deadline: string | null };
+```
+
+- `view` contains the public board, the caller's own cash, scoring card, sealed bids and escrow,
+  its own open decisions with moves (`view.decisions`), and the id / kind / owner of everyone
+  else's open decisions (`view.waitingFor`). It never contains another player's cash, scoring card
+  or unrevealed bid, the seed or the PRNG state (R-RULE-13, obligation 16).
+- `decisions` are the same decisions as `view.decisions` plus their `deadline`: `{ id, kind,
+  moves, deadline }`, where `moves` is the engine helper output for the kind (`TurnMoves`,
+  `DeliveryBidMoves`, `RunoffBidMoves`, `SellerMoves`, `ReturnPlacementMoves`,
+  `BankPlacementMoves`, `SeizureMoves`). `deadline` is null for the human by default.
+- Usually there is at most one open decision per seat; during a delivery auction every bidder has
+  one at the same time. While an out-of-turn decision (outbid re-placement, seizure, Bank
+  placement) is open, the active player has no turn decision (R-PROTO-7).
+- The engine opens the first decision at creation without an event: read `/api/state` first, then
+  follow the events.
+
+## `POST /api/decisions/:id`
+
+Resolves decision `:id` with a choice. Body: `{"choice": <Choice>}` (`application/json`, at most
+64 KiB, strict JSON). The choice is the engine `Choice` for the decision's kind (see
+`packages/engine/src/types.ts`; the `moves` in the state say what is legal).
+
+The server checks, in this order (specs/README.md obligation 2, R-PROTO-2):
+
+1. **Ownership** → `403 {"status":"not_owner"}`. The same reply for an id that does not exist, is
+   malformed, or belongs to another seat, open or resolved: it reveals nothing about the decision.
+2. **Already resolved** → `200 {"status":"already_resolved","resolution":{"choice":…,"by":"player"|"timeout"}}`.
+   The stored resolution, for any resubmission by the owner, the same choice or a different one,
+   legal or not. Never "rejected" once resolved (obligation 6). Only the owner ever gets it.
+3. **Legality** → `422 {"status":"rejected","reason":"…"}`. The decision stays open; fix the choice
+   and submit again before the deadline. The reason is for the submitter only and may quote its
+   own cash.
+4. **Apply** → `200 {"status":"accepted","seq":n}`. `seq` is the caller's event high-water mark
+   after the commit: `GET /api/events?after=<previous seq>` returns what the choice did.
+
+Malformed bodies (`400`: not JSON, not UTF-8, not an object with a `choice` key) and `413` / `415`
+are refused before any of these checks and change nothing.
+
+Retrying is always safe: a client that does not know whether its submission arrived (timeout,
+connection reset, server restart) re-POSTs the same `(id, choice)`; it gets `accepted` if the first
+one was lost, else `already_resolved` with what was stored. Each decision is applied at most once
+(specs/ActionSubmit.tla). Agents should key their model run by the decision id (Pi Durable
+`requestId`), but the server does not rely on it.
+
+## Events
+
+```ts
+type ServedEvent = GameEvent & { seq: number; at: string }; // engine event + global seq + commit time
+interface EventsPage { events: ServedEvent[]; seq: number; more: boolean }
+```
+
+Every resolution appends the engine's events in one transaction. `seq` is a global, increasing
+sequence number; a seat sees only public events and events private to it (`visibility`), so the seqs
+it sees have gaps — that is normal. A seat's `seq` (in `/api/state`, `accepted`, and an empty page)
+is always the seq of the last event that seat can see, never a global count.
+
+### `GET /api/events?after=<seq>&waitMs=<0..25000>`
+
+- Returns the caller's visible events with seq > `after` (default 0), at most 1000. `seq` is the
+  last returned event's seq; when `more` is true, call again with `after=seq` at once.
+- Long-poll: if there is nothing to return, waits up to `waitMs` (default 0, capped at 25000) for a
+  commit that gives the caller a visible event, then returns it; on timeout returns
+  `{"events":[],"seq":<high-water mark>,"more":false}`. It is never woken by events the caller
+  cannot see. Bad values (`after=-1`, `waitMs=x`) are `400`.
+- Typical loop: `GET /api/state` → act on own decisions → `GET /api/events?after=<seq>&waitMs=25000`
+  → repeat (re-reading the state whenever events arrive).
+
+### `GET /api/stream?after=<seq>`
+
+Server-Sent Events of the same `ServedEvent` objects (same auth header, so use `fetch` streaming
+rather than `EventSource`, which cannot send headers). Each event is
+
+```
+id: <seq>
+event: game
+data: <ServedEvent JSON>
+
+```
+
+The stream first sends everything after `after` (or after the `Last-Event-ID` header, whichever is
+larger), then each new visible event as it commits. Comment lines (`: keep-alive`) every 15 s keep
+it open. It ends when the server shuts down; reconnect with `after=<last id>`.
+
+## Deadlines and timeouts
+
+- Every agent-owned decision gets `deadline = opened + agentMs`. Human-owned decisions get none
+  unless `humanMs` is set (R-PROTO-3).
+- When a deadline passes, the server resolves the decision itself with the engine's
+  `defaultChoice`, recorded `by: "timeout"` (R-PROTO-4, R-AUC-2..4, R-PROTO-8): a missed turn move
+  is a pass (the turn ends), a missed bid or runoff bid is $0 with no loan, a missed seller
+  decision accepts (a remaining tie goes to the earliest tied bidder after the seller), a missed
+  seizure / placement uses the fixed colour-order default, a missed outbid re-placement leaves the
+  containers where they came from.
+- The timeout is a compare-and-set: a submission and a timeout racing for the same decision give
+  exactly one resolution; the loser sees `already_resolved`.
+- Deadlines are persisted; after a server restart they are re-armed from the database, and any that
+  passed while it was down fire at once. A submission made after the deadline gets
+  `already_resolved` with `by: "timeout"`.
+- With every player silent the game still advances (agents' decisions time out); with a human
+  without a deadline it waits for the human.
+
+## What is never exposed
+
+- Another seat's cash, scoring card, unrevealed bid or runoff bid, escrow, or open-decision
+  deadline; the stored resolution of another seat's decision; another seat's rejection reasons.
+- Whether a bid or runoff bid was resolved by timeout, to anyone but its owner (R-AUC-7). Note:
+  all bids of an auction share one deadline, so the time at which the round closes is observable;
+  see "Known limits".
+- The seed and the PRNG state, in any response, event, or log line, during or after the game
+  (obligation 16). Tokens, in any response or log line.
+- The resolution log (it holds sealed bids) — it is internal to the server.
+
+## Static files
+
+`GET`/`HEAD` on any non-API path serves the `--static` directory: the file if it exists (with a
+content type by extension, `nosniff`, a same-origin CSP and `X-Frame-Options: DENY`), else
+`index.html` for paths without an extension (client-side routes), else 404. Paths are resolved
+after percent-decoding and symlinks, and anything outside the directory is 404 (or 400 for
+malformed paths).
+
+## Known limits
+
+- **Timing side channel.** A missed deadline resolves at the deadline, so an observer of commit
+  times (`at`, or when its long-poll wakes) can guess that a bid timed out. This only matters
+  while the round stays open after the timeout, which needs a bidder without a deadline (the
+  human); the amounts and the `by` stay hidden.
+- One game per server process.

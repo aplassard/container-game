@@ -7,8 +7,9 @@ code arrives in later pull requests, starting with the rules engine.
 
 ## Development
 
-Needs Node.js 22.19+ on the 22 line, 24, or 26 and later. The workspace is in `packages/` (so far only
-the rules engine, `packages/engine`).
+Needs Node.js 22.19+ on the 22 line, 24, or 26 and later. The workspace is in `packages/`: the rules
+engine (`packages/engine`) and the game server (`packages/server`, SQLite via the built-in
+`node:sqlite`; its HTTP API is described in [`docs/API.md`](docs/API.md)).
 
 ```sh
 npm ci              # install the pinned dependencies
