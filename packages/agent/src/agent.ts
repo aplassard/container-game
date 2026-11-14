@@ -15,10 +15,17 @@ import {
   TransientError,
   withRetry,
 } from "./api.js";
-import type { Brain, ChooseResult } from "./durable.js";
+import type { ChooseResult, RunOutcome } from "./durable.js";
 import type { Logger } from "./log.js";
 import { buildMenu, expandPick, type Menu } from "./options.js";
 import { decisionPrompt } from "./prompt.js";
+
+/** What the loop needs from the durable model side (the Pi Durable `Brain`, or a test double). */
+export interface DecisionBrain {
+  ask(decisionId: number, attempt: number, content: string, deadline: number, signal: AbortSignal): Promise<RunOutcome>;
+  abortDecision(decisionId: number): Promise<void>;
+  mappedDecisions(): Promise<number[]>;
+}
 
 export type DiePoint =
   | "before-model"
@@ -71,7 +78,7 @@ interface DecisionState {
 }
 
 export class AgentLoop {
-  private brain: Brain | undefined;
+  private brain: DecisionBrain | undefined;
   private card: ScoringCard | undefined;
   private eventSeq = 0;
   private eventsLoaded = false;
@@ -90,7 +97,7 @@ export class AgentLoop {
     private readonly now: () => number = Date.now,
   ) {}
 
-  attach(brain: Brain): void {
+  attach(brain: DecisionBrain): void {
     this.brain = brain;
   }
 
@@ -289,7 +296,7 @@ export class AgentLoop {
           ...(note === undefined ? {} : { note }),
         });
         this.die("before-model");
-        let outcome: Awaited<ReturnType<Brain["ask"]>>;
+        let outcome: RunOutcome;
         try {
           outcome = await this.brain.ask(decision.id, attempt, content, fallbackAt, signal);
         } catch (error) {
