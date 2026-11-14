@@ -239,3 +239,54 @@ describe("hostile seizure choices", () => {
     expect(after.players[1]?.harborLots).toEqual(harbor({ 2: { yellow: 1 } }));
   });
 });
+
+/** An object with `n` extra keys besides `base`, each holding a number. */
+function wide(base: Record<string, unknown>, n: number): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...base };
+  for (let i = 0; i < n; i++) out[`k${i}`] = i;
+  return out;
+}
+
+/** `outer` arrays (or objects) of `inner` small objects: no single one is near a cap. */
+function nested(outer: number, inner: number): unknown[] {
+  return Array.from({ length: outer }, () => wide({}, inner));
+}
+
+describe("the snapshot node budget (2000 values per choice)", () => {
+  const cases: [string, () => GameState, (n: number) => unknown][] = [
+    ["a turn choice with many keys", fixture, (n) => wide({ kind: "endTurn" }, n)],
+    [
+      "a seizure choice with many keys",
+      seizureState,
+      (n) => wide({ kind: "seizure", containers: [], paymentOrder: [] }, n),
+    ],
+  ];
+  for (const [name, make, choice] of cases) {
+    it(`rejects ${name} over the budget as too large, and under it for its shape`, () => {
+      const state = make();
+      expectHostileRejected(state, choice(2001), "choice is too large");
+      // Just under the budget the snapshot succeeds and the shape check names the stray field.
+      expectHostileRejected(state, choice(1990), 'unexpected field "k0"');
+    });
+  }
+
+  it("counts values across the whole choice, not per object or array", () => {
+    // 45 objects of 45 keys: every array and object is far below 2000, the total is over it.
+    expectHostileRejected(
+      fixture(),
+      { kind: "reprice", district: "factory", lots: nested(45, 45) },
+      "choice is too large",
+    );
+    expectHostileRejected(
+      seizureState(),
+      { kind: "seizure", containers: nested(45, 45), paymentOrder: [] },
+      "choice is too large",
+    );
+    // The same shape with a smaller total gets past the snapshot to the shape check.
+    expectHostileRejected(
+      seizureState(),
+      { kind: "seizure", containers: nested(40, 45), paymentOrder: [] },
+      "choice.containers has more than 2 entries",
+    );
+  });
+});

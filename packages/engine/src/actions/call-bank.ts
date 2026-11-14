@@ -35,7 +35,7 @@ export type AuctionLotKind = BankAuction["lotKind"];
 
 const LOT_NAMES = ["I", "II", "III"] as const;
 
-export function describeLot(kind: AuctionLotKind, lot: BankLotIndex): string {
+function describeLot(kind: AuctionLotKind, lot: BankLotIndex): string {
   return `${kind} lot ${LOT_NAMES[lot]}`;
 }
 
@@ -97,6 +97,8 @@ export function checkCanStart(state: GameState, kind: AuctionLotKind): string | 
   if (sameKind) {
     return `there is already an active auction on ${describeLot(sameKind.lotKind, sameKind.lot)}: with 5 players at most 1 cash-lot and 1 container-lot auction may be active, so you can only outbid there (pg. 14)`;
   }
+  // Unreachable while the invariants hold (tokens in the supply + active auctions = the setup
+  // count, and the two checks above already cap the active auctions); kept as a guard.
   if (state.bank.auctionTokens < 1) return "there is no auction token left in the supply (pg. 12)";
   return null;
 }
@@ -189,7 +191,7 @@ function placeOnTile(player: PlayerState, containers: TileContainers): void {
 }
 
 /** Gives a bid back to its bidder: cash to hand, containers to their origin lots (pg. 12-13). */
-export function returnBid(draft: GameState, auction: BankAuction): void {
+function returnBid(draft: GameState, auction: BankAuction): void {
   const holder = playerAt(draft, auction.holder);
   if (auction.lotKind === "container") holder.cash += auction.cash;
   else returnToDistricts(holder, auction.containers);

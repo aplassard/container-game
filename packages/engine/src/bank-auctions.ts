@@ -41,26 +41,21 @@ import type {
 // --- the outbid return (pg. 13, R-RULE-8f, R-RULE-33, R-PROTO-8) -------------------------------
 
 /**
- * Whether the outbid player has a real choice: more than one possible outcome, where an outcome
- * is the arrangement of their districts after the re-placement (R-PROTO-8). Each returned
- * container may go to any lot of its origin district, and every district has at least 4 lots, so
- * as soon as one container came back there are several outcomes. A container bid is at least 1
- * container (R-RULE-8a), so an outbid on the container bid tile always opens the decision.
- */
-export function returnPlacementHasChoice(returned: TileContainers): boolean {
-  return tileContainerCount(returned) > 0;
-}
-
-/**
  * Opens the outbid player's `returnPlacement` decision, after the containers are already back in
  * their origin lots (R-PROTO-7: the active player's next turn decision waits for it).
+ *
+ * It is always a real choice (R-PROTO-8): an outcome is the arrangement of the outbid player's
+ * districts, each returned container may go to any of the 4 or 5 lots of its district, and a
+ * container bid holds at least 1 container (R-RULE-8a). So it always opens; an empty return
+ * cannot happen.
  */
 export function openReturnPlacement(
   draft: GameState,
   player: PlayerId,
   returned: TileContainers,
 ): GameEventBody[] {
-  if (!returnPlacementHasChoice(returned)) return [];
+  if (tileContainerCount(returned) === 0)
+    throw new Error("an outbid container bid returned nothing");
   const decision: ReturnPlacementDecision = {
     id: draft.nextDecisionId,
     kind: "returnPlacement",

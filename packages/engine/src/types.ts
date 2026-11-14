@@ -319,7 +319,11 @@ export interface ReturnPlacementChoice {
   kind: "returnPlacement";
   placement: TileContainers;
 }
-/** One seized container: its colour, and its lot when taken from the harbor or factory district. */
+/**
+ * One seized container: its colour, and its lot when taken from the harbor or factory district.
+ * `lot` is null for the scoring area, ship and holding area; in a choice it may also be omitted
+ * there, which parses to null. A harbor or factory seizure must name its lot.
+ */
 export interface SeizedContainer {
   color: Color;
   lot: number | null;

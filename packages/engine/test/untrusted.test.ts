@@ -4,6 +4,7 @@ import {
   defaultChoice,
   type GameState,
   IllegalMoveError,
+  INTERNAL_ERROR,
   resolve,
   validate,
 } from "../src/index.js";
@@ -321,14 +322,33 @@ describe("the loans field", () => {
 });
 
 describe("validate stays total", () => {
-  it("returns a rejection, not an exception, even when the state is corrupt", () => {
+  it("returns an internal error, not an exception, when the state is corrupt", () => {
     const state = fixture();
-    // A corrupt state (no players) makes the strict check throw; validate must not.
+    // A corrupt state (no players) makes the strict check throw; validate must not, and must not
+    // blame the player: this is an engine failure, not a malformed choice.
     const broken = { ...state, players: [] };
-    expect(() => checkMove(broken, 0, { kind: "build", building: "warehouse" })).toThrow();
-    expect(validate(broken, 0, { kind: "build", building: "warehouse" })).toEqual({
-      ok: false,
-      reason: "malformed choice",
+    const choice = { kind: "build", building: "warehouse" };
+    expect(() => checkMove(broken, 0, choice)).toThrow();
+    expect(validate(broken, 0, choice)).toEqual({ ok: false, reason: INTERNAL_ERROR });
+    expect(INTERNAL_ERROR).toBe("internal error");
+    // resolve rethrows the engine's own error, which is not an IllegalMoveError.
+    let thrown: unknown;
+    try {
+      resolve(broken, 0, choice);
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(Error);
+    expect(thrown).not.toBeInstanceOf(IllegalMoveError);
+  });
+
+  it('keeps "malformed choice" for input that throws while it is read', () => {
+    const choice = Object.defineProperty({}, "kind", {
+      enumerable: true,
+      get(): never {
+        throw new Error("getter");
+      },
     });
+    expect(validate(fixture(), 0, choice)).toEqual({ ok: false, reason: "malformed choice" });
   });
 });

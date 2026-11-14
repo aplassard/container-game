@@ -4,6 +4,7 @@ export { emptyCounts, emptyFactoryLots, emptyHarborLots, sumCounts, sumLots } fr
 export {
   defaultChoice,
   IllegalMoveError,
+  INTERNAL_ERROR,
   openDecisions,
   type Resolution,
   resolve,

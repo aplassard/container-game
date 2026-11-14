@@ -186,7 +186,7 @@ function candidates(state: GameState, moves: TurnMoves, rng: Rng): Candidate[] {
   const withinCash = (seller: SellerOffer): boolean =>
     seller.lots.some((lot) => lot.price <= moves.cash);
   const spendable = (seller: SellerOffer): number =>
-    borrower || !withinCash(seller) || (rng.loans && rng.chance(10)) ? moves.budget : moves.cash;
+    borrower || (rng.loans && (!withinCash(seller) || rng.chance(10))) ? moves.budget : moves.cash;
   // Others rarely pay for anything with a loan.
   const payWeight = (weight: number, loansNeeded: number): number =>
     borrower || loansNeeded === 0 ? weight : lend(1);
@@ -243,7 +243,10 @@ function candidates(state: GameState, moves: TurnMoves, rng: Rng): Candidate[] {
     list.push([
       purchaseWeight(factoryPurchase.sellers, 25),
       () => {
-        const seller = rng.pick(factoryPurchase.sellers);
+        // Without loans, only a seller with something affordable from cash.
+        const seller = rng.pick(
+          rng.loans ? factoryPurchase.sellers : factoryPurchase.sellers.filter(withinCash),
+        );
         const { bought, price } = randomPurchase(
           rng,
           seller,
@@ -326,15 +329,21 @@ function candidates(state: GameState, moves: TurnMoves, rng: Rng): Candidate[] {
       },
     ]);
   }
-  if (moves.callBank) {
-    const bank = moves.callBank;
+  // Without loans, only lots whose minimum bid needs no loan.
+  const bank = moves.callBank && {
+    ...moves.callBank,
+    lots: moves.callBank.lots.filter(
+      (l) => l.lotKind === "cash" || rng.loans || l.minBid <= moves.cash,
+    ),
+  };
+  if (bank && bank.lots.length > 0) {
     list.push([15, () => randomCallBank(rng, moves, bank, borrower)]);
   }
   return list;
 }
 
 /**
- * A random Call Bank on a random offered lot: a cash bid a little above the minimum (within cash,
+ * A random Call Bank on a random lot of `bank` (already filtered for the no-loans mode): a cash bid a little above the minimum (within cash,
  * or with loans for a borrower or when only a loan makes it affordable), or a container bid of a
  * few more containers than the minimum, taken from random lots of both districts.
  */
@@ -344,12 +353,10 @@ function randomCallBank(
   bank: CallBankMoves,
   borrower: boolean,
 ): TurnChoice {
-  const offers = bank.lots.filter(
-    (l) => l.lotKind === "cash" || rng.loans || l.minBid <= moves.cash,
-  );
-  const target = rng.pick(offers.length > 0 ? offers : bank.lots);
+  const target = rng.pick(bank.lots);
   if (target.lotKind === "container") {
-    const limit = borrower || target.minBid > moves.cash ? moves.budget : moves.cash;
+    // A loan only for a borrower, or when only a loan makes the minimum bid affordable.
+    const limit = rng.loans && (borrower || target.minBid > moves.cash) ? moves.budget : moves.cash;
     const cash = target.minBid + rng.int(Math.min(4, limit - target.minBid) + 1);
     const loans = loansNeededFor(moves.cash, cash);
     return { kind: "callBank", lotKind: "container", lot: target.lot, cash, ...withLoans(loans) };

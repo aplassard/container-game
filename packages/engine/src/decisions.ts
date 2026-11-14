@@ -124,15 +124,33 @@ const ACTION_KINDS: readonly TurnChoice["kind"][] = [
   "callBank",
 ];
 
+/**
+ * A checked choice for one open decision. Accepted results carry `kind`, the decision kind, as the
+ * single discriminant: switch on it to get the matching decision and choice types. A later
+ * decision kind adds one variant here and one case in `resolve`.
+ */
 export type Checked =
-  | { ok: true; decision: TurnDecision; choice: TurnChoice }
-  | { ok: true; decision: SeizureDecision; choice: SeizureChoice }
-  | { ok: true; decision: ReturnPlacementDecision; choice: ReturnPlacementChoice }
-  | { ok: true; decision: BankPlacementDecision; choice: BankPlacementChoice }
-  | { ok: true; decision: DeliveryBidDecision; choice: DeliveryBidChoice }
-  | { ok: true; decision: RunoffBidDecision; choice: RunoffBidChoice }
-  | { ok: true; decision: SellerDecision; choice: SellerChoice }
+  | { ok: true; kind: "turn"; decision: TurnDecision; choice: TurnChoice }
+  | { ok: true; kind: "seizure"; decision: SeizureDecision; choice: SeizureChoice }
+  | {
+      ok: true;
+      kind: "returnPlacement";
+      decision: ReturnPlacementDecision;
+      choice: ReturnPlacementChoice;
+    }
+  | {
+      ok: true;
+      kind: "bankPlacement";
+      decision: BankPlacementDecision;
+      choice: BankPlacementChoice;
+    }
+  | { ok: true; kind: "deliveryBid"; decision: DeliveryBidDecision; choice: DeliveryBidChoice }
+  | { ok: true; kind: "runoffBid"; decision: RunoffBidDecision; choice: RunoffBidChoice }
+  | { ok: true; kind: "sellerDecision"; decision: SellerDecision; choice: SellerChoice }
   | { ok: false; reason: string };
+
+/** The reason `validate` gives when the engine itself fails while checking (a bug, not the player's). */
+export const INTERNAL_ERROR = "internal error";
 
 /** The open decision `decisionId` names, or why there is none. Never throws. */
 function findOpen(
@@ -174,7 +192,7 @@ export function checkMove(state: GameState, decisionId: unknown, untrusted: unkn
       const problem = checkReturnPlacement(decision, parsed.value);
       return problem
         ? { ok: false, reason: problem }
-        : { ok: true, decision, choice: parsed.value };
+        : { ok: true, kind: "returnPlacement", decision, choice: parsed.value };
     }
     case "bankPlacement": {
       const parsed = parseOther(decision, fields, "bankPlacement", parseBankPlacementChoice);
@@ -182,7 +200,7 @@ export function checkMove(state: GameState, decisionId: unknown, untrusted: unkn
       const problem = checkBankPlacement(state, decision, parsed.value);
       return problem
         ? { ok: false, reason: problem }
-        : { ok: true, decision, choice: parsed.value };
+        : { ok: true, kind: "bankPlacement", decision, choice: parsed.value };
     }
     case "deliveryBid": {
       const parsed = parseAuction(decision, fields, "deliveryBid", parseDeliveryBidChoice);
@@ -190,7 +208,7 @@ export function checkMove(state: GameState, decisionId: unknown, untrusted: unkn
       const problem = checkDeliveryBid(state, decision, parsed.value);
       return problem
         ? { ok: false, reason: problem }
-        : { ok: true, decision, choice: parsed.value };
+        : { ok: true, kind: "deliveryBid", decision, choice: parsed.value };
     }
     case "runoffBid": {
       const parsed = parseAuction(decision, fields, "runoffBid", parseRunoffBidChoice);
@@ -198,7 +216,7 @@ export function checkMove(state: GameState, decisionId: unknown, untrusted: unkn
       const problem = checkRunoffBid(state, decision, parsed.value);
       return problem
         ? { ok: false, reason: problem }
-        : { ok: true, decision, choice: parsed.value };
+        : { ok: true, kind: "runoffBid", decision, choice: parsed.value };
     }
     case "sellerDecision": {
       const parsed = parseAuction(decision, fields, "seller", parseSellerChoice);
@@ -206,7 +224,7 @@ export function checkMove(state: GameState, decisionId: unknown, untrusted: unkn
       const problem = checkSellerChoice(state, decision, parsed.value);
       return problem
         ? { ok: false, reason: problem }
-        : { ok: true, decision, choice: parsed.value };
+        : { ok: true, kind: "sellerDecision", decision, choice: parsed.value };
     }
   }
 }
@@ -271,7 +289,9 @@ function checkTurn(
   const parsed = parseTurnChoice(fields);
   if (!parsed.ok) return parsed;
   const problem = checkTurnChoice(state, parsed.value);
-  return problem ? { ok: false, reason: problem } : { ok: true, decision, choice: parsed.value };
+  return problem
+    ? { ok: false, reason: problem }
+    : { ok: true, kind: "turn", decision, choice: parsed.value };
 }
 
 /** A seizure decision's choice, already snapshotted to plain data. */
@@ -296,7 +316,9 @@ function checkSeizure(
   const parsed = parseSeizureChoice(fields);
   if (!parsed.ok) return parsed;
   const problem = checkSeizureChoice(state, decision, parsed.value);
-  return problem ? { ok: false, reason: problem } : { ok: true, decision, choice: parsed.value };
+  return problem
+    ? { ok: false, reason: problem }
+    : { ok: true, kind: "seizure", decision, choice: parsed.value };
 }
 
 /** The loans a turn choice takes before its payment (R-AUC-6, R-RULE-23). */
@@ -349,15 +371,17 @@ function checkPayingMove(state: GameState, player: PlayerState, choice: TurnChoi
 }
 
 /**
- * Whether `choice` may resolve the open decision `decisionId`. Never throws: should checkMove
- * ever throw (an engine bug), the choice is reported as malformed instead.
+ * Whether `choice` may resolve the open decision `decisionId`. Never throws. A hostile choice that
+ * throws while it is read is "malformed choice" (untrusted.ts); should checkMove itself throw, that
+ * is an engine bug (for example a corrupt state), reported as INTERNAL_ERROR rather than blamed on
+ * the player.
  */
 export function validate(state: GameState, decisionId: unknown, choice: unknown): Validation {
   try {
     const checked = checkMove(state, decisionId, choice);
     return checked.ok ? { ok: true } : { ok: false, reason: checked.reason };
   } catch {
-    return { ok: false, reason: "malformed choice" };
+    return { ok: false, reason: INTERNAL_ERROR };
   }
 }
 
@@ -378,53 +402,42 @@ export function resolve(state: GameState, decisionId: unknown, choice: unknown):
       player: decision.player,
     }),
   ];
-  switch (checked.decision.kind) {
+  switch (checked.kind) {
     case "seizure":
-      events.push(
-        ...applySeizure(draft, checked.decision, checked.choice as SeizureChoice).map(publicEvent),
-      );
+      events.push(...applySeizure(draft, checked.decision, checked.choice).map(publicEvent));
       // The turn start continues: the next step, then the defaulter's first turn move.
       events.push(...resumeTurnStart(draft));
       break;
     case "returnPlacement":
       events.push(
-        ...applyReturnPlacement(
-          draft,
-          checked.decision,
-          checked.choice as ReturnPlacementChoice,
-        ).map(publicEvent),
+        ...applyReturnPlacement(draft, checked.decision, checked.choice).map(publicEvent),
       );
       // The active player's turn continues; the Call Bank was already counted (R-PROTO-7).
       events.push(openTurnDecision(draft));
       break;
     case "bankPlacement":
-      events.push(
-        ...applyBankPlacement(draft, checked.decision, checked.choice as BankPlacementChoice).map(
-          publicEvent,
-        ),
-      );
+      events.push(...applyBankPlacement(draft, checked.decision, checked.choice).map(publicEvent));
       // Continue the game-end resolution, or the turn's bankAuctions step (then its actions).
       events.push(...(draft.phase === "ending" ? endGame(draft) : resumeTurnStart(draft, true)));
       break;
     // Delivery auction decisions (pg. 15-16). Each bid applies once; the one that closes a round
     // also reveals it and opens the next phase (R-AUC-8).
     case "deliveryBid":
-      events.push(
-        ...applyDeliveryBid(draft, checked.decision, checked.choice as DeliveryBidChoice),
-      );
+      events.push(...applyDeliveryBid(draft, checked.decision, checked.choice));
       break;
     case "runoffBid":
-      events.push(...applyRunoffBid(draft, checked.decision, checked.choice as RunoffBidChoice));
+      events.push(...applyRunoffBid(draft, checked.decision, checked.choice));
       break;
     case "sellerDecision":
-      events.push(...applySellerChoice(draft, checked.decision, checked.choice as SellerChoice));
+      events.push(...applySellerChoice(draft, checked.decision, checked.choice));
       // The seller's turn ends at once, even with an action left: no further actions or free
       // actions, loan repayment included (pg. 11, 15; R-RULE-6). In the game-end turn the game
       // end follows (R-RULE-15).
       events.push(...endTurn(draft));
       break;
-    default:
-      events.push(...applyTurnChoice(draft, checked.choice as TurnChoice));
+    case "turn":
+      events.push(...applyTurnChoice(draft, checked.choice));
+      break;
   }
   // Events and state must not share objects with each other or with the caller's choice.
   return { state: draft, events: cloneJson(events) };
