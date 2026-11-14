@@ -101,10 +101,14 @@ export function createHandler(
   const heartbeatMs = options.heartbeatMs ?? SSE_HEARTBEAT_MS;
 
   const handle = async (req: IncomingMessage, res: ServerResponse): Promise<number> => {
-    const url = new URL(req.url ?? "/", "http://localhost");
-    const path = url.pathname;
+    // The raw request target, not a URL resolution ("//host/x" must stay a path).
+    const target = req.url ?? "/";
+    const q = target.indexOf("?");
+    const path = q < 0 ? target : target.slice(0, q);
+    const query = new URLSearchParams(q < 0 ? "" : target.slice(q + 1));
+    if (!path.startsWith("/")) throw new HttpError(400, { error: "bad path" });
     if (path === "/api" || path.startsWith("/api/")) {
-      return api(req, res, path, url.searchParams);
+      return api(req, res, path, query);
     }
     return serveStatic(req, res, path);
   };
@@ -293,8 +297,6 @@ export function createHandler(
         }
         if (res.headersSent && !res.writableEnded) res.end();
         log.debug("request", { method: req.method ?? "", path, status, ms: Date.now() - started });
-        // A refused body may still be arriving: drop the connection instead of reading it.
-        if (status === 413) req.socket.destroySoon();
       });
   };
 }
@@ -332,14 +334,15 @@ async function readJsonBody(req: IncomingMessage): Promise<unknown> {
   }
   const declared = Number(req.headers["content-length"] ?? Number.NaN);
   if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) {
-    throw new HttpError(413, { error: "body too large" });
+    throw new HttpError(413, { error: "body too large" }, { Connection: "close" });
   }
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req) {
     const buf = chunk as Buffer;
     size += buf.length;
-    if (size > MAX_BODY_BYTES) throw new HttpError(413, { error: "body too large" });
+    if (size > MAX_BODY_BYTES)
+      throw new HttpError(413, { error: "body too large" }, { Connection: "close" });
     chunks.push(buf);
   }
   let text: string;

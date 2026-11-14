@@ -10,7 +10,7 @@
 //
 // A missing database file is created from the game file. An existing one is reopened, and must
 // match the game file (config, seed, deadlines, seats and tokens); otherwise the process fails
-// loudly before touching the game. The process never reads OPENROUTER_API_KEY.
+// loudly before touching the game. The process reads no environment variable (no API key).
 
 import { existsSync, readFileSync } from "node:fs";
 import type { Server } from "node:http";
