@@ -72,6 +72,8 @@ export interface FauxTurn {
   prompt: string;
   /** Text of the tool results after the last user message (empty on the first turn). */
   toolResults: { text: string; isError: boolean }[];
+  /** Aborted when the harness stops the request (abort or close). */
+  signal: AbortSignal | undefined;
 }
 
 export type FauxReply =
@@ -148,7 +150,7 @@ function textOf(message: Message): string {
 
 function fauxModels(respond: FauxResponder): { models: Models; modelId: string } {
   const faux = fauxProvider({ provider: FAUX_PROVIDER, models: [{ id: "scripted", reasoning: false }] });
-  const factory: FauxResponseFactory = async (context) => {
+  const factory: FauxResponseFactory = async (context, streamOptions) => {
     faux.appendResponses([factory]); // an endless queue
     const messages = context.messages;
     let lastUser = -1;
@@ -160,7 +162,7 @@ function fauxModels(respond: FauxResponder): { models: Models; modelId: string }
       .slice(lastUser + 1)
       .filter((m) => m.role === "toolResult")
       .map((m) => ({ text: textOf(m), isError: m.role === "toolResult" && m.isError }));
-    const reply = await respond({ prompt, toolResults });
+    const reply = await respond({ prompt, toolResults, signal: streamOptions?.signal });
     if (reply.kind === "raw") return reply.message;
     if (reply.kind === "text") return fauxAssistantMessage([fauxText(reply.text)]);
     const args: Record<string, unknown> = { option: reply.option };

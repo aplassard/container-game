@@ -43,6 +43,8 @@ export interface StubOptions {
   autoplayDelayMs?: number;
   /** Called before a submission is handled; a test can resolve the decision by timeout here. */
   beforeSubmit?: (decisionId: number, seat: number) => void;
+  /** Answer a legal submission with 422 anyway (to test the rejected path). */
+  forceReject?: (decisionId: number, seat: number) => boolean;
 }
 
 export class StubServer {
@@ -92,6 +94,7 @@ export class StubServer {
     for (const t of this.timers.values()) clearTimeout(t);
     this.timers.clear();
     if (this.autoplayTimer) clearTimeout(this.autoplayTimer);
+    this.autoplayTimer = null;
     const server = this.server;
     this.server = null;
     for (const w of this.waiters) w();
@@ -247,6 +250,10 @@ export class StubServer {
         return this.send(res, 200, { status: "already_resolved", resolution: { choice: stored.choice, by: stored.by } });
       }
       const choice = typeof body === "object" && body !== null ? (body as { choice?: unknown }).choice : undefined;
+      if (this.options.forceReject?.(id, seat)) {
+        record("rejected");
+        return this.send(res, 422, { status: "rejected", reason: "the table is not ready for that move (test)" });
+      }
       const v = validate(this.state, id, choice);
       if (!v.ok) {
         record("rejected");

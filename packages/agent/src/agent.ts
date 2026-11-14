@@ -312,13 +312,13 @@ export class AgentLoop {
       }
     }
 
-    // Fall back to the decision's default (what the server's timeout would apply).
-    try {
-      await this.brain?.abortDecision(decision.id);
-    } catch (error) {
-      this.log.warn("abort failed", { decision: decision.id, error });
-    }
+    // Fall back to the decision's default (what the server's timeout would apply), then stop the
+    // decision's run in the background: an abort waits for the model call to wind down, and the
+    // deadline must not wait for that. The next decision has its own conversation.
     const result = await this.post(decision.id, menu.fallback, signal, fallbackAt + this.settings.marginMs);
+    this.brain?.abortDecision(decision.id).catch((error: unknown) => {
+      this.log.warn("abort failed", { decision: decision.id, error });
+    });
     record(result === "accepted" ? "fallback" : ds.acceptedByTool ? "model" : "elsewhere", attempts);
   }
 
