@@ -169,7 +169,7 @@ export class LocalClient implements GameClient {
       return { events: structuredClone(events), seq: this.highWater() };
     };
     const first = page();
-    if (first.events.length > 0 || waitMs <= 0 || this.closed) return first;
+    if (first.events.length > 0 || waitMs <= 0) return first;
     return new Promise<EventsPage>((resolvePage) => {
       let timeout: ReturnType<typeof setTimeout> | null = null;
       const done = () => {
