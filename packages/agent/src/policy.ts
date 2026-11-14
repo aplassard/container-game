@@ -2,8 +2,8 @@
 // parameters. It is the "model" of faux mode (CI, the launcher's fake agents, e2e tests) and the
 // driver of the options-layer property tests. Deterministic for a given seed.
 
-import type { OwnDecision, PlayerView } from "@container/engine";
-import type { Menu, Params } from "./options.js";
+import type { Choice, OwnDecision, PlayerView } from "@container/engine";
+import type { Menu, MenuOption, Params } from "./options.js";
 
 /** mulberry32: a small deterministic PRNG. */
 export class Rng {
@@ -66,9 +66,18 @@ function paramsFor(id: string, decision: OwnDecision, rng: Rng): Params {
   return {};
 }
 
+/** Whether the option's default expansion borrows: the scripted player avoids debt. */
+function borrows(option: MenuOption): boolean {
+  const expanded = option.expand({});
+  if (!expanded.ok) return true;
+  const choice: Choice = expanded.choice;
+  if ("loans" in choice && (choice.loans ?? 0) > 0) return true;
+  return choice.kind === "sail" && "purchase" in choice && (choice.purchase?.loans ?? 0) > 0;
+}
+
 /** A weighted random pick from `menu`. */
 export function scriptedPick(view: PlayerView, decision: OwnDecision, menu: Menu, rng: Rng): Pick {
-  const weights = menu.options.map((o) => weightOf(o.id, view, decision));
+  const weights = menu.options.map((o) => weightOf(o.id, view, decision) * (borrows(o) ? 0.02 : 1));
   const total = weights.reduce((a, b) => a + b, 0);
   let roll = rng.next() * total;
   let index = 0;

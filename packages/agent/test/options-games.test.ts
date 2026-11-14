@@ -35,10 +35,19 @@ function randomParams(rng: Rng): Params {
 }
 
 /** Plays one game through the options layer, checking every option at every step. */
-function playGame(seed: number, players: 3 | 4 | 5, maxSteps: number): { state: GameState; steps: number; checked: number } {
-  let state = createGame({ players, length: "short", seed });
+const seenKinds = new Set<string>();
+const seenOptions = new Set<string>();
+
+function playGame(
+  seed: number,
+  players: 3 | 4 | 5,
+  length: "short" | "standard" | "extended",
+  maxSteps: number,
+): { state: GameState; steps: number; checked: number } {
+  let state = createGame({ players, length, seed });
   const rng = new Rng(seed * 7919 + 1);
   let checked = 0;
+  const recent: string[] = [];
   let steps = 0;
   for (; steps < maxSteps && state.phase !== "finished"; steps++) {
     const open = state.openDecisions;
@@ -47,6 +56,8 @@ function playGame(seed: number, players: 3 | 4 | 5, maxSteps: number): { state: 
       const view = viewFor(state, seat);
       for (const decision of view.decisions) {
         const menu = buildMenu(view, decision);
+        seenKinds.add(decision.kind);
+        for (const o of menu.options) seenOptions.add(o.id.replace(/P\d+/, "P").replace(/-(red|yellow|green|blue|white|I|II|III)$/, ""));
         expect(menu.options.length).toBeGreaterThan(0);
         expect(validate(state, decision.id, menu.fallback)).toEqual({ ok: true });
         for (const option of menu.options) {
@@ -79,22 +90,35 @@ function playGame(seed: number, players: 3 | 4 | 5, maxSteps: number): { state: 
     const pick = scriptedPick(view, own, menu, rng);
     const expanded = expandPick(menu, pick.option, pick.params);
     if (!expanded.ok) throw new Error(`scripted pick ${pick.option} failed: ${expanded.reason}`);
+    recent.push(`${decision.player}:${pick.option}`);
+    if (recent.length > 30) recent.shift();
     state = resolve(state, decision.id, expanded.choice).state;
+  }
+  if (state.phase !== "finished") {
+    const summary = state.players.map((p) => `cash ${p.cash} loans ${p.loans} f ${p.factories.length}`);
+    console.log(seed, summary.join(" | "), JSON.stringify(state.supply.containers), recent.join(" "));
   }
   return { state, steps, checked };
 }
 
 describe("options layer over whole games", () => {
-  for (const [seed, players] of [
-    [1, 3],
-    [2, 3],
-    [3, 4],
-    [4, 5],
-  ] as const) {
-    it(`seed ${seed}, ${players} players: every option is legal and the game finishes`, () => {
-      const { state, steps, checked } = playGame(seed, players, 6000);
+  const lengths = ["short", "standard", "extended"] as const;
+  const counts = [3, 4, 5] as const;
+  for (let seed = 1; seed <= 18; seed++) {
+    const players = counts[seed % 3] ?? 3;
+    const length = lengths[Math.floor(seed / 3) % 3] ?? "short";
+    it(`seed ${seed}, ${players} players, ${length}: every option is legal and the game finishes`, () => {
+      const { state, steps, checked } = playGame(seed, players, length, 20_000);
       expect(state.phase, `after ${steps} steps`).toBe("finished");
       expect(checked).toBeGreaterThan(100);
     });
   }
+  it("covers every decision kind but seizure and the main options", () => {
+    for (const kind of ["turn", "deliveryBid", "sellerDecision", "bankPlacement"]) {
+      expect(seenKinds).toContain(kind);
+    }
+    for (const id of ["end", "produce", "buy-P", "sail-ocean", "deliver", "sail-P-buy", "harbor-buy", "bank-goods", "bank-cash", "bid", "accept", "warehouse", "factory"]) {
+      expect(seenOptions).toContain(id);
+    }
+  });
 });
