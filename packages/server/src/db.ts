@@ -1,0 +1,128 @@
+// The SQLite schema and typed row access. One file per game, WAL journal, exclusive locking (one
+// server process per game file: a second one fails with "database is locked" instead of becoming a
+// second writer).
+//
+// - meta:        schema version, game id, config (with the seed: never served), deadlines;
+// - seats:       seat, name, kind, SHA-256 of the token;
+// - decisions:   every decision ever opened, with its owner, deadline and, once resolved, the
+//                stored resolution (choice and by) that is echoed to its owner (R-PROTO-2);
+// - resolutions: the ordered resolution log, the replay source; a decision id appears at most once;
+// - events:      the event log with its global seq; `audience` is null for public events, else the
+//                one seat that may see it.
+
+import { DatabaseSync, type SQLInputValue, type SQLOutputValue } from "node:sqlite";
+
+export const SCHEMA_VERSION = "1";
+
+const SCHEMA = `
+CREATE TABLE meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+) STRICT;
+CREATE TABLE seats (
+  seat INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('human', 'agent')),
+  token_hash BLOB NOT NULL UNIQUE
+) STRICT;
+CREATE TABLE decisions (
+  id INTEGER PRIMARY KEY,
+  owner INTEGER NOT NULL REFERENCES seats (seat),
+  kind TEXT NOT NULL,
+  opened_seq INTEGER NOT NULL,
+  deadline_at INTEGER,
+  status TEXT NOT NULL CHECK (status IN ('open', 'resolved')),
+  choice_json TEXT,
+  resolved_by TEXT CHECK (resolved_by IN ('player', 'timeout')),
+  resolved_at INTEGER,
+  CHECK ((status = 'open') = (choice_json IS NULL AND resolved_by IS NULL AND resolved_at IS NULL))
+) STRICT;
+CREATE TABLE resolutions (
+  n INTEGER PRIMARY KEY,
+  decision_id INTEGER NOT NULL UNIQUE REFERENCES decisions (id),
+  choice_json TEXT NOT NULL,
+  resolved_by TEXT NOT NULL CHECK (resolved_by IN ('player', 'timeout')),
+  at INTEGER NOT NULL
+) STRICT;
+CREATE TABLE events (
+  seq INTEGER PRIMARY KEY,
+  resolution INTEGER NOT NULL REFERENCES resolutions (n),
+  at INTEGER NOT NULL,
+  audience INTEGER,
+  json TEXT NOT NULL
+) STRICT;
+`;
+
+export type Durability = "full" | "normal";
+
+export function openDatabase(path: string, durability: Durability): DatabaseSync {
+  const db = new DatabaseSync(path);
+  try {
+    db.exec("PRAGMA locking_mode = EXCLUSIVE");
+    db.exec("PRAGMA journal_mode = WAL");
+    db.exec(`PRAGMA synchronous = ${durability === "full" ? "FULL" : "NORMAL"}`);
+    db.exec("PRAGMA foreign_keys = ON");
+    // Takes the exclusive lock now, so a second server on the same file fails at open.
+    db.exec("BEGIN IMMEDIATE; COMMIT");
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+  return db;
+}
+
+export function createSchema(db: DatabaseSync): void {
+  db.exec(SCHEMA);
+}
+
+/** Runs `body` in one IMMEDIATE transaction: committed if it returns, rolled back if it throws. */
+export function transaction<T>(db: DatabaseSync, body: () => T): T {
+  db.exec("BEGIN IMMEDIATE");
+  let result: T;
+  try {
+    result = body();
+  } catch (error) {
+    if (db.isTransaction) db.exec("ROLLBACK");
+    throw error;
+  }
+  try {
+    db.exec("COMMIT");
+  } catch (error) {
+    if (db.isTransaction) db.exec("ROLLBACK");
+    throw error;
+  }
+  return result;
+}
+
+export type Row = Record<string, SQLOutputValue>;
+export type Params = SQLInputValue[];
+
+export function int(row: Row, key: string): number {
+  const v = row[key];
+  if (typeof v !== "number" || !Number.isSafeInteger(v)) throw corrupt(key);
+  return v;
+}
+
+export function intOrNull(row: Row, key: string): number | null {
+  return row[key] === null ? null : int(row, key);
+}
+
+export function text(row: Row, key: string): string {
+  const v = row[key];
+  if (typeof v !== "string") throw corrupt(key);
+  return v;
+}
+
+export function textOrNull(row: Row, key: string): string | null {
+  return row[key] === null ? null : text(row, key);
+}
+
+export function blob(row: Row, key: string): Buffer {
+  const v = row[key];
+  if (!(v instanceof Uint8Array)) throw corrupt(key);
+  return Buffer.from(v);
+}
+
+function corrupt(key: string): Error {
+  return new Error(`corrupt game database: unexpected value in column ${key}`);
+}
