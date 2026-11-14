@@ -154,7 +154,7 @@ describe("obligation 8: sealed bids over the API", () => {
 });
 
 describe("obligation 16: the seed and the PRNG state are never output", () => {
-  it("no state, event, submission reply or log line of a whole game contains them", () => {
+  it("no state, event, submission reply or log line of a whole game contains them (and no seq counts hidden events)", () => {
     const lines: string[] = [];
     const logger = createLogger({ level: "debug", write: (l) => lines.push(l) });
     const clock = new ManualClock();
@@ -164,10 +164,18 @@ describe("obligation 16: the seed and the PRNG state are never output", () => {
     const outputs: string[] = [];
     const rng = new Rng(77);
     const secrets = new Set<number>();
+    const lastSeen: number[] = [];
     let shadow: GameState = createGame(s.config);
     secrets.add(shadow.prng);
     while (server.phase !== "finished") {
-      for (const { seat } of server.seatList()) outputs.push(JSON.stringify(server.stateFor(seat)));
+      for (const { seat } of server.seatList()) {
+        outputs.push(JSON.stringify(server.stateFor(seat)));
+        // No hidden-event counts: a seat's seq is the seq of the last event it can see.
+        const page = server.eventsFor(seat, lastSeen[seat] ?? 0);
+        lastSeen[seat] = page.events.at(-1)?.seq ?? lastSeen[seat] ?? 0;
+        expect(page.seq).toBe(lastSeen[seat]);
+        expect(server.stateFor(seat).seq).toBe(lastSeen[seat]);
+      }
       const open = allOpen(server);
       const pick = rng.pick(open);
       if (rng.chance(15)) {
@@ -175,7 +183,13 @@ describe("obligation 16: the seed and the PRNG state are never output", () => {
         if (next !== null) clock.advanceTo(next);
       } else {
         const choice = chooseFromState(server, pick.seat, pick.decision, rng);
-        outputs.push(JSON.stringify(server.submit(pick.seat, pick.decision.id, choice)));
+        const reply = server.submit(pick.seat, pick.decision.id, choice);
+        if (reply.status === "accepted") {
+          const visible = server.eventsFor(pick.seat, reply.seq - 1).events[0];
+          expect(visible?.seq).toBe(reply.seq);
+          expect(server.eventsFor(pick.seat, reply.seq).events).toEqual([]);
+        }
+        outputs.push(JSON.stringify(reply));
         outputs.push(JSON.stringify(server.submit(pick.seat, pick.decision.id, choice)));
         outputs.push(JSON.stringify(server.submit(pick.seat, pick.decision.id, { kind: "x" })));
         outputs.push(JSON.stringify(server.submit((pick.seat + 1) % 3, pick.decision.id, {})));
