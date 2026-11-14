@@ -198,6 +198,7 @@ There are no open owner decisions.
 - **Rulebook:** pg. 16. The example there: "Blue takes a loan before bidding."
 - **Ruling:**
   - A bid, runoff-bid or seller decision may include taking k ≥ 0 loans, up to the limit of 2. The loans are applied before the amount is validated.
+  - For the seller this holds for either action, accept or buyout: the loans are taken before settlement. The timeout default (R-AUC-4) takes none.
   - Outside decisions, loans are offered as part of the player's own turn moves, and at every prompt where a payment or bid is pending (R-RULE-29).
   - The model scales this down to at most one loan per decision.
 - **Rationale:** A loan changes nothing except cash in hand, and cash only matters when a decision spends it. Folding loans into decisions keeps R-PROTO-1, under which all state changes are decisions.
@@ -214,6 +215,8 @@ There are no open owner decisions.
   - Nothing else about amounts. The seller has no special access.
   - Escrow movements are not public events until the reveal (see R-RULE-13).
   - A stored resolution is echoed only to its owner (R-PROTO-2).
+  - Whether a bid or runoff bid was resolved by timeout (`by: timeout`) is hidden from everyone but its owner until that round closes: a timed-out bid is known to be $0 (R-AUC-2), so revealing the timeout would reveal the amount. Others see only "has bid".
+  - A loan taken with a bid or runoff bid is public at once: loan cards are public (R-RULE-13), and pg. 16 shows it ("Blue takes a loan before bidding"). It reveals nothing about the amount, since a loan may accompany any bid, $0 included.
 - **Rationale:** Checked as `SealedBids`. Both naive variants leaked: showing running totals during the runoff (DA-F3), and echoing a stored bid to a non-owner (DA-F1).
 
 ### R-AUC-8: Phase boundaries
@@ -322,7 +325,7 @@ These rulings come from the rulebook audit. Pages are printed pages.
     - After the winner is known, the seller chooses to accept or buy out.
     - If a tie survives the runoff, the seller either picks a winner and accepts, or buys out without picking anyone ("all tied bidders return their bids", pg. 16).
     - The buyout price is the tied total.
-  - **Note:** the spec's seller choice carries a `winner` field even for a buyout. It is irrelevant there, because every finalist has the same total. The engine's buyout choice has no `winner`; its accept choice requires one only while finalists are tied, and accepts one naming the single finalist.
+  - **Note:** the spec's seller choice carries a `winner` field even for a buyout. It is irrelevant there, because every finalist has the same total. The engine's buyout choice has no `winner`; its accept choice requires one only while finalists are tied, and accepts one naming the single finalist. Either choice may carry loans (R-AUC-6).
 - **5e. Buyout for $0.** Settled by arithmetic: allowed. The Bank receives nothing and the seller keeps the containers.
 - **5f. Seller takes a loan to fund a buyout.**
   - **Rulebook:** loans "at any time during the game… (even during delivery auctions)" (pg. 16). The free-action ban applies only "after the auction ends" (pg. 15).
@@ -348,7 +351,7 @@ These rulings come from the rulebook audit. Pages are printed pages.
 - **Status:** Settled.
 - **Ruling:**
   - Nothing more is allowed after the auction: no actions, no free actions, no loan repayment.
-  - The ship stays at Container Island; it can leave only by sailing to the ocean on a later turn (pg. 11 TIP).
+  - The ship stays at Container Island; it can leave only by a Sail to the ocean on a later turn (pg. 11, option A: "If your ship is at any island or harbor, move it to the ocean").
   - Loans may be requested during the auction, to bid or to fund a buyout, but not after it.
   - An earlier Call Bank, or a Bank auction won at turn start, does not restrict delivery.
 - **Rationale:** Direct reading.

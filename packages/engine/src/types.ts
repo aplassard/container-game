@@ -311,8 +311,12 @@ export interface RunoffBidChoice extends WithLoans {
   amount: number;
 }
 export type SellerChoice =
-  /** `winner` is required only while finalists are still tied after the runoff (pg. 16). */
-  | { kind: "seller"; action: "accept"; winner?: PlayerId }
+  /**
+   * `winner` is required only while finalists are still tied after the runoff (pg. 16). Loans
+   * may be taken with either action (pg. 16 "at any time … even during delivery auctions",
+   * R-AUC-6); they are taken before settlement.
+   */
+  | ({ kind: "seller"; action: "accept"; winner?: PlayerId } & WithLoans)
   | ({ kind: "seller"; action: "buyout" } & WithLoans);
 /** Where the returned containers go, by lot, within their origin districts. */
 export interface ReturnPlacementChoice {

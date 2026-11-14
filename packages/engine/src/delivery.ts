@@ -121,6 +121,9 @@ export function checkSealedAmount(
   if (loanProblem) return `loans: ${loanProblem}`;
   const cash = afterLoans(player, loans).cash;
   if (amount <= cash) return null;
+  // The reason states the submitter's cash in hand, which is secret (R-RULE-13): the server
+  // checks ownership before legality (R-PROTO-2, specs/README.md obligation 2), so only the
+  // owner of the decision ever sees it.
   const fromLoans =
     loans > 0
       ? ` (including the $${loans * LOAN_AMOUNT} from the ${loans} loan(s) in this choice)`
@@ -168,6 +171,7 @@ export function checkBuyout(
   const price = winningTotal(delivery);
   const cash = afterLoans(seller, loans).cash;
   if (price <= cash) return null;
+  // Contains the seller's secret cash: only the owner sees it (R-PROTO-2, obligation 2).
   const fromLoans =
     loans > 0
       ? ` (including the $${loans * LOAN_AMOUNT} from the ${loans} loan(s) in this choice)`
@@ -219,8 +223,12 @@ export function checkSellerChoice(
   const problem = phaseProblem(state, "sellerDecision", "the seller's decision");
   if (problem) return problem;
   const delivery = deliveryOf(state);
-  if (choice.action === "accept") return checkAcceptWinner(delivery, choice.winner);
-  return checkBuyout(delivery, playerAt(state, decision.player), choice.loans ?? 0);
+  const seller = playerAt(state, decision.player);
+  if (choice.action === "buyout") return checkBuyout(delivery, seller, choice.loans ?? 0);
+  // Loans may come with an accept too (R-AUC-6): the same loan-limit check as everywhere.
+  const loanProblem = checkTakeLoans(seller, choice.loans ?? 0);
+  if (loanProblem) return `loans: ${loanProblem}`;
+  return checkAcceptWinner(delivery, choice.winner);
 }
 
 // --- timeout defaults (R-AUC-2..4) ---------------------------------------------------------------
@@ -392,7 +400,8 @@ export function applySellerChoice(
   const seller = playerAt(draft, decision.player);
   const containers = cloneJson(seller.ship.cargo);
   const price = winningTotal(delivery);
-  const events: GameEventBody[] = [];
+  // Loans first, with either action (R-AUC-6, R-RULE-5f): loan cards are public (R-RULE-13).
+  const events: GameEventBody[] = takeLoans(draft, seller.id, choice.loans ?? 0, false);
   let winner: PlayerId | null = null;
   let event: GameEventBody;
   if (choice.action === "accept") {
@@ -419,9 +428,8 @@ export function applySellerChoice(
       refunds: [],
     };
   } else {
-    // Loans first (R-RULE-5f), then the winning total into the Bank cash lots from lot I,
-    // skipping lots under auction (pg. 14, 16; R-BANK-1). A $0 buyout pays nothing (R-RULE-5e).
-    events.push(...takeLoans(draft, seller.id, choice.loans ?? 0, false));
+    // The winning total into the Bank cash lots from lot I, skipping lots under auction
+    // (pg. 14, 16; R-BANK-1). A $0 buyout pays nothing (R-RULE-5e).
     if (price > seller.cash) throw new Error("the seller cannot pay the buyout");
     seller.cash -= price;
     const paid = payCashToBank(draft.bank, price);
@@ -445,7 +453,8 @@ export function applySellerChoice(
     b.escrow = 0;
   }
   seller.ship.cargo = emptyCounts();
-  // The ship stays at Container Island; it sails to the ocean on a later turn (pg. 11).
+  // The ship stays at Container Island; it leaves by a later Sail to the ocean (pg. 11, option A:
+  // "If your ship is at any island or harbor, move it to the ocean").
   draft.delivery = null;
   events.push(event);
   return events.map(publicEvent);

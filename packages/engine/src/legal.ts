@@ -509,6 +509,7 @@ export interface SellerMoves {
   /** The winning total: what accepting earns twice over and buying out costs (pg. 16). */
   price: number;
   cash: number;
+  /** Loans may be attached to either action (`loans` on the choice), taken before settlement. */
   loans: LoanMoves;
   /** Accept: the seller gets `price` from the winner plus `price` from the supply (pg. 16). */
   accept: {

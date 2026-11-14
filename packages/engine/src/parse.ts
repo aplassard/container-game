@@ -471,8 +471,9 @@ export function parseRunoffBidChoice(raw: unknown): Parsed<RunoffBidChoice> {
 }
 
 /**
- * `{ kind: "seller", action: "accept", winner? }` or `{ kind: "seller", action: "buyout", loans? }`
- * (pg. 15-16, R-RULE-5d). Loans ride only on a buyout, the one seller choice that pays.
+ * `{ kind: "seller", action: "accept", winner?, loans? }` or
+ * `{ kind: "seller", action: "buyout", loans? }` (pg. 15-16, R-RULE-5d). Loans may ride on either
+ * action (R-AUC-6): a loan may be requested at any time, even during delivery auctions (pg. 16).
  */
 export function parseSellerChoice(raw: unknown): Parsed<SellerChoice> {
   return parsed((): SellerChoice => {
@@ -480,9 +481,10 @@ export function parseSellerChoice(raw: unknown): Parsed<SellerChoice> {
     if (required(raw, "kind", "choice") !== "seller") fail("choice.kind", 'must be "seller"');
     const action = required(raw, "action", "choice");
     if (action === "accept") {
-      const obj = fields(raw, "choice", ["kind", "action", "winner"]);
-      if (!Object.hasOwn(obj, "winner")) return { kind: "seller", action };
-      return { kind: "seller", action, winner: playerId(obj.winner, "choice.winner") };
+      const obj = fields(raw, "choice", ["kind", "action", "winner", "loans"]);
+      const loans = loansField(obj, "choice");
+      if (!Object.hasOwn(obj, "winner")) return { kind: "seller", action, ...loans };
+      return { kind: "seller", action, winner: playerId(obj.winner, "choice.winner"), ...loans };
     }
     if (action === "buyout") {
       const obj = fields(raw, "choice", ["kind", "action", "loans"]);

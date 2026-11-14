@@ -603,6 +603,77 @@ describe("the seller accepts (pg. 15-16, Government Subsidy)", () => {
     expect(player(after, 1).cash).toBe(20);
   });
 
+  it("may take loans with an accept, before settlement (pg. 16, R-AUC-6)", () => {
+    for (const loans of [1, 2]) {
+      const state = decided();
+      const supply = state.supply.cash;
+      const { state: after, events } = decide(state, { kind: "seller", action: "accept", loans });
+      expect(eventTypes(events).slice(0, 3)).toEqual([
+        "decisionResolved",
+        "loanTaken",
+        "deliverySettled",
+      ]);
+      expect(events[1]).toEqual({
+        type: "loanTaken",
+        player: 0,
+        count: loans,
+        forced: false,
+        visibility: { to: "all" },
+      });
+      expect(player(after, 0)).toMatchObject({ cash: 20 + 10 * loans + 14, loans });
+      expect(after.supply.cash).toBe(supply - 10 * loans - 7);
+    }
+    // With a tie the winner is still required, loans or not.
+    const tied = runoffs(
+      bids(sailed(atOcean()), [
+        [1, 4],
+        [2, 4],
+      ]),
+      [
+        [1, 2],
+        [2, 2],
+      ],
+    );
+    rejectFor(
+      tied,
+      "sellerDecision",
+      0,
+      { kind: "seller", action: "accept", loans: 1 },
+      "name the winner",
+    );
+    const { state: named } = decide(tied, {
+      kind: "seller",
+      action: "accept",
+      winner: 2,
+      loans: 1,
+    });
+    expect(player(named, 0).loans).toBe(1);
+  });
+
+  it("rejects loans on an accept beyond the limit of 2, state unchanged", () => {
+    const state = decided();
+    rejectFor(
+      state,
+      "sellerDecision",
+      0,
+      { kind: "seller", action: "accept", loans: 3 },
+      "at most 2 more",
+    );
+    setLoans(state, 0, 2);
+    rejectFor(
+      state,
+      "sellerDecision",
+      0,
+      { kind: "seller", action: "accept", loans: 1 },
+      "maximum of 2 loans",
+    );
+    // The timeout default still takes no loan.
+    expect(defaultChoice(state, idOf(state, "sellerDecision", 0))).toEqual({
+      kind: "seller",
+      action: "accept",
+    });
+  });
+
   it("accepts naming the single finalist, and rejects naming a loser", () => {
     const state = decided();
     expect(
@@ -819,7 +890,11 @@ describe("the seller buys out (pg. 16, R-AUC-5, R-RULE-5d-f)", () => {
   it("rejects malformed seller choices", () => {
     const state = decided();
     const cases: [unknown, string][] = [
-      [{ kind: "seller", action: "accept", loans: 1 }, 'unexpected field "loans"'],
+      [{ kind: "seller", action: "accept", loans: -1 }, "choice.loans must not be negative"],
+      [{ kind: "seller", action: "accept", loans: 0.5 }, "choice.loans must be a whole number"],
+      [{ kind: "seller", action: "accept", loans: "1" }, "choice.loans must be a whole number"],
+      [{ kind: "seller", action: "accept", loans: 1e9 }, "choice.loans is too large"],
+      [{ kind: "seller", action: "accept", amount: 1 }, 'unexpected field "amount"'],
       [{ kind: "seller", action: "buyout", winner: 1 }, 'unexpected field "winner"'],
       [{ kind: "seller", action: "pass" }, 'choice.action must be "accept"'],
       [{ kind: "seller" }, "choice.action is missing"],

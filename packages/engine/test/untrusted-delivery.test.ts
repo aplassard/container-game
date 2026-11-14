@@ -160,6 +160,14 @@ describe("hostile seller choices", () => {
     ["a winner who is no player", { ...ok, winner: 9 }, "player 9 did not make the highest bid"],
     ["an absurd buyout loan", { kind: "seller", action: "buyout", loans: 1e9 }, "too large"],
     ["a bid amount", { ...ok, amount: 3 }, 'unexpected field "amount"'],
+    [
+      "a 1 MB loan count on an accept",
+      { ...ok, loans: HUGE },
+      "choice.loans must be a whole number",
+    ],
+    ["an absurd accept loan", { ...ok, loans: 1e9 }, "choice.loans is too large"],
+    ["a BigInt accept loan", { ...ok, loans: 1n }, "not a JSON value"],
+    ["too many accept loans", { ...ok, loans: 3 }, "at most 2 more"],
   ];
   for (const [name, choice, reason] of cases) {
     it(`rejects ${name}`, () => {
@@ -169,6 +177,7 @@ describe("hostile seller choices", () => {
 
   it("keeps the largest legal seller choice tiny", () => {
     expect(snapshot({ kind: "seller", action: "buyout", loans: 2 }).ok).toBe(true);
+    expect(snapshot({ kind: "seller", action: "accept", winner: 4, loans: 2 }).ok).toBe(true);
   });
 });
 

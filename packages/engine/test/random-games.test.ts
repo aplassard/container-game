@@ -118,6 +118,8 @@ export interface DeliveryCounts {
   accepted: number;
   buyouts: number;
   buyoutWithLoan: number;
+  /** An accept that carried a loan (R-AUC-6). */
+  acceptWithLoan: number;
   /** Delivery or runoff bids that carried loans. */
   bidWithLoan: number;
   /** Every initial bid was $0. */
@@ -139,6 +141,7 @@ export function emptyDeliveryCounts(): DeliveryCounts {
     accepted: 0,
     buyouts: 0,
     buyoutWithLoan: 0,
+    acceptWithLoan: 0,
     bidWithLoan: 0,
     allZero: 0,
     inGameEndTurn: 0,
@@ -183,8 +186,10 @@ function checkDeliveryStep(
         if (choice.kind === "seller" && choice.action === "accept" && choice.winner !== undefined)
           counts.sellerPick += 1;
       }
-      if (choice.kind === "seller" && choice.action === "buyout" && (choice.loans ?? 0) > 0)
-        counts.buyoutWithLoan += 1;
+      if (choice.kind === "seller" && (choice.loans ?? 0) > 0) {
+        if (choice.action === "buyout") counts.buyoutWithLoan += 1;
+        else counts.acceptWithLoan += 1;
+      }
       if (before.turn.gameEndTriggered) counts.inGameEndTurn += 1;
       if (before.turn.actionsUsed === 1) counts.onFirstAction += 1;
       else counts.onSecondAction += 1;
