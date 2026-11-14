@@ -24,17 +24,30 @@ import {
   openReturnPlacement,
 } from "./bank-auctions.js";
 import { playerAt } from "./board.js";
+import {
+  applyDeliveryBid,
+  applyRunoffBid,
+  applySellerChoice,
+  checkDeliveryBid,
+  checkRunoffBid,
+  checkSellerChoice,
+  defaultDeliveryBid,
+  defaultRunoffBid,
+  defaultSellerChoice,
+} from "./delivery.js";
 import { afterLoans, checkRepayLoans, checkTakeLoans, repayLoans, takeLoans } from "./loans.js";
 import { cloneJson } from "./lots.js";
 import {
   type Parsed,
   parseBankPlacementChoice,
+  parseDeliveryBidChoice,
   parseReturnPlacementChoice,
+  parseRunoffBidChoice,
   parseSeizureChoice,
+  parseSellerChoice,
   parseTurnChoice,
 } from "./parse.js";
 import { ACTIONS_PER_TURN, LOAN_AMOUNT } from "./rules.js";
-import { unavailableDecision, unavailableMove } from "./scope.js";
 import { applySeizure, checkSeizureChoice, defaultSeizure } from "./seizure.js";
 import { endGame, endTurn, openTurnDecision, publicEvent, resumeTurnStart } from "./turn.js";
 import type {
@@ -43,14 +56,20 @@ import type {
   Choice,
   ChoiceByDecisionKind,
   Decision,
+  DeliveryBidChoice,
+  DeliveryBidDecision,
   GameEvent,
   GameEventBody,
   GameState,
   PlayerState,
   ReturnPlacementChoice,
   ReturnPlacementDecision,
+  RunoffBidChoice,
+  RunoffBidDecision,
   SeizureChoice,
   SeizureDecision,
+  SellerChoice,
+  SellerDecision,
   TurnChoice,
   TurnDecision,
 } from "./types.js";
@@ -125,6 +144,9 @@ export type Checked =
       decision: BankPlacementDecision;
       choice: BankPlacementChoice;
     }
+  | { ok: true; kind: "deliveryBid"; decision: DeliveryBidDecision; choice: DeliveryBidChoice }
+  | { ok: true; kind: "runoffBid"; decision: RunoffBidDecision; choice: RunoffBidChoice }
+  | { ok: true; kind: "sellerDecision"; decision: SellerDecision; choice: SellerChoice }
   | { ok: false; reason: string };
 
 /** The reason `validate` gives when the engine itself fails while checking (a bug, not the player's). */
@@ -152,8 +174,6 @@ export function checkMove(state: GameState, decisionId: unknown, untrusted: unkn
   const found = findOpen(state, decisionId);
   if (!found.ok) return found;
   const { decision } = found;
-  const unavailable = unavailableDecision(decision.kind);
-  if (unavailable) return { ok: false, reason: unavailable };
   const copied = snapshot(untrusted);
   if (!copied.ok) return copied;
   const raw = copied.value;
@@ -182,12 +202,59 @@ export function checkMove(state: GameState, decisionId: unknown, untrusted: unkn
         ? { ok: false, reason: problem }
         : { ok: true, kind: "bankPlacement", decision, choice: parsed.value };
     }
-    default: {
-      // Exhaustiveness only: the delivery decision kinds were rejected by the scope gate above.
-      const gated: "deliveryBid" | "runoffBid" | "sellerDecision" = decision.kind;
-      return { ok: false, reason: `${gated} decisions are not available` };
+    case "deliveryBid": {
+      const parsed = parseAuction(decision, fields, "deliveryBid", parseDeliveryBidChoice);
+      if (!parsed.ok) return parsed;
+      const problem = checkDeliveryBid(state, decision, parsed.value);
+      return problem
+        ? { ok: false, reason: problem }
+        : { ok: true, kind: "deliveryBid", decision, choice: parsed.value };
+    }
+    case "runoffBid": {
+      const parsed = parseAuction(decision, fields, "runoffBid", parseRunoffBidChoice);
+      if (!parsed.ok) return parsed;
+      const problem = checkRunoffBid(state, decision, parsed.value);
+      return problem
+        ? { ok: false, reason: problem }
+        : { ok: true, kind: "runoffBid", decision, choice: parsed.value };
+    }
+    case "sellerDecision": {
+      const parsed = parseAuction(decision, fields, "seller", parseSellerChoice);
+      if (!parsed.ok) return parsed;
+      const problem = checkSellerChoice(state, decision, parsed.value);
+      return problem
+        ? { ok: false, reason: problem }
+        : { ok: true, kind: "sellerDecision", decision, choice: parsed.value };
     }
   }
+}
+
+/**
+ * Parses the choice of a delivery auction decision. Loans are taken inside the bid or buyout
+ * itself (R-AUC-6), and repaying is a free action of one's own turn that the auction forbids
+ * (pg. 15, 17; R-RULE-6), so those two kinds get a pointed reason.
+ */
+function parseAuction<T>(
+  decision: Decision,
+  fields: Record<string, unknown>,
+  kind: string,
+  parse: (raw: unknown) => Parsed<T>,
+): Parsed<T> {
+  if (fields.kind === "takeLoan") {
+    const where = kind === "seller" ? "a buyout" : "your bid";
+    return {
+      ok: false,
+      reason: `decision ${decision.id} is a ${decision.kind} decision: take loans with the "loans" field of ${where} (pg. 16, R-AUC-6)`,
+    };
+  }
+  if (fields.kind === "repayLoan") {
+    return {
+      ok: false,
+      reason:
+        "you cannot repay loans during a delivery auction: only on your own turn, after paying interest (pg. 15, 17)",
+    };
+  }
+  return parseOther(decision, fields, kind, parse);
 }
 
 /** Parses the (snapshotted) choice of a decision that takes exactly one choice kind. */
@@ -219,8 +286,6 @@ function checkTurn(
       reason: `a ${kind} choice resolves a ${OTHER_CHOICE_KINDS[kind]} decision, but decision ${decision.id} is a turn decision`,
     };
   }
-  const gated = unavailableMove(fields);
-  if (gated) return { ok: false, reason: gated };
   const parsed = parseTurnChoice(fields);
   if (!parsed.ok) return parsed;
   const problem = checkTurnChoice(state, parsed.value);
@@ -293,9 +358,7 @@ function checkPayingMove(state: GameState, player: PlayerState, choice: TurnChoi
     case "reprice":
       return checkReprice(player, choice);
     case "sail":
-      // Container Island never gets here (the scope gate rejects it first); routed through the
-      // gate again only to narrow the type.
-      return choice.to === "island" ? unavailableMove(choice) : checkSail(state, player, choice);
+      return checkSail(state, player, choice);
     case "takeLoan":
       return checkTakeLoans(player, choice.count);
     case "repayLoan":
@@ -357,6 +420,21 @@ export function resolve(state: GameState, decisionId: unknown, choice: unknown):
       // Continue the game-end resolution, or the turn's bankAuctions step (then its actions).
       events.push(...(draft.phase === "ending" ? endGame(draft) : resumeTurnStart(draft, true)));
       break;
+    // Delivery auction decisions (pg. 15-16). Each bid applies once; the one that closes a round
+    // also reveals it and opens the next phase (R-AUC-8).
+    case "deliveryBid":
+      events.push(...applyDeliveryBid(draft, checked.decision, checked.choice));
+      break;
+    case "runoffBid":
+      events.push(...applyRunoffBid(draft, checked.decision, checked.choice));
+      break;
+    case "sellerDecision":
+      events.push(...applySellerChoice(draft, checked.decision, checked.choice));
+      // The seller's turn ends at once, even with an action left: no further actions or free
+      // actions, loan repayment included (pg. 11, 15; R-RULE-6). In the game-end turn the game
+      // end follows (R-RULE-15).
+      events.push(...endTurn(draft));
+      break;
     case "turn":
       events.push(...applyTurnChoice(draft, checked.choice));
       break;
@@ -384,7 +462,8 @@ function applyTurnChoice(draft: GameState, choice: TurnChoice): GameEvent[] {
       const action = applyAction(draft, choice);
       draft.turn.actionsUsed += 1;
       const events = [...loans, ...action].map(publicEvent);
-      // An outbid player's returnPlacement decision comes first (R-PROTO-7).
+      // An outbid player's returnPlacement decision, or the delivery auction's bid decisions,
+      // come first (R-PROTO-7).
       if (draft.openDecisions.length > 0) return events;
       return [...events, openTurnDecision(draft)];
     }
@@ -408,7 +487,6 @@ function applyAction(draft: GameState, choice: TurnChoice): GameEventBody[] {
     case "reprice":
       return applyReprice(draft, id, choice);
     case "sail":
-      if (choice.to === "island") throw new Error("sail to island cannot be applied");
       return applySail(draft, id, choice);
     case "callBank": {
       const { events, returned } = applyCallBank(draft, id, choice);
@@ -423,9 +501,11 @@ function applyAction(draft: GameState, choice: TurnChoice): GameEventBody[] {
 
 /**
  * What a timeout applies (R-PROTO-3). A missed turn move is a pass: the turn ends (R-PROTO-4,
- * R-RULE-25). A missed seizure choice takes from the cheapest lot, then by colour order, and pays
- * in colour order (R-PROTO-8). A missed re-placement leaves the returned containers in the lots
- * they came from; a missed Bank placement pays in colour order (R-PROTO-8, R-RULE-29).
+ * R-RULE-25). A missed delivery or runoff bid is $0 with no loan; a missed seller decision
+ * accepts with no loan, a surviving tie going to the finalist earliest in turn order after the
+ * seller (R-AUC-2..4). A missed seizure choice takes from the cheapest lot, then by colour order,
+ * and pays in colour order (R-PROTO-8). A missed re-placement leaves the returned containers in
+ * the lots they came from; a missed Bank placement pays in colour order (R-PROTO-8, R-RULE-29).
  */
 export function defaultChoice(state: GameState, decisionId: unknown): Choice {
   const found = findOpen(state, decisionId);
@@ -440,7 +520,11 @@ export function defaultChoice(state: GameState, decisionId: unknown): Choice {
       return defaultReturnPlacement(decision);
     case "bankPlacement":
       return defaultBankPlacement(state, decision.player);
-    default:
-      throw new IllegalMoveError(decisionId, unavailableDecision(decision.kind) ?? "not available");
+    case "deliveryBid":
+      return defaultDeliveryBid();
+    case "runoffBid":
+      return defaultRunoffBid();
+    case "sellerDecision":
+      return defaultSellerChoice(state);
   }
 }

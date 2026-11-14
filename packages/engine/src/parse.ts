@@ -21,12 +21,15 @@ import type {
   CallBankChoice,
   Color,
   ColorCounts,
+  DeliveryBidChoice,
   FactoryLots,
   HarborLots,
   ReturnPlacementChoice,
+  RunoffBidChoice,
   SailChoice,
   SeizedContainer,
   SeizureChoice,
+  SellerChoice,
   TileContainers,
   TurnChoice,
 } from "./types.js";
@@ -427,5 +430,69 @@ export function parseBankPlacementChoice(raw: unknown): Parsed<BankPlacementChoi
     );
     const paymentOrder = order.map((c, i) => color(c, `choice.paymentOrder[${i}]`));
     return { kind: "bankPlacement" as const, paymentOrder };
+  });
+}
+
+/**
+ * The largest sealed delivery amount that is well-formed. A bid is limited by the bidder's cash
+ * (a rules check), not by MAX_CHOICE_NUMBER: cash in hand can exceed $1000 late in a game, since
+ * every accepted delivery adds a subsidy (pg. 16). This bound only keeps the arithmetic on
+ * amounts exact.
+ */
+export const MAX_BID_AMOUNT = 1_000_000_000;
+
+/** A whole-dollar sealed amount >= 0 (pg. 15-16, R-RULE-5a/5h; bluff cards omitted, R-RULE-16). */
+function bidAmount(value: unknown, path: string): number {
+  if (typeof value !== "number" || !Number.isInteger(value)) {
+    fail(path, `must be a whole number of dollars, got ${describe(value)}`);
+  }
+  if (value < 0) fail(path, `must not be negative, got ${value}`);
+  if (value > MAX_BID_AMOUNT) fail(path, `is too large (${value})`);
+  return value === 0 ? 0 : value;
+}
+
+/** `{ kind: "deliveryBid" | "runoffBid", amount, loans? }` (R-AUC-1, R-AUC-6). */
+function parseSealed<K extends "deliveryBid" | "runoffBid">(
+  raw: unknown,
+  kind: K,
+): { kind: K; amount: number; loans?: number } {
+  const obj = fields(raw, "choice", ["kind", "amount", "loans"]);
+  if (required(obj, "kind", "choice") !== kind) fail("choice.kind", `must be "${kind}"`);
+  const amount = bidAmount(required(obj, "amount", "choice"), "choice.amount");
+  return { kind, amount, ...loansField(obj, "choice") };
+}
+
+export function parseDeliveryBidChoice(raw: unknown): Parsed<DeliveryBidChoice> {
+  return parsed(() => parseSealed(raw, "deliveryBid"));
+}
+
+export function parseRunoffBidChoice(raw: unknown): Parsed<RunoffBidChoice> {
+  return parsed(() => parseSealed(raw, "runoffBid"));
+}
+
+/**
+ * `{ kind: "seller", action: "accept", winner?, loans? }` or
+ * `{ kind: "seller", action: "buyout", loans? }` (pg. 15-16, R-RULE-5d). Loans may ride on either
+ * action (R-AUC-6): a loan may be requested at any time, even during delivery auctions (pg. 16).
+ */
+export function parseSellerChoice(raw: unknown): Parsed<SellerChoice> {
+  return parsed((): SellerChoice => {
+    if (!isFields(raw)) fail("choice", "must be an object");
+    if (required(raw, "kind", "choice") !== "seller") fail("choice.kind", 'must be "seller"');
+    const action = required(raw, "action", "choice");
+    if (action === "accept") {
+      const obj = fields(raw, "choice", ["kind", "action", "winner", "loans"]);
+      const loans = loansField(obj, "choice");
+      if (!Object.hasOwn(obj, "winner")) return { kind: "seller", action, ...loans };
+      return { kind: "seller", action, winner: playerId(obj.winner, "choice.winner"), ...loans };
+    }
+    if (action === "buyout") {
+      const obj = fields(raw, "choice", ["kind", "action", "loans"]);
+      return { kind: "seller", action, ...loansField(obj, "choice") };
+    }
+    return fail(
+      "choice.action",
+      `must be "accept" (take the winning bid and the subsidy) or "buyout" (pay the winning bid to the Bank and keep the containers), got ${describe(action)}`,
+    );
   });
 }

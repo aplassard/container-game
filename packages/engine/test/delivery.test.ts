@@ -168,6 +168,23 @@ describe("delivery auction: corrupted states", () => {
     expectOnly(state, "deliveryAuction");
   });
 
+  it("rejects an auction not opened by a Sail action of the actions step", () => {
+    const state = withDelivery(game());
+    state.turn.actionsUsed = 0;
+    expectOnly(state, "deliveryAuction");
+  });
+
+  it("rejects cargo at Container Island outside an auction (arriving opens one, R-RULE-27)", () => {
+    const state = game();
+    const p = player(state, 1);
+    state.supply.containers.white -= 1;
+    p.ship = { location: "island", cargo: { ...p.ship.cargo, white: 1 } };
+    expectOnly(state, "deliveryAuction");
+    p.ship.cargo.white = 0;
+    state.supply.containers.white += 1;
+    expectValid(state);
+  });
+
   it("rejects a seller ship that is not at the island with cargo", () => {
     const state = withDelivery(game());
     player(state, 0).ship.location = "ocean";
