@@ -1,0 +1,292 @@
+// Per-player views (R-RULE-13, specs/README.md obligations 8 and 16): what one seat may know,
+// built field by field from the public parts of the state plus that seat's own secrets. The server
+// serves `viewFor(state, seat)` to each seat, and `eventsFor(events, seat)` filters the event log.
+//
+// Secret, never in another seat's view or events:
+// - cash in hand (`PlayerState.cash`) and the scoring card, until the game is finished (pg. 18);
+// - a delivery bidder's sealed bid until the bidding phase closes, its runoff bid until the runoff
+//   closes, and its escrow (= bid + runoff bid) until both are revealed (R-AUC-7);
+// - the seed and the PRNG state, always (obligation 16): the seed would also reveal the undealt
+//   scoring cards (R-RULE-31).
+// The supply's cash ledger is not shown either: the cash supply is unlimited (R-RULE-20), so the
+// ledger is no game component, and with the Bank lots and bid tiles it would give the sum of all
+// hands at a glance (R-RULE-13).
+
+import { emptyCounts } from "./counts.js";
+import { factoryStorageLimit, harborStorageLimit } from "./invariants.js";
+import {
+  type BankPlacementMoves,
+  bankPlacementMoves,
+  type DeliveryBidMoves,
+  deliveryBidMoves,
+  legalMoves,
+  type ReturnPlacementMoves,
+  type RunoffBidMoves,
+  returnPlacementMoves,
+  runoffBidMoves,
+  type SeizureMoves,
+  type SellerMoves,
+  seizureMoves,
+  sellerMoves,
+  type TurnMoves,
+} from "./legal.js";
+import { cloneJson } from "./lots.js";
+import { finalScores, scoringCard } from "./scoring.js";
+import type {
+  Color,
+  ColorCounts,
+  Decision,
+  DecisionKind,
+  DeliveryAuctionState,
+  FactoryLots,
+  GameConfig,
+  GameEvent,
+  GameState,
+  HarborLots,
+  OffShoreBank,
+  PlayerId,
+  PlayerState,
+  ReserveTokens,
+  Scores,
+  ScoringCard,
+  Ship,
+  TurnState,
+} from "./types.js";
+
+/**
+ * A player's public board (R-RULE-13). There is deliberately no `cash` and no `scoringCard`
+ * field: those are the viewer's own only (`YouView`), and everyone's once the game is finished
+ * (`scores`).
+ */
+export interface PublicPlayer {
+  id: PlayerId;
+  /** Factory colours in build order. */
+  factories: Color[];
+  warehouses: number;
+  /** Factory district storage limit (2 per factory); reserve tokens count against it. */
+  factoryStorage: number;
+  /** Harbor district storage limit (1 per warehouse); reserve tokens count against it. */
+  harborStorage: number;
+  /** Lot i is priced FACTORY_LOT_PRICES[i]. */
+  factoryLots: FactoryLots;
+  /** Lot i is priced HARBOR_LOT_PRICES[i]. */
+  harborLots: HarborLots;
+  reserveTokens: ReserveTokens;
+  ship: Ship;
+  holdingArea: ColorCounts;
+  scoringArea: ColorCounts;
+  loans: number;
+}
+
+/** The supply's pieces. Its cash ledger is not shown (see the header). */
+export interface PublicSupply {
+  containers: ColorCounts;
+  factories: ColorCounts;
+  warehouses: number;
+}
+
+/** A delivery bidder as everyone sees it. Escrow is never shown for others. */
+export interface DeliveryBidderView {
+  player: PlayerId;
+  /** Public from its `bidPlaced` event. */
+  hasBid: boolean;
+  /** Null until the bidding phase closes (pg. 15, R-AUC-7). */
+  bid: number | null;
+  inRunoff: boolean;
+  /** Public from its `runoffBidPlaced` event. */
+  hasRunoffBid: boolean;
+  /** Null until the runoff closes (pg. 16, R-AUC-7). */
+  runoffBid: number | null;
+}
+
+export interface DeliveryView {
+  seller: PlayerId;
+  phase: DeliveryAuctionState["phase"];
+  /** The containers auctioned: all of the seller's cargo. */
+  cargo: ColorCounts;
+  /** In turn order after the seller. */
+  bidders: DeliveryBidderView[];
+  runoffBidders: PlayerId[];
+  finalists: PlayerId[];
+}
+
+/** The viewer's own secrets. */
+export interface YouView {
+  player: PlayerId;
+  /** Cash in hand. */
+  cash: number;
+  scoringCard: ScoringCard;
+  /** The viewer's own sealed bids and escrow while it bids in a delivery auction. */
+  delivery: { bid: number | null; runoffBid: number | null; escrow: number } | null;
+}
+
+/** One of the viewer's own open decisions, with its legal moves. */
+export type OwnDecision =
+  | { id: number; kind: "turn"; moves: TurnMoves }
+  | { id: number; kind: "deliveryBid"; moves: DeliveryBidMoves }
+  | { id: number; kind: "runoffBid"; moves: RunoffBidMoves }
+  | { id: number; kind: "sellerDecision"; moves: SellerMoves }
+  | { id: number; kind: "returnPlacement"; moves: ReturnPlacementMoves }
+  | { id: number; kind: "bankPlacement"; moves: BankPlacementMoves }
+  | { id: number; kind: "seizure"; moves: SeizureMoves };
+
+/** Another player's open decision: only that it exists (as its public `decisionOpened` said). */
+export interface OtherDecision {
+  id: number;
+  kind: DecisionKind;
+  player: PlayerId;
+}
+
+export interface PlayerViewBase {
+  /** Without the seed (obligation 16). */
+  config: Pick<GameConfig, "players" | "length">;
+  firstPlayer: PlayerId;
+  turn: TurnState;
+  /** By seat, the viewer included. */
+  players: PublicPlayer[];
+  supply: PublicSupply;
+  /** Bank lots and active auctions, bid tiles included (bids on tiles are public, R-RULE-13). */
+  bank: OffShoreBank;
+  delivery: DeliveryView | null;
+  you: YouView;
+  /** The viewer's own open decisions. */
+  decisions: OwnDecision[];
+  /** Every other open decision. */
+  waitingFor: OtherDecision[];
+}
+
+export type PlayerView =
+  | (PlayerViewBase & { phase: "playing" | "ending" })
+  /** Finished: the final scores reveal every scoring card and cash total (pg. 18). */
+  | (PlayerViewBase & { phase: "finished"; scores: Scores });
+
+function publicPlayer(p: PlayerState): PublicPlayer {
+  return {
+    id: p.id,
+    factories: [...p.factories],
+    warehouses: p.warehouses,
+    factoryStorage: factoryStorageLimit(p),
+    harborStorage: harborStorageLimit(p),
+    factoryLots: cloneJson(p.factoryLots),
+    harborLots: cloneJson(p.harborLots),
+    reserveTokens: cloneJson(p.reserveTokens),
+    ship: cloneJson(p.ship),
+    holdingArea: { ...p.holdingArea },
+    scoringArea: { ...p.scoringArea },
+    loans: p.loans,
+  };
+}
+
+/** The delivery auction as everyone sees it: amounts only once their round is revealed. */
+function deliveryView(state: GameState): DeliveryView | null {
+  const d = state.delivery;
+  if (!d) return null;
+  const bidsRevealed = d.phase !== "bidding";
+  const runoffRevealed = d.phase === "sellerDecision";
+  const bidders = d.bidders.map(
+    (b): DeliveryBidderView => ({
+      player: b.player,
+      hasBid: b.bid !== null,
+      bid: bidsRevealed ? b.bid : null,
+      inRunoff: d.runoffBidders.includes(b.player),
+      hasRunoffBid: b.runoffBid !== null,
+      runoffBid: runoffRevealed ? b.runoffBid : null,
+    }),
+  );
+  const seller = state.players[d.seller];
+  return {
+    seller: d.seller,
+    phase: d.phase,
+    cargo: seller ? { ...seller.ship.cargo } : emptyCounts(),
+    bidders,
+    runoffBidders: [...d.runoffBidders],
+    finalists: [...d.finalists],
+  };
+}
+
+function you(state: GameState, me: PlayerState): YouView {
+  const bidder = state.delivery?.bidders.find((b) => b.player === me.id);
+  return {
+    player: me.id,
+    cash: me.cash,
+    scoringCard: scoringCard(me.scoringCard),
+    delivery: bidder
+      ? { bid: bidder.bid, runoffBid: bidder.runoffBid, escrow: bidder.escrow }
+      : null,
+  };
+}
+
+/** The viewer's own open decision with its moves, from the engine's legal-move helpers. */
+function ownDecision(state: GameState, d: Decision): OwnDecision {
+  const missing = (): never => {
+    throw new Error(`no moves for open decision ${d.id} (${d.kind})`);
+  };
+  switch (d.kind) {
+    case "turn":
+      return { id: d.id, kind: d.kind, moves: legalMoves(state, d.id) ?? missing() };
+    case "deliveryBid":
+      return {
+        id: d.id,
+        kind: d.kind,
+        moves: deliveryBidMoves(state, d.id, d.player) ?? missing(),
+      };
+    case "runoffBid":
+      return { id: d.id, kind: d.kind, moves: runoffBidMoves(state, d.id, d.player) ?? missing() };
+    case "sellerDecision":
+      return { id: d.id, kind: d.kind, moves: sellerMoves(state, d.id, d.player) ?? missing() };
+    case "returnPlacement":
+      return { id: d.id, kind: d.kind, moves: returnPlacementMoves(state, d.id) ?? missing() };
+    case "bankPlacement":
+      return { id: d.id, kind: d.kind, moves: bankPlacementMoves(state, d.id) ?? missing() };
+    case "seizure":
+      return { id: d.id, kind: d.kind, moves: seizureMoves(state, d.id) ?? missing() };
+  }
+}
+
+/**
+ * What seat `player` may know (R-RULE-13): every public board, the Bank and its auctions, the
+ * supply's pieces, the turn, the delivery auction with only revealed amounts, its own cash,
+ * scoring card and sealed bids, its own open decisions with their legal moves, and who else is
+ * being waited for. Once the game is finished it also carries the final scores, which reveal every
+ * card and cash total (pg. 18). Never the seed or the PRNG state. Pure; plain JSON.
+ */
+export function viewFor(state: GameState, player: PlayerId): PlayerView {
+  const me = state.players[player];
+  if (!Number.isInteger(player) || !me || me.id !== player) {
+    throw new Error(`no player ${String(player)} in this game`);
+  }
+  const base: PlayerViewBase = {
+    config: { players: state.config.players, length: state.config.length },
+    firstPlayer: state.firstPlayer,
+    turn: { ...state.turn },
+    players: state.players.map(publicPlayer),
+    supply: {
+      containers: { ...state.supply.containers },
+      factories: { ...state.supply.factories },
+      warehouses: state.supply.warehouses,
+    },
+    bank: cloneJson(state.bank),
+    delivery: deliveryView(state),
+    you: you(state, me),
+    decisions: state.openDecisions
+      .filter((d) => d.player === player)
+      .map((d) => ownDecision(state, d)),
+    // Ids, kinds and owners of open decisions are public: every one was announced by a public
+    // `decisionOpened` event.
+    waitingFor: state.openDecisions
+      .filter((d) => d.player !== player)
+      .map((d) => ({ id: d.id, kind: d.kind, player: d.player })),
+  };
+  if (state.phase === "finished") return { ...base, phase: "finished", scores: finalScores(state) };
+  return { ...base, phase: state.phase };
+}
+
+/** Whether `player` may see `event`: public events and events private to that player. */
+export function visibleTo(event: GameEvent, player: PlayerId): boolean {
+  return event.visibility.to === "all" || event.visibility.player === player;
+}
+
+/** The events `player` may see, in order (obligation 8). */
+export function eventsFor(events: readonly GameEvent[], player: PlayerId): GameEvent[] {
+  return events.filter((e) => visibleTo(e, player));
+}
