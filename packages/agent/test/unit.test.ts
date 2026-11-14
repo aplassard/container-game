@@ -113,6 +113,8 @@ describe("options layer", () => {
     if (!produce) throw new Error("no produce");
     expect(expandPick(menu, produce.id, { prices: '{"red": 3}' })).toMatchObject({ ok: true });
     expect(expandPick(menu, produce.id, { prices: 3 })).toMatchObject({ ok: true });
+    expect(expandPick(menu, produce.id, { prices: "$2,$2" })).toMatchObject({ ok: true });
+    expect(expandPick(menu, produce.id, { prices: "2,3" })).toMatchObject({ ok: false });
     let seen: unknown;
     const fake = {
       ...menu,

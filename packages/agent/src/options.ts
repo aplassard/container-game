@@ -137,7 +137,10 @@ function priceParams(
     try {
       raw = JSON.parse(raw);
     } catch {
-      return 'prices must look like {"red": 3}';
+      // "$2,$2": one price for all is fine; different prices need a colour each.
+      const numbers = [...new Set(raw.match(/\d+/g) ?? [])];
+      if (numbers.length !== 1) return 'use price for one price, or prices like {"red": 3}';
+      raw = Number(numbers[0]);
     }
   }
   if (typeof raw === "number" && all === undefined) {
@@ -293,7 +296,7 @@ function turnOptions(view: PlayerView, moves: TurnMoves): MenuOption[] {
       add(
         id,
         `Produce ${what}; pay $${produce.wage} wage to P${produce.wageTo}${loansNote(produce.loansNeeded)}. New containers go at $${DEFAULT_FACTORY_PRICE} unless priced.`,
-        "price|prices ($1-4)",
+        'price ($1-4, all) or prices {"red": 3}',
         (params) => {
           const pricing = priceParams(params, FACTORY_PRICES);
           if (typeof pricing === "string") return fail(pricing);
@@ -542,7 +545,7 @@ function turnOptions(view: PlayerView, moves: TurnMoves): MenuOption[] {
     add(
       "reprice-factory",
       "Reprice your factory containers (default: all at $2).",
-      "price|prices ($1-4)",
+      'price ($1-4, all) or prices {"red": 3}',
       (params) => {
         const pricing = priceParams(params, FACTORY_PRICES);
         if (typeof pricing === "string") return fail(pricing);
@@ -568,7 +571,7 @@ function turnOptions(view: PlayerView, moves: TurnMoves): MenuOption[] {
     add(
       "reprice-harbor",
       `Reprice your harbor containers (default: all at $${DEFAULT_HARBOR_PRICE}).`,
-      "price|prices ($2-6)",
+      'price ($2-6, all) or prices {"red": 5}',
       (params) => {
         const pricing = priceParams(params, HARBOR_PRICES);
         if (typeof pricing === "string") return fail(pricing);
