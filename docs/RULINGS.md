@@ -505,6 +505,7 @@ These rulings come from the rulebook audit. Pages are printed pages.
   - Loans: −$11 each.
   - Winner: highest total. Tiebreak: most containers in the factory district, then a shared victory. Negative totals are allowed.
   - An empty scoring area discards nothing and scores $0.
+  - Representation (digital adaptation): final scoring reads the finished state and moves nothing. The discarded containers stay in the scoring area and no scoring cash is paid; the itemised scores (`finalScores`, carried by the public `gameFinished` event) say what each step would move. The finished state therefore still shows each scoring area as it was at the game end, and every conservation invariant holds unchanged. The scores reveal every scoring card and cash total, which is correct only once the game is finished (pg. 18: players reveal their cards and count their cash).
 - **Rationale:** The discard choice never changes two-value eligibility or the tiebreak, so maximising money is always right. The pg. 19 example matches.
 
 ### R-RULE-15: Game-end sequence

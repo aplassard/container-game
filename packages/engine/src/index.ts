@@ -50,5 +50,13 @@ export { loansNeededFor } from "./loans.js";
 export { MAX_BID_AMOUNT, MAX_CHOICE_NUMBER } from "./parse.js";
 export { type Drawn, nextUint32, randomInt, seedPrng, shuffle } from "./prng.js";
 export * from "./rules.js";
+export {
+  chooseDiscard,
+  finalScores,
+  SCORING_ROWS,
+  scoreIsland,
+  scoreLeftovers,
+  scoringCard,
+} from "./scoring.js";
 export { createGame, validateConfig } from "./setup.js";
 export type * from "./types.js";

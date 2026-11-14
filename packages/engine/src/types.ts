@@ -546,7 +546,13 @@ export type GameEventBody =
     }
   /** The supply ran out of a second colour; the game ends after this turn (pg. 18). */
   | { type: "gameEndTriggered"; player: PlayerId; emptyColors: Color[] }
-  | { type: "gameFinished" };
+  /**
+   * The game is over (pg. 18): the game-end sequence is complete and nothing is open. `scores` is
+   * the final scoring (`finalScores`), so the event log alone can show the final scoring screen.
+   * It is the one public event that carries cash-in-hand totals and scoring cards: both are
+   * revealed at the game end (pg. 18, R-RULE-13, R-RULE-14).
+   */
+  | { type: "gameFinished"; scores: Scores };
 
 export type GameEvent = GameEventBody & { visibility: Visibility };
 
@@ -590,4 +596,105 @@ export interface ScoringCard {
   six: Color;
   four: Color;
   two: Color;
+}
+
+// Final scoring (pg. 18-19, R-RULE-14). See scoring.ts.
+
+/** The rows of a scoring card, top to bottom: $10, the two-value colour, $6, $4, $2 (pg. 18). */
+export type ScoringRow = "ten" | "twoValue" | "six" | "four" | "two";
+
+/**
+ * Why the discarded colour was discarded (pg. 18 step 1, R-RULE-14):
+ * - `mostCommon`: it was the one most common colour;
+ * - `twoValueTied`: the two-value colour was tied for most common, so it must be discarded;
+ * - `lowestValue`: several colours tied without the two-value colour; the player's free choice is
+ *   made automatically as the tied colour with the lowest card value, which maximises the score
+ *   (R-RULE-14).
+ */
+export type DiscardReason = "mostCommon" | "twoValueTied" | "lowestValue";
+
+export interface Discard {
+  color: Color;
+  /** Containers of `color` returned to the supply; they score $0. */
+  count: number;
+  /** Every colour tied for most common, `color` included, in colour order. */
+  tied: Color[];
+  reason: DiscardReason;
+  /** True when the player had a choice (a tie without the two-value colour) and the engine made it. */
+  automatic: boolean;
+}
+
+/** One row of the player's scoring card applied to the scoring area after the discard. */
+export interface IslandRow {
+  row: ScoringRow;
+  color: Color;
+  /** Containers of `color` scored (0 for the discarded colour). */
+  count: number;
+  /** Value per container: the row's value; for the two-value row $10 or $5 (pg. 18). */
+  value: number;
+  total: number;
+}
+
+export interface IslandScore {
+  /** The scoring area at the game end, before the discard. */
+  containers: ColorCounts;
+  /** The scoring area held at least 1 container of every colour before the discard (pg. 18). */
+  allColors: boolean;
+  /** Null when the scoring area is empty (R-RULE-14). */
+  discard: Discard | null;
+  /** The five card rows in card order. */
+  rows: IslandRow[];
+  total: number;
+}
+
+export interface LeftoverLine {
+  count: number;
+  /** Per container, any colour (pg. 18 step 3). */
+  value: number;
+  total: number;
+}
+
+export interface LeftoverScore {
+  ship: LeftoverLine;
+  holdingArea: LeftoverLine;
+  harbor: LeftoverLine;
+  factory: LeftoverLine;
+  total: number;
+}
+
+export interface LoanScore {
+  count: number;
+  /** Each outstanding loan costs $10 plus $1 interest (pg. 18 step 4). */
+  perLoan: number;
+  /** Zero or negative. */
+  total: number;
+}
+
+export interface PlayerScore {
+  player: PlayerId;
+  /** The player's scoring card, revealed at the game end (pg. 18). */
+  card: ScoringCard;
+  /** Cash in hand at the game end. */
+  cash: number;
+  island: IslandScore;
+  leftovers: LeftoverScore;
+  loans: LoanScore;
+  /** cash + island.total + leftovers.total + loans.total; may be negative (R-RULE-14). */
+  total: number;
+  /** Containers left in the factory district: the tiebreak (pg. 18 step 5). */
+  factoryContainers: number;
+  /**
+   * 1 for the winner(s). Players share a rank only when tied on total and on factory containers:
+   * that is a shared victory for rank 1 (pg. 18 step 5).
+   */
+  rank: number;
+}
+
+export interface Scores {
+  /** By seat: players[i].player === i. */
+  players: PlayerScore[];
+  /** Seats from first place to last; equal ranks in seat order. */
+  ranking: PlayerId[];
+  /** Every player of rank 1: more than one is a shared victory. */
+  winners: PlayerId[];
 }
