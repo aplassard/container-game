@@ -128,10 +128,7 @@ describe("replay verification on boot", () => {
       "a decision row out of step with its resolution",
       "UPDATE decisions SET resolved_by = 'timeout' WHERE id = (SELECT decision_id FROM resolutions WHERE n = 1 AND resolved_by = 'player') ",
     ],
-    [
-      "a missing decision row",
-      "DELETE FROM decisions WHERE id = (SELECT max(id) FROM decisions)",
-    ],
+    ["a missing decision row", "DELETE FROM decisions WHERE id = (SELECT max(id) FROM decisions)"],
   ];
   for (const [what, sql] of tamperings) {
     it(`refuses ${what}`, () => {
