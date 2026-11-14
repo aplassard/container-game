@@ -508,7 +508,7 @@ These rulings come from the rulebook audit. Pages are printed pages.
   - Loans: −$11 each.
   - Winner: highest total. Tiebreak: most containers in the factory district, then a shared victory. Negative totals are allowed.
   - An empty scoring area discards nothing and scores $0.
-  - Representation (digital adaptation): final scoring reads the finished state and moves nothing. The discarded containers stay in the scoring area and no scoring cash is paid; the itemised scores (`finalScores`, carried by the public `gameFinished` event) say what each step would move. The finished state therefore still shows each scoring area as it was at the game end, and every conservation invariant holds unchanged. The scores reveal every scoring card and cash total, which is correct only once the game is finished (pg. 18: players reveal their cards and count their cash).
+  - Representation (digital adaptation): final scoring reads the finished state and moves nothing. The discarded containers stay in the scoring area and no scoring cash is paid; the itemised scores (`finalScores`, carried by the public `gameFinished` event) say what each step would move. The finished state therefore still shows each scoring area as it was at the game end, and every conservation invariant holds unchanged. A client showing the discards (crossed out, as on pg. 19) takes them from `scores.players[i].island.discard`, not from the scoring area. The scores reveal every scoring card and cash total, which is correct only once the game is finished (pg. 18: players reveal their cards and count their cash).
 - **Rationale:** The discard choice never changes two-value eligibility or the tiebreak, so maximising money is always right. The pg. 19 example matches.
 
 ### R-RULE-15: Game-end sequence
@@ -653,8 +653,12 @@ See R-RULE-26 (purchases) and R-RULE-8a (Bank bids). Delivery bids may be $0 (R-
 - **Rulebook:** not addressed. The only end condition is the supply running out of 2 colours (pg. 18); unpaid interest with nothing left to seize is forgiven "for the current turn only" (pg. 17).
 - **Status:** Open. Flagged to the owner as a non-blocking question.
 - **Facts:**
-  - The state: every player has $0 in hand and no container on any board (factory and harbor districts, ship, holding area), except possibly in the scoring area. If loans are taken, every player is at 2 loans; their interest goes unpaid, the scoring area is seized, and from then on the interest is forgiven every turn (pg. 17).
-  - From there no Produce ($1 wage), purchase (no seller has containers), Call Bank (no cash or containers to bid), or Build (no cash) is possible, so the supply never empties and the game cannot reach its end condition.
+  - The state, during play (no delivery auction in progress):
+    - every player has $0 in hand and is at 2 loans (anyone below 2 can borrow $10 at any time, pg. 16, then pay the wage and produce);
+    - no container is on any board (factory and harbor districts, ship, holding area), except possibly in a scoring area;
+    - no Bank auction is active: no bid tile is held (the holder of a container bid on a cash lot would win that lot's cash at its turn start and restart the economy).
+  - Interest then goes unpaid, any scoring-area containers are seized, and from then on the interest is forgiven every turn (pg. 17).
+  - From there no Produce ($1 wage), purchase (no seller has containers), Call Bank (the minimum opening bid is $1 or 1 container, R-RULE-8a, and nobody has either), or Build (no cash) is possible, so the supply never empties and the game cannot reach its end condition.
   - The protocol is never stuck: a pass is always legal, so turns keep passing (R-RULE-25).
   - It requires every player, the human included, to be bankrupt. Random play in the engine's property tests reaches it in about 0.5% of games (9 of 2000 in one measured run).
 - **Ruling:** None. No rule has been invented; the engine keeps passing turns. The full-game property tests require any game that hits their step cap to be in this state.

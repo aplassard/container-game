@@ -25,7 +25,6 @@ import {
   type GameLength,
   type GameState,
   IllegalMoveError,
-  MAX_LOANS,
   PLAYER_COUNTS,
   type PlayerCount,
   resolve,
@@ -36,6 +35,7 @@ import {
   validate,
 } from "../src/index.js";
 import { seedArb } from "./arbitraries.js";
+import { deadEconomy, deadForNonBorrowingDriver } from "./dead-economy.js";
 import { Rng, randomChoice } from "./driver.js";
 
 /** The engine's tsconfig has no Node types; tests only read two environment variables. */
@@ -49,6 +49,8 @@ function envInt(name: string, fallback: number): number {
 
 const NUM_RUNS = envInt("FC_NUM_RUNS", 120);
 const FC_SEED = envInt("FC_SEED", 20261114);
+/** About 60 ms per game on a laptop; the timeout leaves several times that. */
+const PROPERTY_TIMEOUT_MS = Math.max(120_000, NUM_RUNS * 300);
 
 /** Step caps by length: generous, several times the mean game (see the annotations). */
 const STEP_CAP: Record<GameLength, number> = { short: 1500, standard: 2000, extended: 2500 };
@@ -56,7 +58,7 @@ const STEP_CAP: Record<GameLength, number> = { short: 1500, standard: 2000, exte
 /** How a random game is played: who borrows, and how often a decision times out. */
 interface Behaviour {
   loans: boolean;
-  /** Percent of steps resolved by `defaultChoice` (a missed deadline) instead of a random choice. */
+  /** Percent of steps resolved by `defaultChoice` (a missed deadline), not a random choice. */
   timeoutPercent: number;
 }
 
@@ -268,34 +270,10 @@ function checkFinished(game: PlayedGame): Scores {
   return scores;
 }
 
-/**
- * A dead economy: every player has $0 in hand and no container on its boards outside the scoring
- * area (which only a seizure can take). No move but sailing, repricing nothing and passing is left
- * (Produce needs the $1 wage, a purchase needs a seller with containers, Call Bank needs cash or
- * containers, Build needs cash) unless a player borrows. With loans, every player has taken both,
- * so interest is unpaid, the scoring area is seized and then the interest is forgiven every turn
- * (pg. 17): the supply never empties and the game never ends. The rulebook does not address this
- * (R-RULE-36, open); random "borrower" players (driver.ts) occasionally reach it. Without loans (`loans: false`, a
- * driver mode, not a rule) players could still borrow, but the driver never does. A game that hits
- * the step cap must be in this state, never stuck for another reason.
- */
-function deadEconomy(state: GameState, loans: boolean): boolean {
-  return state.players.every(
-    (p) =>
-      p.cash === 0 &&
-      (!loans || (p.loans === MAX_LOANS && sumCounts(p.scoringArea) === 0)) &&
-      sumLots(p.factoryLots) +
-        sumLots(p.harborLots) +
-        sumCounts(p.ship.cargo) +
-        sumCounts(p.holdingArea) ===
-        0,
-  );
-}
-
 interface Tally {
   games: number;
   finished: number;
-  /** Unfinished at the step cap, in a dead economy. */
+  /** Unfinished at the step cap, in a dead economy (R-RULE-36). */
   dead: number;
   steps: number;
   maxSteps: number;
@@ -309,10 +287,11 @@ function newTally(): Tally {
 function record(tally: Tally, game: PlayedGame, scores: Scores | null, behaviour: Behaviour): void {
   tally.games += 1;
   if (!scores) {
-    assert(
-      deadEconomy(game.state, behaviour.loans),
-      `unfinished after ${game.steps} steps, not a dead economy`,
-    );
+    // A game that hits the step cap must be in the dead economy of R-RULE-36, never stuck for
+    // another reason. The `loans: false` driver never borrows, so for it a player below 2 loans
+    // is stuck too (dead only for that driver, R-RULE-36).
+    const dead = behaviour.loans ? deadEconomy(game.state) : deadForNonBorrowingDriver(game.state);
+    assert(dead, `unfinished after ${game.steps} steps, not a dead economy`);
     tally.dead += 1;
   } else {
     tally.finished += 1;
@@ -343,31 +322,34 @@ const configArb: fc.Arbitrary<GameConfig> = fc.record({
 });
 
 describe("full random games", () => {
-  it(`play to the end keeping every invariant, with well-formed, deterministic scores (${NUM_RUNS} games)`, async ({
-    annotate,
-  }) => {
-    const tallies: Record<string, Tally> = {};
-    const started = Date.now();
-    fc.assert(
-      fc.property(configArb, seedArb, behaviourArb, (config, driverSeed, behaviour) => {
-        const game = playChecked(config, driverSeed, behaviour);
-        const scores = game.state.phase === "finished" ? checkFinished(game) : null;
-        checkReplay(config, game);
-        const key = `${config.length}${behaviour.loans ? "" : " no loans"}`;
-        tallies[key] ??= newTally();
-        record(tallies[key], game, scores, behaviour);
-      }),
-      { numRuns: NUM_RUNS, seed: FC_SEED },
-    );
-    const seconds = ((Date.now() - started) / 1000).toFixed(1);
-    await annotate(`${NUM_RUNS} games in ${seconds} s (fc seed ${FC_SEED}): ${summary(tallies)}`);
-    const all = Object.values(tallies);
-    const games = all.reduce((n, t) => n + t.games, 0);
-    const finished = all.reduce((n, t) => n + t.finished, 0);
-    expect(games).toBe(NUM_RUNS);
-    // Games that hit the step cap are rare, and each is a dead economy (checked by record).
-    expect(finished / games).toBeGreaterThanOrEqual(0.97);
-  }, 120_000);
+  it(
+    `play to the end keeping every invariant, with well-formed, deterministic scores (${NUM_RUNS} games)`,
+    async ({ annotate }) => {
+      const tallies: Record<string, Tally> = {};
+      const started = Date.now();
+      fc.assert(
+        fc.property(configArb, seedArb, behaviourArb, (config, driverSeed, behaviour) => {
+          const game = playChecked(config, driverSeed, behaviour);
+          const scores = game.state.phase === "finished" ? checkFinished(game) : null;
+          checkReplay(config, game);
+          const key = `${config.length}${behaviour.loans ? "" : " no loans"}`;
+          tallies[key] ??= newTally();
+          record(tallies[key], game, scores, behaviour);
+        }),
+        { numRuns: NUM_RUNS, seed: FC_SEED },
+      );
+      const seconds = ((Date.now() - started) / 1000).toFixed(1);
+      await annotate(`${NUM_RUNS} games in ${seconds} s (fc seed ${FC_SEED}): ${summary(tallies)}`);
+      const all = Object.values(tallies);
+      const games = all.reduce((n, t) => n + t.games, 0);
+      const finished = all.reduce((n, t) => n + t.finished, 0);
+      expect(games).toBe(NUM_RUNS);
+      // Games that hit the step cap are rare (about 0.5%, R-RULE-36), and each is a dead economy
+      // (checked by record). One is always tolerated, so small FC_NUM_RUNS values are not noisy.
+      expect(games - finished).toBeLessThanOrEqual(Math.max(1, Math.ceil(0.03 * games)));
+    },
+    PROPERTY_TIMEOUT_MS,
+  );
 
   it("finish for every player count, length and behaviour (fixed seeds)", async ({ annotate }) => {
     const tallies: Record<string, Tally> = {};
