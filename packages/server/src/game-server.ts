@@ -84,6 +84,11 @@ export interface ServerOptions {
   durability?: Durability;
   /** Testing only: called at each stage of `apply`; throwing there simulates a crash. */
   faults?: { apply?: (stage: ApplyStage, decisionId: number) => void };
+  /**
+   * `open` only: the setup the caller expects (a launcher's game file). On any mismatch the open
+   * fails before a deadline is re-armed or fired, naming the fields but no values.
+   */
+  expect?: GameSetup;
 }
 
 /** The largest serialized choice accepted (the HTTP body limit is 64 KiB too). */
@@ -297,6 +302,13 @@ export class GameServer {
       open: server.state.openDecisions.length,
       phase: server.state.phase,
     });
+    if (options.expect) {
+      const mismatches = server.setupMismatches(options.expect);
+      if (mismatches.length > 0) {
+        server.close();
+        throw new Error(`the game file does not match the database: ${mismatches.join(", ")}`);
+      }
+    }
     server.rearm();
     return server;
   }
@@ -581,6 +593,33 @@ export class GameServer {
         this.log.warn("event listener failed", { error: errorName(error) });
       }
     }
+  }
+
+  /**
+   * How `setup` differs from the game in this database, by field name only (never a value):
+   * an empty list means it matches. Used when a launcher reopens a game from its game file.
+   */
+  setupMismatches(setup: GameSetup): string[] {
+    this.usable();
+    const out: string[] = [];
+    const c = setup.config;
+    if (c?.players !== this.config.players) out.push("config.players");
+    if (c?.length !== this.config.length) out.push("config.length");
+    if (c?.seed !== this.config.seed) out.push("config.seed");
+    if (setup.deadlines?.agentMs !== this.deadlineConfig.agentMs) out.push("deadlines.agentMs");
+    if ((setup.deadlines?.humanMs ?? null) !== this.deadlineConfig.humanMs) {
+      out.push("deadlines.humanMs");
+    }
+    const seats = Array.isArray(setup.seats) ? setup.seats : [];
+    if (seats.length !== this.seats.length) out.push("seats");
+    for (const s of this.seats) {
+      const given = seats.find((x) => x?.seat === s.seat);
+      if (!given || given.name !== s.name || given.kind !== s.kind) out.push(`seats[${s.seat}]`);
+      else if (typeof given.token !== "string" || matchToken(given.token, [s]) !== s.seat) {
+        out.push(`seats[${s.seat}].token`);
+      }
+    }
+    return out;
   }
 
   /** The seats as everyone may see them. */
