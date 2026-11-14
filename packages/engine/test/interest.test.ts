@@ -538,23 +538,49 @@ describe("interest and the game end (R-RULE-15)", () => {
 
 /**
  * Mirrors `InterestCorrect` in specs/BankAuction.tla: for loans L, cash in hand H and S seizable
- * containers (one colour, in the holding area, so no choice), due = L; forced = H < L and L < 2;
- * unpaid = L - H when short at the limit; the cash lots gain due - unpaid; one forced loan; S'
- * = S - min(unpaid, S).
+ * containers, due = L; forced = H < L and L < 2; unpaid = L - H when short at the limit; the cash
+ * lots gain due - unpaid; one forced loan; S' = S - min(unpaid, S). Beyond the spec: the hand ends
+ * at H + 10 - due after a forced loan, at 0 after a default, else at H - due; the supply pays $10
+ * per forced loan and never receives interest. The containers sit in one location and colour, or
+ * across the ship and holding area, or in two colours (a seizure decision opens when the payment
+ * order is a real choice; it is resolved with its timeout default).
  */
 describe("cross-check with the spec's InterestCorrect", () => {
-  const rows: [loans: number, hand: number, seizable: number][] = [];
+  type Layout = "holding" | "ship+holding" | "two colours";
+  const layouts: Layout[] = ["holding", "ship+holding", "two colours"];
+  const rows: [loans: number, hand: number, seizable: number, layout: Layout][] = [];
   for (const loans of [0, 1, 2]) {
-    for (const hand of [0, 1, 2, 5])
-      for (const seizable of [0, 1, 3]) rows.push([loans, hand, seizable]);
+    for (const hand of [0, 1, 2, 5]) {
+      for (const seizable of [0, 1, 3]) rows.push([loans, hand, seizable, "holding"]);
+    }
+  }
+  for (const layout of layouts.slice(1)) {
+    for (const hand of [0, 1])
+      for (const seizable of [1, 2, 3]) rows.push([2, hand, seizable, layout]);
   }
 
-  it.each(rows)("loans %i, hand $%i, %i seizable", (loans, hand, seizable) => {
+  /** Seizable containers of player 1 in the ship and holding area. */
+  const seizableOf = (state: GameState): number =>
+    Object.values(player(state, 1).ship.cargo).reduce((a, b) => a + b, 0) +
+    Object.values(player(state, 1).holdingArea).reduce((a, b) => a + b, 0);
+  const bankContainers = (state: GameState): number =>
+    state.bank.containerLots.reduce((a, l) => a + Object.values(l).reduce((x, y) => x + y, 0), 0);
+
+  it.each(rows)("loans %i, hand $%i, %i seizable, %s", (loans, hand, seizable, layout) => {
     const state = bare(owing(hand, loans));
-    giveHolding(state, 1, { yellow: seizable } as Partial<ColorCounts>);
+    if (layout === "holding") {
+      giveHolding(state, 1, { yellow: seizable } as Partial<ColorCounts>);
+    } else {
+      giveCargo(state, 1, layout === "two colours" ? { blue: 1 } : { yellow: 1 });
+      giveHolding(state, 1, { yellow: seizable - 1 } as Partial<ColorCounts>);
+    }
     const lotsBefore = state.bank.cashLots.reduce((a, b) => a + b, 0);
-    const containersBefore = state.bank.containerLots.reduce((a, l) => a + l.yellow, 0);
-    const { state: after } = startTurnOf1(state);
+    const containersBefore = bankContainers(state);
+    const supplyBefore = state.supply.cash;
+    let { state: after } = startTurnOf1(state);
+    if (after.openDecisions[0]?.kind === "seizure") {
+      after = resolve(after, openId(after), defaultChoice(after, openId(after))).state;
+    }
 
     const due = loans;
     const short = hand < due;
@@ -563,10 +589,10 @@ describe("cross-check with the spec's InterestCorrect", () => {
     const seized = Math.min(unpaid, seizable);
     expect(after.bank.cashLots.reduce((a, b) => a + b, 0) - lotsBefore).toBe(due - unpaid);
     expect(player(after, 1).loans).toBe(loans + (forced ? 1 : 0));
-    expect(after.bank.containerLots.reduce((a, l) => a + l.yellow, 0) - containersBefore).toBe(
-      seized,
-    );
-    expect(player(after, 1).holdingArea.yellow).toBe(seizable - seized);
+    expect(bankContainers(after) - containersBefore).toBe(seized);
+    expect(seizableOf(after)).toBe(seizable - seized);
+    expect(player(after, 1).cash).toBe(forced ? hand + 10 - due : short ? 0 : hand - due);
+    expect(after.supply.cash - supplyBefore).toBe(forced ? -10 : 0);
     expect(after.openDecisions.map((d) => d.kind)).toEqual(["turn"]);
   });
 });

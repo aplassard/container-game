@@ -57,6 +57,8 @@ export interface LoanCounts {
   autoSeizures: number;
   seizureDecisions: number;
   forgiven: number;
+  /** Turn starts (or game-end sequences) resumed after a bankPlacement, with no second interest. */
+  bankPlacementResumes: number;
 }
 
 export function emptyLoanCounts(): LoanCounts {
@@ -69,6 +71,7 @@ export function emptyLoanCounts(): LoanCounts {
     autoSeizures: 0,
     seizureDecisions: 0,
     forgiven: 0,
+    bankPlacementResumes: 0,
   };
 }
 
@@ -99,6 +102,13 @@ export function emptyAuctionCounts(): AuctionCounts {
     loadedFromHoldingArea: 0,
     twoActive: 0,
   };
+}
+
+/** The active auction whose holder comes first in turn order from the active player. */
+function firstInTurnOrder(state: GameState): BankAuction | undefined {
+  const n = state.players.length;
+  const seat = (a: BankAuction): number => (a.holder - state.turn.activePlayer + n) % n;
+  return [...state.bank.auctions].sort((a, b) => seat(a) - seat(b))[0];
 }
 
 function bidOf(a: BankAuction): number {
@@ -200,12 +210,13 @@ function sumOf<T extends GameEvent["type"]>(
  * forgiven (pg. 17, R-RULE-12a/12b, InterestCorrect).
  */
 function checkLoanBookkeeping(
-  before: GameState,
+  step: Step,
   after: GameState,
   events: readonly GameEvent[],
   where: string,
   counts: LoanCounts,
 ): void {
+  const { before } = step;
   const taken = sumOf(events, "loanTaken", (e) => e.count);
   const repaid = sumOf(events, "loanRepaid", (e) => e.count);
   const builds = sumOf(events, "built", (e) => e.cost);
@@ -225,6 +236,31 @@ function checkLoanBookkeeping(
     bankDelta === interest + bidsPaid - lotsWon,
     `${where}: Bank cash lots moved by ${bankDelta}, interest ${interest}, bids ${bidsPaid}, won ${lotsWon}`,
   );
+
+  // Interest is charged only by a turn's start, once per turn (pg. 6 step 1): a step charges at
+  // most one interest payment and one default per turn it starts. In particular, resolving a
+  // seizure or a Bank placement resumes the paused turn start (or the game-end sequence) without
+  // charging again; the Bank cash lots then move only by Bank auction wins.
+  const starts = events.filter((e) => e.type === "turnStarted").length;
+  const forced = sumOf(events, "loanTaken", (e) => (e.forced ? 1 : 0));
+  const charges = events.filter((e) => e.type === "interestPaid").length;
+  const defaults = events.filter((e) => e.type === "defaulted").length;
+  assert(
+    forced <= starts && charges <= starts && defaults <= starts,
+    `${where}: ${forced} forced loans, ${charges} interest payments, ${defaults} defaults in a step starting ${starts} turn(s)`,
+  );
+  const resumed = before.openDecisions.find((d) => d.id === step.decisionId)?.kind;
+  if (resumed === "seizure" || resumed === "bankPlacement") {
+    assert(
+      starts === 0 &&
+        forced === 0 &&
+        charges === 0 &&
+        defaults === 0 &&
+        bankDelta === bidsPaid - lotsWon,
+      `${where}: resolving a ${resumed} charged interest again or moved the Bank cash lots`,
+    );
+    if (resumed === "bankPlacement") counts.bankPlacementResumes += 1;
+  }
 
   for (const started of events.filter((e) => e.type === "turnStarted")) {
     const id = started.player;
@@ -301,7 +337,11 @@ function checkedStep(
     const step = after.turn.step;
     const expected =
       after.phase === "ending"
-        ? next.kind === "bankPlacement"
+        ? // The holder of the container bid tile, first of the remaining auctions in turn order
+          // from the active player (R-BANK-4).
+          next.kind === "bankPlacement" &&
+          firstInTurnOrder(after)?.lotKind === "cash" &&
+          firstInTurnOrder(after)?.holder === next.player
         : (next.kind === "turn" && next.player === active && step === "actions") ||
           (next.kind === "seizure" &&
             next.defaulter === active &&
@@ -321,14 +361,11 @@ function checkedStep(
   for (const event of result.events) {
     assert(event.visibility.to === "all", `${where}: a non-public event`);
   }
-  checkLoanBookkeeping(before, after, result.events, where, counts);
+  checkLoanBookkeeping(step, after, result.events, where, counts);
   return after;
 }
 
 describe("random games", () => {
-  // Accumulated over the runs below and checked by the last test (they run in order).
-  const auctions = emptyAuctionCounts();
-
   it("keep every invariant and the loan bookkeeping, step by step, and reach defaults", async ({
     annotate,
   }) => {
@@ -339,7 +376,7 @@ describe("random games", () => {
       fc.property(configArb, seedArb, (config, driverSeed) => {
         const seenIds = new Set<number>([0]);
         const { state } = playRandomGame(config, driverSeed, MAX_STEPS, (step) =>
-          checkedStep(step, seenIds, counts, auctions),
+          checkedStep(step, seenIds, counts),
         );
         runs += 1;
         if (state.phase === "finished") finished += 1;
@@ -366,6 +403,7 @@ describe("random games", () => {
     annotate,
   }) => {
     const finished = { 3: 0, 4: 0, 5: 0 };
+    const counts = emptyLoanCounts();
     for (const players of [3, 4, 5] as const) {
       for (let seed = 0; seed < 10; seed++) {
         const seenIds = new Set<number>([0]);
@@ -373,18 +411,45 @@ describe("random games", () => {
           { players, length: "short", seed },
           seed + 100,
           1500,
-          (step) => checkedStep(step, seenIds, emptyLoanCounts(), auctions),
+          (step) => checkedStep(step, seenIds, counts),
           { loans: false },
         );
         if (state.phase === "finished") finished[players] += 1;
       }
     }
     await annotate(`short games finished out of 10, by player count: ${JSON.stringify(finished)}`);
-    expect(finished[3]).toBeGreaterThanOrEqual(5);
+    for (const players of [3, 4, 5] as const) expect(finished[players]).toBeGreaterThanOrEqual(8);
+    // No loan at all: so no interest, default or seizure either.
+    expect({ ...counts, bankPlacementResumes: 0 }).toEqual(emptyLoanCounts());
   }, 60_000);
 
-  it("exercise every Bank auction rule across the runs", async ({ annotate }) => {
-    await annotate(`Bank auctions: ${JSON.stringify(auctions)}`);
+  it("exercise every Bank auction rule", async ({ annotate }) => {
+    // Self-contained: fixed games (3-5 players, with and without loans) until every rule fired.
+    const auctions = emptyAuctionCounts();
+    const loans = emptyLoanCounts();
+    const done = (): boolean =>
+      (["container", "cash"] as const).every(
+        (k) => auctions.started[k] > 0 && auctions.outbid[k] > 0 && auctions.wonAtTurnStart[k] > 0,
+      ) &&
+      auctions.returnPlacementDecisions > 0 &&
+      auctions.bankPlacementDecisions > 0 &&
+      auctions.endingDecisions > 0 &&
+      auctions.loadedFromHoldingArea > 0 &&
+      auctions.wonAtGameEnd > 0 &&
+      auctions.twoActive > 0 &&
+      loans.bankPlacementResumes > 0;
+    let games = 0;
+    for (let seed = 0; seed < 60 && !done(); seed++, games++) {
+      const seenIds = new Set<number>([0]);
+      playRandomGame(
+        { players: (3 + (seed % 3)) as 3 | 4 | 5, length: "short", seed },
+        seed + 1000,
+        1500,
+        (step) => checkedStep(step, seenIds, loans, auctions),
+        { loans: seed % 2 === 0 },
+      );
+    }
+    await annotate(`Bank auctions over ${games} games: ${JSON.stringify(auctions)}`);
     for (const kind of ["container", "cash"] as const) {
       expect(auctions.started[kind]).toBeGreaterThan(0);
       expect(auctions.outbid[kind]).toBeGreaterThan(0);
@@ -392,8 +457,11 @@ describe("random games", () => {
     }
     expect(auctions.returnPlacementDecisions).toBeGreaterThan(0);
     expect(auctions.bankPlacementDecisions).toBeGreaterThan(0);
+    expect(auctions.endingDecisions).toBeGreaterThan(0);
     expect(auctions.loadedFromHoldingArea).toBeGreaterThan(0);
     expect(auctions.wonAtGameEnd).toBeGreaterThan(0);
     expect(auctions.twoActive).toBeGreaterThan(0);
-  });
+    // The bankPlacement resume path was checked for a second interest charge.
+    expect(loans.bankPlacementResumes).toBeGreaterThan(0);
+  }, 60_000);
 });
