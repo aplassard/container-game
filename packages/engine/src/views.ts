@@ -157,7 +157,11 @@ export interface PlayerViewBase {
 
 export type PlayerView =
   | (PlayerViewBase & { phase: "playing" | "ending" })
-  /** Finished: the final scores reveal every scoring card and cash total (pg. 18). */
+  /**
+   * Finished: the final scores reveal every scoring card and cash total (pg. 18). Scoring moves
+   * nothing, so `players[i].scoringArea` still holds the discarded containers; show the discards
+   * from `scores.players[i].island.discard` (R-RULE-14).
+   */
   | (PlayerViewBase & { phase: "finished"; scores: Scores });
 
 function publicPlayer(p: PlayerState): PublicPlayer {
