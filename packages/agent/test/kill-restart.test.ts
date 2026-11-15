@@ -16,7 +16,7 @@ import { autoplayer, tempDir } from "./helpers.js";
 const PACKAGE = fileURLToPath(new URL("..", import.meta.url));
 const MAIN = join(PACKAGE, "dist", "main.js");
 const AGENT = 1;
-const FAKE_KEY = "sk-or-v1-test0000SECRET0000";
+const FAKE_KEY = "fake-openrouter-key-0000-SECRET-0000";
 
 beforeAll(() => {
   // CI builds before testing; a bare `vitest` run builds here once.
