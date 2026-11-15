@@ -1,0 +1,73 @@
+// Chooses the client from the URL: a demo game in the page (`?demo=1`, and always in `vite dev`
+// without a token), or the real server with the seat token from `#token=…`.
+
+import type { GameLength, PlayerCount } from "@container/engine";
+import type { GameClient } from "./client/api.js";
+import { HttpClient } from "./client/http.js";
+import { takeToken } from "./client/token.js";
+import { LocalClient } from "./local/local-client.js";
+
+export const SPEEDS = { slow: 1400, normal: 650, fast: 180, turbo: 25 } as const;
+export type Speed = keyof typeof SPEEDS;
+
+export interface DemoSettings {
+  seed: number;
+  players: PlayerCount;
+  length: GameLength;
+  speed: Speed;
+  autoplay: boolean;
+}
+
+export type Boot =
+  | { kind: "demo"; client: LocalClient; settings: DemoSettings }
+  | { kind: "live"; client: GameClient }
+  | { kind: "no-token" };
+
+function intParam(params: URLSearchParams, name: string): number | null {
+  const raw = params.get(name);
+  if (raw === null || !/^-?\d+$/.test(raw)) return null;
+  return Number(raw);
+}
+
+export function demoSettings(search: string): DemoSettings {
+  const params = new URLSearchParams(search);
+  const players = intParam(params, "players");
+  const seed = intParam(params, "seed");
+  const length = params.get("length");
+  const speed = params.get("speed");
+  return {
+    seed: seed ?? Math.floor(Math.random() * 1_000_000),
+    players: players === 3 || players === 4 || players === 5 ? players : 3,
+    length: length === "standard" || length === "extended" ? length : "short",
+    speed: speed && speed in SPEEDS ? (speed as Speed) : "normal",
+    // `?play=1` lets the human play the seat; otherwise the demo seat is auto-played.
+    autoplay: params.get("play") !== "1",
+  };
+}
+
+export function boot(win: Window, dev: boolean): Boot {
+  const params = new URLSearchParams(win.location.search);
+  const token = takeToken(win.location, win.history, safeSession(win));
+  if (params.get("demo") === "1" || (dev && !token)) {
+    const settings = demoSettings(win.location.search);
+    const client = new LocalClient({
+      seed: settings.seed,
+      players: settings.players,
+      length: settings.length,
+      human: 0,
+      autoplayHuman: settings.autoplay,
+      botDelayMs: SPEEDS[settings.speed],
+    });
+    return { kind: "demo", client, settings };
+  }
+  if (!token) return { kind: "no-token" };
+  return { kind: "live", client: new HttpClient({ token }) };
+}
+
+function safeSession(win: Window): Storage | null {
+  try {
+    return win.sessionStorage;
+  } catch {
+    return null;
+  }
+}

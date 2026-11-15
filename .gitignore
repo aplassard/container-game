@@ -12,3 +12,6 @@ dist/
 coverage/
 *.sqlite
 *.sqlite-*
+# Playwright
+test-results/
+playwright-report/

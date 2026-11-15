@@ -1,0 +1,108 @@
+import type { PublicPlayer } from "@container/engine";
+import { type ReactNode, useEffect, useMemo, useSyncExternalStore } from "react";
+import type { LocalClient } from "./local/local-client.js";
+import type { GameSession } from "./store/session.js";
+import { Animator } from "./ui/Animator.js";
+import { GameProvider, makeGameInfo } from "./ui/context.js";
+import { DemoControls } from "./ui/DemoControls.js";
+import { EventLog } from "./ui/EventLog.js";
+import { NowPanel } from "./ui/NowPanel.js";
+import { PlayerBoard } from "./ui/PlayerBoard.js";
+import { SeaMap } from "./ui/SeaMap.js";
+import { ConnectionBadge, Logo, TopBar } from "./ui/TopBar.js";
+import { YouPanel } from "./ui/YouPanel.js";
+
+export function Splash({ title, children }: { title: string; children?: ReactNode }) {
+  return (
+    <div className="splash">
+      <div className="splash-card">
+        <Logo />
+        <h1>{title}</h1>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+/** Opponents in turn order after the viewer, so the board strip reads like the table. */
+export function opponentsInOrder(players: readonly PublicPlayer[], me: number): PublicPlayer[] {
+  const n = players.length;
+  return Array.from({ length: n - 1 }, (_, i) => players[(me + 1 + i) % n]).filter(
+    (p): p is PublicPlayer => p !== undefined,
+  );
+}
+
+export function App({ session, demo }: { session: GameSession; demo?: LocalClient }) {
+  const state = useSyncExternalStore(session.subscribe, session.getState);
+  useEffect(() => {
+    session.start();
+    return () => session.stop();
+  }, [session]);
+  const info = useMemo(
+    () => (state.snapshot ? makeGameInfo(state.snapshot) : null),
+    [state.snapshot],
+  );
+
+  if (state.status === "auth") {
+    return (
+      <Splash title="This link is not valid for this game">
+        <p>
+          Open the link printed by <code>npm start</code> again.
+        </p>
+      </Splash>
+    );
+  }
+  if (!info) {
+    return (
+      <Splash
+        title={
+          state.status === "connecting" && state.error
+            ? "Waiting for the game server…"
+            : "Joining the table…"
+        }
+      >
+        {state.error ? (
+          <p className="muted">{state.error} Retrying.</p>
+        ) : (
+          <div className="spinner" />
+        )}
+      </Splash>
+    );
+  }
+  const { view, me } = info;
+  const mine = view.players[me];
+  return (
+    <GameProvider value={info}>
+      <div className={`app players-${view.players.length}`} data-phase={view.phase}>
+        <TopBar>
+          {demo ? <DemoControls client={demo} /> : null}
+          <ConnectionBadge status={state.status} demo={demo !== undefined} />
+        </TopBar>
+        {state.status === "reconnecting" ? (
+          <div className="banner banner-warn" role="status">
+            Connection lost — reconnecting. Your game is safe on the server.
+          </div>
+        ) : null}
+        <main className="table">
+          <div className="opponents">
+            {opponentsInOrder(view.players, me).map((p) => (
+              <PlayerBoard key={p.id} player={p} size="compact" />
+            ))}
+          </div>
+          <SeaMap />
+          {mine ? (
+            <div className="my-board">
+              <PlayerBoard player={mine} size="full" />
+            </div>
+          ) : null}
+        </main>
+        <aside className="rail">
+          <YouPanel />
+          <NowPanel />
+          <EventLog events={state.events} />
+        </aside>
+        <Animator batch={state.batch} snapshot={state.snapshot} />
+      </div>
+    </GameProvider>
+  );
+}
