@@ -271,6 +271,84 @@ function loansNote(loans: number): string {
   return loans > 0 ? ` (takes ${loans} loan${loans > 1 ? "s" : ""})` : "";
 }
 
+/** A colour -> count map parameter (an object, a JSON string, or [{"color","count"}]). */
+export function countsParam(params: Params, name: string): ColorCounts | undefined | string {
+  let raw = params[name];
+  if (raw === undefined || raw === null || raw === "") return undefined;
+  const shape = `${name} must look like {"red": 2, "blue": 1}`;
+  if (typeof raw === "string") {
+    try {
+      raw = JSON.parse(raw);
+    } catch {
+      return shape;
+    }
+  }
+  if (Array.isArray(raw)) {
+    const entries: [string, unknown][] = [];
+    for (const item of raw) {
+      if (typeof item !== "object" || item === null) return shape;
+      const rec = item as Record<string, unknown>;
+      entries.push([String(rec.color ?? ""), rec.count ?? rec.n ?? 1]);
+    }
+    raw = Object.fromEntries(entries);
+  }
+  if (typeof raw !== "object" || raw === null) return shape;
+  const out = emptyCounts();
+  for (const [key, value] of Object.entries(raw)) {
+    const color = key.toLowerCase();
+    if (!isColor(color)) return `${name}: unknown colour ${key}`;
+    const n = intParam({ n: value }, "n", 0, 99, 0);
+    if (typeof n === "string") return `${name}.${color} must be a whole number of containers`;
+    out[color] += n;
+  }
+  return out;
+}
+
+/**
+ * The containers a purchase takes from `offer`: with `take` ({"red": 2, "blue": 1}) exactly those,
+ * cheapest first within each colour; otherwise cheapest first overall (optionally one `color`),
+ * up to `count`. `maxPrice` excludes dearer lots. Within `space` and `budget`, or an error.
+ */
+function selectUnits(
+  offer: SellerOffer,
+  params: Params,
+  fixed: Color | undefined,
+  space: number,
+  budget: number,
+  where: string,
+): Unit[] | string {
+  const maxPrice =
+    params.maxPrice === undefined ? undefined : intParam(params, "maxPrice", 1, 6, 6);
+  if (typeof maxPrice === "string") return maxPrice;
+  const cheapEnough = (u: Unit): boolean => maxPrice === undefined || u.price <= maxPrice;
+  const take = countsParam(params, "take");
+  if (typeof take === "string") return take;
+  if (take !== undefined) {
+    const picked: Unit[] = [];
+    for (const color of COLORS) {
+      const want = take[color];
+      if (want === 0) continue;
+      const have = units(offer, color).filter(cheapEnough);
+      if (have.length < want) {
+        return `${where} has only ${have.length} ${color}${maxPrice === undefined ? "" : ` at $${maxPrice} or less`}, you asked for ${want}`;
+      }
+      picked.push(...have.slice(0, want));
+    }
+    if (picked.length === 0) return "take names no container";
+    if (picked.length > space) return `room for ${space} container(s) only, take asks for ${picked.length}`;
+    const cost = picked.reduce((sum, u) => sum + u.price, 0);
+    if (cost > budget) return `that costs $${cost}; you can spend at most $${budget} (cash plus loans)`;
+    return picked;
+  }
+  const colorP = colorParam(params, "color");
+  if (typeof colorP === "object") return colorP.error;
+  const count = upTo(params, "count", space);
+  if (typeof count === "string") return count;
+  const picked = pickUnits(units(offer, fixed ?? colorP).filter(cheapEnough), count, budget);
+  if (picked.length === 0) return `nothing affordable to buy from ${where}`;
+  return picked;
+}
+
 /** Default resale price in the harbor: cost + $2, within $2..$6. */
 function defaultResale(cost: number): number {
   return Math.min(6, Math.max(2, cost + 2));
@@ -328,23 +406,31 @@ function turnOptions(view: PlayerView, moves: TurnMoves): MenuOption[] {
       const buyFrom =
         (fixed: Color | undefined) =>
         (params: Params): Expansion => {
-          const colorP = colorParam(params, "color");
-          if (typeof colorP === "object") return fail(colorP.error);
-          const color = fixed ?? colorP;
-          const all = units(seller, color);
-          const count = upTo(params, "count", fp.harborSpace);
-          if (typeof count === "string") return fail(count);
-          const picked = pickUnits(all, count, budget);
-          if (picked.length === 0) return fail(`nothing affordable to buy from P${seller.player}`);
-          const resale =
-            params.resale === undefined ? undefined : intParam(params, "resale", 2, 6, 4);
-          if (typeof resale === "string") return fail(resale);
+          const picked = selectUnits(
+            seller,
+            params,
+            fixed,
+            fp.harborSpace,
+            budget,
+            `P${seller.player}'s factory`,
+          );
+          if (typeof picked === "string") return fail(picked);
+          // `resale`: one harbor price for all, or per colour ({"red": 5}); default cost + $2.
+          const resaleRaw = params.resale;
+          const resaleObject =
+            typeof resaleRaw === "object" ||
+            (typeof resaleRaw === "string" && resaleRaw.trim().startsWith("{"));
+          const pricing = priceParams(
+            resaleObject ? { prices: resaleRaw } : resaleRaw === undefined ? {} : { price: resaleRaw },
+            HARBOR_PRICES,
+          );
+          if (typeof pricing === "string") return fail(pricing.replace(/prices?/, "resale"));
           const bought = unitsToLots(emptyFactoryLots(), picked) as FactoryLots;
-          const price = picked.reduce((s, u) => s + u.price, 0);
-          // Kept containers stay put; each bought one is priced from its cost unless `resale` is given.
+          const price = picked.reduce((sum, u) => sum + u.price, 0);
+          // Kept containers stay put; each bought one goes at its resale price.
           const harborLots = structuredClone(me.harborLots);
           for (const u of picked) {
-            const p = resale ?? defaultResale(u.price);
+            const p = pricing.byColor[u.color] ?? pricing.all ?? defaultResale(u.price);
             (harborLots[HARBOR_PRICES.indexOf(p)] as ColorCounts)[u.color] += 1;
           }
           return ok({
@@ -360,7 +446,7 @@ function turnOptions(view: PlayerView, moves: TurnMoves): MenuOption[] {
       add(
         `buy-P${seller.player}`,
         `Factory Purchase from P${seller.player}, cheapest first: ${unitsText(preview)}${loansNote(loansNeededFor(cash, cost))}; they go to your harbor at cost+$2.`,
-        "count, color, resale ($2-6)",
+        'take {"red":2,...}, or count/color; maxPrice; resale $2-6 or {"red":5}',
         buyFrom(undefined),
       );
       const colors = COLORS.filter((c) => units(seller, c).length > 0);
@@ -371,7 +457,7 @@ function turnOptions(view: PlayerView, moves: TurnMoves): MenuOption[] {
           add(
             `buy-P${seller.player}-${c}`,
             `Factory Purchase of ${c} only from P${seller.player}: ${unitsText(p)}.`,
-            "count, resale",
+            "count, maxPrice, resale",
             buyFrom(c),
           );
         }
@@ -384,13 +470,16 @@ function turnOptions(view: PlayerView, moves: TurnMoves): MenuOption[] {
     const buy =
       (fixed: Color | undefined) =>
       (params: Params): Expansion => {
-        const colorP = colorParam(params, "color");
-        if (typeof colorP === "object") return fail(colorP.error);
-        const count = upTo(params, "count", hp.shipSpace);
-        if (typeof count === "string") return fail(count);
-        const picked = pickUnits(units(hp.seller, fixed ?? colorP), count, budget);
-        if (picked.length === 0) return fail("nothing affordable in this harbor");
-        const price = picked.reduce((s, u) => s + u.price, 0);
+        const picked = selectUnits(
+          hp.seller,
+          params,
+          fixed,
+          hp.shipSpace,
+          budget,
+          `P${hp.seller.player}'s harbor`,
+        );
+        if (typeof picked === "string") return fail(picked);
+        const price = picked.reduce((sum, u) => sum + u.price, 0);
         return ok({
           kind: "harborPurchase",
           bought: unitsToLots(emptyHarborLots(), picked) as HarborLots,
@@ -401,7 +490,7 @@ function turnOptions(view: PlayerView, moves: TurnMoves): MenuOption[] {
     add(
       "harbor-buy",
       `Harbor Purchase at P${hp.seller.player}'s harbor onto your ship, cheapest first: ${unitsText(preview)}.`,
-      "count, color",
+      'take {"red":2,...}, or count/color; maxPrice',
       buy(undefined),
     );
   }
@@ -428,16 +517,18 @@ function turnOptions(view: PlayerView, moves: TurnMoves): MenuOption[] {
       if (preview.length > 0) {
         add(
           `sail-P${harbor.player}-buy`,
-          `Sail to P${harbor.player}'s harbor and buy for free action, cheapest first: ${unitsText(preview)}.`,
-          "count, color",
+          `Sail to P${harbor.player}'s harbor and buy (free with the sail), cheapest first: ${unitsText(preview)}.`,
+          'take {"red":2,...}, or count/color; maxPrice',
           (params) => {
-            const colorP = colorParam(params, "color");
-            if (typeof colorP === "object") return fail(colorP.error);
-            const count = upTo(params, "count", sail.shipSpace);
-            if (typeof count === "string") return fail(count);
-            const picked = pickUnits(units(harbor, colorP), count, budget);
-            if (picked.length === 0)
-              return fail(`nothing affordable in P${harbor.player}'s harbor`);
+            const picked = selectUnits(
+              harbor,
+              params,
+              undefined,
+              sail.shipSpace,
+              budget,
+              `P${harbor.player}'s harbor`,
+            );
+            if (typeof picked === "string") return fail(picked);
             const price = picked.reduce((s, u) => s + u.price, 0);
             return ok({
               kind: "sail",
@@ -464,13 +555,25 @@ function turnOptions(view: PlayerView, moves: TurnMoves): MenuOption[] {
       add(
         "sail-bank",
         `Sail to the Off-Shore Bank${bank.maxLoad > 0 ? ` and load ${countsText(load)} from your holding area` : ""}.`,
-        "",
-        () =>
-          ok(
-            sumCounts(load) > 0
-              ? { kind: "sail", to: "bank", load: { ...load } }
+        bank.maxLoad > 0 ? `load {"red":1,...} (default: best for your card, up to ${bank.maxLoad})` : "",
+        (params) => {
+          const asked = countsParam(params, "load");
+          if (typeof asked === "string") return fail(asked);
+          const chosen = asked ?? load;
+          for (const c of COLORS) {
+            if (chosen[c] > bank.holdingArea[c]) {
+              return fail(`your holding area has ${bank.holdingArea[c]} ${c}, load asks for ${chosen[c]}`);
+            }
+          }
+          if (sumCounts(chosen) > bank.maxLoad) {
+            return fail(`your ship has room for ${bank.maxLoad}, load asks for ${sumCounts(chosen)}`);
+          }
+          return ok(
+            sumCounts(chosen) > 0
+              ? { kind: "sail", to: "bank", load: { ...chosen } }
               : { kind: "sail", to: "bank" },
-          ),
+          );
+        },
       );
     }
   }
@@ -525,8 +628,19 @@ function turnOptions(view: PlayerView, moves: TurnMoves): MenuOption[] {
         add(
           `bank-cash-${name}`,
           `Call Bank on cash lot ${name} ($${lot.cash}): ${against}, bid ${lot.minBid}+ of your factory/harbor containers (cheapest first).`,
-          `count (${lot.minBid}-${biddable.count})`,
+          `count (${lot.minBid}-${biddable.count}), or give {"red":1,...} to name them`,
           (params) => {
+            const give = countsParam(params, "give");
+            if (typeof give === "string") return fail(give);
+            if (give !== undefined) {
+              const n = sumCounts(give);
+              if (n < lot.minBid || n > biddable.count) {
+                return fail(`give ${n} container(s); the bid must be ${lot.minBid}-${biddable.count}`);
+              }
+              const picked = pickNamedContainers(biddable.factory, biddable.harbor, give);
+              if (typeof picked === "string") return fail(picked);
+              return ok({ kind: "callBank", lotKind: "cash", lot: lot.lot as BankLotIndex, containers: picked });
+            }
             const count = intParam(params, "count", lot.minBid, biddable.count, lot.minBid);
             if (typeof count === "string") return fail(count);
             return ok({
@@ -634,6 +748,31 @@ function turnOptions(view: PlayerView, moves: TurnMoves): MenuOption[] {
 export function cardOrder(view: PlayerView): Color[] {
   const card = view.you.scoringCard;
   return [card.ten, card.twoValue, card.six, card.four, card.two];
+}
+
+/** Exactly the named containers from the districts, cheapest lot first, factory before harbor. */
+function pickNamedContainers(
+  factory: FactoryLots,
+  harbor: HarborLots,
+  want: ColorCounts,
+): TileContainers | string {
+  const out: TileContainers = { factory: emptyFactoryLots(), harbor: emptyHarborLots() };
+  for (const c of COLORS) {
+    let left = want[c];
+    const take = (from: readonly ColorCounts[], to: ColorCounts[]): void => {
+      from.forEach((lot, i) => {
+        const n = Math.min(left, lot[c]);
+        if (n > 0) {
+          (to[i] as ColorCounts)[c] += n;
+          left -= n;
+        }
+      });
+    };
+    take(factory, out.factory);
+    take(harbor, out.harbor);
+    if (left > 0) return `you have only ${want[c] - left} ${c} in your factory and harbor`;
+  }
+  return out;
 }
 
 /** `count` containers from the districts, cheapest lot first, factory before harbor. */

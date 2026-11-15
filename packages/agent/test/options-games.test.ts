@@ -1,15 +1,24 @@
 // Property test of the options layer over whole random games: at every step, for every seat, every
 // option of every own open decision expands (with default and random parameters) into a choice the
 // engine's `validate` accepts; and a scripted policy that only ever picks menu options plays the
-// games to `finished`.
+// games to `finished`. Borrower games add debt so that seizure decisions are covered too.
 
 import { createGame, type GameState, resolve, validate, viewFor } from "@container/engine";
 import { describe, expect, it } from "vitest";
 import { buildMenu, expandPick, type Params } from "../src/options.js";
 import { Rng, scriptedPick } from "../src/policy.js";
 
+const COLOR_NAMES = ["red", "yellow", "green", "blue", "white"] as const;
+
+function randomCounts(rng: Rng): Record<string, number> {
+  const out: Record<string, number> = {};
+  const n = rng.int(1, 3);
+  for (let i = 0; i < n; i++) out[COLOR_NAMES[rng.int(0, 4)] ?? "red"] = rng.int(0, 3);
+  return out;
+}
+
 function randomParams(rng: Rng): Params {
-  const pick = rng.int(0, 7);
+  const pick = rng.int(0, 13);
   switch (pick) {
     case 0:
       return { price: rng.int(1, 6) };
@@ -23,6 +32,20 @@ function randomParams(rng: Rng): Params {
       return { amount: rng.int(-1, 60), bid: rng.int(0, 40) };
     case 5:
       return { factoryPrice: rng.int(1, 4), harborPrice: rng.int(2, 6) };
+    case 6:
+      return { take: randomCounts(rng) };
+    case 7:
+      return { take: JSON.stringify(randomCounts(rng)), maxPrice: rng.int(1, 6) };
+    case 8:
+      return { take: randomCounts(rng), resale: { red: rng.int(2, 6), white: rng.int(1, 7) } };
+    case 9:
+      return { maxPrice: rng.int(0, 7), count: rng.int(1, 5) };
+    case 10:
+      return { give: randomCounts(rng) };
+    case 11:
+      return { load: rng.int(0, 1) === 0 ? randomCounts(rng) : {} };
+    case 12:
+      return { take: "two reds please", give: [1, 2], load: "x" };
     default:
       return {};
   }
@@ -31,12 +54,15 @@ function randomParams(rng: Rng): Params {
 /** Plays one game through the options layer, checking every option at every step. */
 const seenKinds = new Set<string>();
 const seenOptions = new Set<string>();
+/** Parameter names that produced at least one accepted (and legal) expansion. */
+const seenParams = new Set<string>();
 
 function playGame(
   seed: number,
   players: 3 | 4 | 5,
   length: "short" | "standard" | "extended",
   maxSteps: number,
+  borrower = false,
 ): { state: GameState; steps: number; checked: number } {
   let state = createGame({ players, length, seed });
   const rng = new Rng(seed * 7919 + 1);
@@ -68,14 +94,17 @@ function playGame(
             );
           }
           // Random parameters may be refused by the options layer, never produce an illegal choice.
-          const params = randomParams(rng);
-          const withParams = expandPick(menu, option.id, params);
-          if (withParams.ok) {
-            const vp = validate(state, decision.id, withParams.choice);
-            if (!vp.ok) {
-              throw new Error(
-                `seed ${seed}: ${option.id} ${JSON.stringify(params)} -> ${vp.reason}`,
-              );
+          for (let k = 0; k < 3; k++) {
+            const params = randomParams(rng);
+            const withParams = expandPick(menu, option.id, params);
+            if (withParams.ok) {
+              const vp = validate(state, decision.id, withParams.choice);
+              if (!vp.ok) {
+                throw new Error(
+                  `seed ${seed}: ${option.id} ${JSON.stringify(params)} -> ${vp.reason}`,
+                );
+              }
+              for (const key of Object.keys(params)) seenParams.add(`${option.id.split("-")[0]}:${key}`);
             }
           }
           checked += 2;
@@ -89,8 +118,18 @@ function playGame(
     const own = view.decisions.find((d) => d.id === decision.id);
     if (!own) throw new Error("decision not in its owner's view");
     const menu = buildMenu(view, own);
-    const pick = scriptedPick(view, own, menu, rng);
-    const expanded = expandPick(menu, pick.option, pick.params);
+    let pick = scriptedPick(view, own, menu, rng);
+    // A borrower (seat 0 in some games) takes every loan it can and bids big, so the games reach
+    // forced loans, defaults and seizure decisions.
+    if (borrower && decision.player === 0) {
+      if (menu.options.some((o) => o.id === "loan") && rng.next() < 0.6) {
+        pick = { option: "loan", params: { count: 2 } };
+      } else if (own.kind === "deliveryBid" || own.kind === "runoffBid") {
+        pick = { option: "bid", params: { amount: own.moves.maxAmount } };
+      }
+    }
+    let expanded = expandPick(menu, pick.option, pick.params);
+    if (!expanded.ok && pick.option === "loan") expanded = expandPick(menu, "loan", {});
     if (!expanded.ok) throw new Error(`scripted pick ${pick.option} failed: ${expanded.reason}`);
     recent.push(`${decision.player}:${pick.option}`);
     if (recent.length > 30) recent.shift();
@@ -122,8 +161,17 @@ describe("options layer over whole games", () => {
       expect(checked).toBeGreaterThan(100);
     });
   }
-  it("covers every decision kind but seizure and the main options", () => {
-    for (const kind of ["turn", "deliveryBid", "sellerDecision", "bankPlacement"]) {
+  // Debt-heavy games: they reach forced loans, defaults and seizure decisions (and may end in the
+  // engine's dead economy, R-RULE-36, so they are not required to finish).
+  for (let seed = 101; seed <= 106; seed++) {
+    const players = counts[seed % 3] ?? 3;
+    it(`borrower game seed ${seed}, ${players} players: every option is legal`, () => {
+      const { checked } = playGame(seed, players, "short", 1_500, true);
+      expect(checked).toBeGreaterThan(100);
+    });
+  }
+  it("covers every decision kind, the main options, and the new parameters", () => {
+    for (const kind of ["turn", "deliveryBid", "sellerDecision", "bankPlacement", "seizure"]) {
       expect(seenKinds).toContain(kind);
     }
     for (const id of [
@@ -136,12 +184,17 @@ describe("options layer over whole games", () => {
       "harbor-buy",
       "bank-goods",
       "bank-cash",
+      "sail-bank",
       "bid",
       "accept",
       "warehouse",
       "factory",
+      "default",
     ]) {
       expect(seenOptions).toContain(id);
+    }
+    for (const p of ["buy:take", "buy:maxPrice", "buy:resale", "harbor:take", "sail:take", "bank:give", "sail:load"]) {
+      expect(seenParams).toContain(p);
     }
   });
 });
