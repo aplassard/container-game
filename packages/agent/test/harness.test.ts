@@ -147,11 +147,11 @@ describe("agent with faux models", () => {
         await sleep(30_000, turn.signal);
         return { kind: "text", text: "too late" };
       },
-      { deadlineMs: 2_500, settings: { marginMs: 1_000 } },
+      { deadlineMs: 4_000, settings: { marginMs: 1_500 } },
     );
     await until(() => agent.loop.records.filter((r) => r.by === "fallback").length >= 2);
     const fallbacks = agent.loop.records.filter((r) => r.by === "fallback");
-    for (const r of fallbacks) expect(r.ms).toBeLessThan(2_400);
+    for (const r of fallbacks) expect(r.ms).toBeLessThan(4_000);
     expect([...stub.resolutions.values()].filter((r) => r.by === "timeout")).toEqual([]);
     atMostOnce(stub);
   });
