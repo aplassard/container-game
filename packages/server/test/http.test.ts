@@ -11,6 +11,7 @@ import type { Choice, Scores } from "@container/engine";
 import { afterEach, describe, expect, it } from "vitest";
 import { chooseFor, Rng, type Seat } from "../../engine/test/driver.js";
 import { type Running, start } from "../src/cli.js";
+import { resolutionLogOf } from "../src/game-server.js";
 import { createLogger } from "../src/log.js";
 import type { EventsPage, SeatState, ServedEvent, SubmitResult } from "../src/types.js";
 import { assert, SECRET_SEED, setup, tokenFor } from "./helpers.js";
@@ -517,7 +518,7 @@ describe("whole games over HTTP", () => {
     expect(scores[0]?.ranking.length).toBe(3);
     expect(scores[1]).toEqual(scores[0]);
     expect(f.server.game.phase).toBe("finished");
-    const log = f.server.game.resolutionLog();
+    const log = resolutionLogOf(f.server.game);
     expect(new Set(log.map((r) => r.decisionId)).size).toBe(log.length);
     expect(stats.accepted).toBe(log.length);
     const wire = observed.join("\n");
@@ -541,7 +542,7 @@ describe("whole games over HTTP", () => {
       while (
         current.game.isOpen &&
         current.game.phase !== "finished" &&
-        current.game.resolutionLog().length < at
+        resolutionLogOf(current.game).length < at
       ) {
         await new Promise((r) => setTimeout(r, 2));
       }
@@ -560,7 +561,7 @@ describe("whole games over HTTP", () => {
     const scores = await game;
     expect(restarts).toBeGreaterThanOrEqual(2);
     expect(scores[0]?.winners.length).toBeGreaterThan(0);
-    const log = current.game.resolutionLog();
+    const log = resolutionLogOf(current.game);
     expect(new Set(log.map((r) => r.decisionId)).size).toBe(log.length);
     expect(log.every((r) => r.by === "player")).toBe(true);
     expect(stats.accepted + stats.resolved).toBe(log.length);

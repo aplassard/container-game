@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { start } from "../src/cli.js";
+import { resolutionLogOf } from "../src/game-server.js";
 import type { SeatState } from "../src/types.js";
 import { setup, tokenFor } from "./helpers.js";
 
@@ -37,7 +38,7 @@ describe("deadlines in real time", () => {
     });
     try {
       await sleep(400);
-      const log = r.game.resolutionLog();
+      const log = resolutionLogOf(r.game);
       expect(log.length).toBeGreaterThan(3);
       expect(log.every((x) => x.by === "timeout")).toBe(true);
       const res = await fetch(`http://127.0.0.1:${r.port}/api/state`, {

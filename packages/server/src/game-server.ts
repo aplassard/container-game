@@ -18,8 +18,8 @@
 // Secrets: the seed lives only in the meta table; tokens only as SHA-256 hashes. No method returns
 // the seed, the PRNG state, another seat's secrets, or a stored resolution to anyone but its owner.
 
-import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, renameSync, rmSync } from "node:fs";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 import {
   type Choice,
@@ -40,6 +40,7 @@ import {
 import { type Clock, SystemClock, type Timer } from "./clock.js";
 import {
   blob,
+  CommitError,
   createSchema,
   type Durability,
   int,
@@ -75,6 +76,7 @@ export type ApplyStage =
   | "events"
   | "opened"
   | "beforeCommit"
+  | "commit"
   | "afterCommit";
 
 export interface ServerOptions {
@@ -82,8 +84,17 @@ export interface ServerOptions {
   logger?: Logger;
   /** SQLite `synchronous`: "full" (default) survives power loss; "normal" an application crash. */
   durability?: Durability;
-  /** Testing only: called at each stage of `apply`; throwing there simulates a crash. */
-  faults?: { apply?: (stage: ApplyStage, decisionId: number) => void };
+  /**
+   * Testing only: `apply` is called at each stage of a resolution (throwing at "commit" is
+   * reported as a failed COMMIT); `create` inside the creating transaction, before its COMMIT.
+   */
+  faults?: { apply?: (stage: ApplyStage, decisionId: number) => void; create?: () => void };
+  /**
+   * Called once when the instance becomes unusable: memory may be out of step with the file (a
+   * failure after or during COMMIT), or a deadline timeout keeps failing. The process should exit
+   * and be restarted; reopening replays the file.
+   */
+  onBroken?: (reason: string) => void;
   /**
    * `open` only: the setup the caller expects (a launcher's game file). On any mismatch the open
    * fails before a deadline is re-armed or fired, naming the fields but no values.
@@ -96,6 +107,11 @@ export const MAX_CHOICE_BYTES = 64 * 1024;
 /** Events per page of `eventsFor`. */
 export const EVENTS_PAGE_SIZE = 1000;
 const MAX_NAME_LENGTH = 64;
+/** A failing deadline timeout is retried after min(2^k s, 60 s), at most this many times. */
+export const MAX_TIMEOUT_FAILURES = 8;
+const TIMEOUT_RETRY_MAX_MS = 60_000;
+/** The key of the test-only accessor of the resolution log (not exported from the package). */
+const RESOLUTION_LOG = Symbol("resolutionLog");
 
 interface DecisionRow {
   id: number;
@@ -149,6 +165,8 @@ export class GameServer {
   private readonly listeners = new Map<PlayerId, Set<() => void>>();
   private readonly stmts: Statements;
   private busy = false;
+  /** Consecutive failed timeout attempts per decision. */
+  private readonly timeoutFailures = new Map<number, number>();
   private closed = false;
   private broken = false;
 
@@ -162,6 +180,7 @@ export class GameServer {
     private readonly clock: Clock,
     private readonly log: Logger,
     private readonly faults: ServerOptions["faults"],
+    private readonly onBroken: ServerOptions["onBroken"],
   ) {
     this.state = replayed.state;
     this.lastSeq = replayed.lastSeq;
@@ -206,7 +225,12 @@ export class GameServer {
       throw new Error("refusing to create a game over an existing database file");
     }
     const clock = options.clock ?? new SystemClock();
-    const db = openDatabase(dbPath, options.durability ?? "full");
+    // Created under a temporary name and renamed only once committed and closed, so a crash
+    // during creation never leaves a half-made file at `dbPath` (a stale temporary is replaced).
+    const memory = dbPath === ":memory:";
+    const tmp = memory ? dbPath : `${dbPath}.creating`;
+    if (!memory) removeDatabaseFiles(tmp);
+    let db = openDatabase(tmp, options.durability ?? "full");
     try {
       const state = createGame(setup.config);
       const now = clock.now();
@@ -218,6 +242,7 @@ export class GameServer {
         meta.run("config", JSON.stringify(setup.config));
         meta.run("deadlines", JSON.stringify(setup.deadlines));
         meta.run("created_at", String(now));
+        meta.run("setup_digest", setupDigest(setup.config));
         const seat = db.prepare(
           "INSERT INTO seats (seat, name, kind, token_hash) VALUES (?, ?, ?, ?)",
         );
@@ -229,9 +254,17 @@ export class GameServer {
           const kind = setup.seats.find((s) => s.seat === d.player)?.kind ?? "agent";
           decision.run(d.id, d.player, d.kind, deadlineFor(kind, setup.deadlines, now));
         }
+        options.faults?.create?.();
       });
+      if (!memory) {
+        db.close();
+        renameSync(tmp, dbPath);
+        removeDatabaseFiles(tmp);
+        db = openDatabase(dbPath, options.durability ?? "full");
+      }
     } catch (error) {
-      db.close();
+      if (db.isOpen) db.close();
+      if (!memory) removeDatabaseFiles(tmp);
       throw error;
     }
     return GameServer.boot(db, clock, options, "created");
@@ -265,6 +298,9 @@ export class GameServer {
         throw new Error("not a game database of this server version");
       }
       const config = JSON.parse(meta.get("config") ?? "null") as GameConfig;
+      if (meta.get("setup_digest") !== setupDigest(config)) {
+        throw new ReplayMismatchError("the game config does not match its setup digest");
+      }
       const deadlines = JSON.parse(meta.get("deadlines") ?? "null") as Deadlines;
       const gameId = meta.get("game_id") ?? "";
       const seats = db
@@ -289,6 +325,7 @@ export class GameServer {
         clock,
         log,
         options.faults,
+        options.onBroken,
       );
     } catch (error) {
       db.close();
@@ -353,8 +390,54 @@ export class GameServer {
     }
     try {
       this.timeout(id);
+      this.timeoutFailures.delete(id);
     } catch (error) {
-      this.log.error("deadline timeout failed", { decision: id, error: errorName(error) });
+      if (this.closed || this.broken) return;
+      const failures = (this.timeoutFailures.get(id) ?? 0) + 1;
+      this.timeoutFailures.set(id, failures);
+      this.log.error("deadline timeout failed", {
+        decision: id,
+        failures,
+        error: errorName(error),
+      });
+      if (failures >= MAX_TIMEOUT_FAILURES) {
+        this.markBroken("a deadline timeout keeps failing");
+        return;
+      }
+      // Retry with capped exponential backoff, without a restart (a transient fault may clear).
+      const delay = Math.min(2 ** (failures - 1) * 1000, TIMEOUT_RETRY_MAX_MS);
+      this.retryAt(id, this.clock.now() + delay);
+    }
+  }
+
+  /** Arms a retry of `id`'s timeout at `at` (its deadline has passed, so it fires then). */
+  private retryAt(id: number, at: number): void {
+    this.timers.get(id)?.cancel();
+    this.timers.set(
+      id,
+      this.clock.schedule(at, () => this.onDeadline(id)),
+    );
+  }
+
+  /** Marks the instance unusable, ends waits and timers, and tells the owner (`onBroken`). */
+  private markBroken(reason: string): void {
+    if (this.broken) return;
+    this.broken = true;
+    for (const t of this.timers.values()) t.cancel();
+    this.timers.clear();
+    this.log.error("game server broken: reopen to recover", { problem: reason });
+    const all = [...this.listeners.values()].flatMap((set) => [...set]);
+    for (const listener of all) {
+      try {
+        listener();
+      } catch {
+        // broken anyway
+      }
+    }
+    try {
+      this.onBroken?.(reason);
+    } catch {
+      // the owner's handler must not hide the state
     }
   }
 
@@ -432,7 +515,7 @@ export class GameServer {
     const openedAt = new Map<number, number>();
     const deadlineOf = new Map<number, number | null>();
 
-    transaction(this.db, () => {
+    const body = (): void => {
       const changed = this.stmts.resolveDecision.run(choiceJson, by, now, decision.id);
       if (Number(changed.changes) !== 1) throw new Error(`decision ${decision.id} is not open`);
       fault("decision");
@@ -458,14 +541,21 @@ export class GameServer {
       }
       fault("opened");
       fault("beforeCommit");
-    });
+    };
+    try {
+      transaction(this.db, body, () => fault("commit"));
+    } catch (error) {
+      // A failed COMMIT may or may not have reached the disk: memory can no longer be trusted.
+      if (error instanceof CommitError) this.markBroken("COMMIT failed");
+      throw error;
+    }
 
     // Committed. From here on the database is ahead of memory until the assignments below are
     // done; a failure in between leaves this instance unusable (reopen to recover).
     try {
       fault("afterCommit");
     } catch (error) {
-      this.broken = true;
+      this.markBroken("failure after COMMIT");
       throw error;
     }
     this.state = result.state;
@@ -521,7 +611,10 @@ export class GameServer {
   eventsFor(seat: PlayerId, after: number, limit = EVENTS_PAGE_SIZE): EventsPage {
     this.usable();
     this.seatIndex(seat);
-    const from = Number.isSafeInteger(after) && after > 0 ? after : 0;
+    if (!Number.isSafeInteger(after) || after < 0) {
+      throw new RangeError("after must be a non-negative integer");
+    }
+    const from = after;
     const size = Math.max(1, Math.min(EVENTS_PAGE_SIZE, Math.floor(limit)));
     const rows = this.stmts.eventsAfter.all(from, seat, size + 1);
     const more = rows.length > size;
@@ -642,11 +735,8 @@ export class GameServer {
     return !this.closed && !this.broken;
   }
 
-  /**
-   * Internal, for tests and diagnostics only: the resolution log after entry `after`. It holds
-   * every choice, sealed bids included, so it must never be served to a client.
-   */
-  resolutionLog(after = 0): ResolutionRecord[] {
+  /** See `resolutionLogOf`. */
+  [RESOLUTION_LOG](after = 0): ResolutionRecord[] {
     this.usable();
     return this.stmts.resolutionsAfter.all(after).map((r) => ({
       n: int(r, "n"),
@@ -728,6 +818,31 @@ export class GameServer {
 }
 
 // -----------------------------------------------------------------------------------------------
+
+/**
+ * Test and diagnostics only (not exported from the package index): the resolution log after
+ * entry `after`. It holds every choice, sealed bids included, so it must never reach a client.
+ */
+export function resolutionLogOf(server: GameServer, after = 0): ResolutionRecord[] {
+  return server[RESOLUTION_LOG](after);
+}
+
+/** SHA-256 of the freshly created engine state: ties the stored config (and seed) to the game. */
+function setupDigest(config: GameConfig): string {
+  try {
+    return createHash("sha256")
+      .update(JSON.stringify(createGame(config)))
+      .digest("hex");
+  } catch {
+    return "invalid";
+  }
+}
+
+/** Removes a database file with its WAL and shared-memory files, if present. */
+function removeDatabaseFiles(path: string): void {
+  for (const suffix of ["", "-wal", "-shm", "-journal"])
+    rmSync(`${path}${suffix}`, { force: true });
+}
 
 function checkSetup(setup: GameSetup): void {
   const { config, seats, deadlines } = setup;

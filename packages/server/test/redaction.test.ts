@@ -6,7 +6,7 @@
 import { createGame, type GameState, resolve } from "@container/engine";
 import { describe, expect, it } from "vitest";
 import { ManualClock } from "../src/clock.js";
-import { GameServer } from "../src/game-server.js";
+import { GameServer, resolutionLogOf } from "../src/game-server.js";
 import { createLogger } from "../src/log.js";
 import {
   allOpen,
@@ -75,7 +75,7 @@ describe("obligation 8: sealed bids over the API", () => {
       const d = decisionOf(w.server, w.agent, "deliveryBid");
       if (how === "timeout") {
         w.clock.advance(90_000);
-        expect(w.server.resolutionLog().at(-1)).toMatchObject({ decisionId: d.id, by: "timeout" });
+        expect(resolutionLogOf(w.server).at(-1)).toMatchObject({ decisionId: d.id, by: "timeout" });
       } else {
         w.clock.advance(90_000 - 1);
         const amount = how === "two" ? 2 : 0;
@@ -98,7 +98,7 @@ describe("obligation 8: sealed bids over the API", () => {
     // Not vacuous: the bidder itself sees its own amount.
     expect(observed(two.server, zero.agent)).not.toBe(observed(zero.server, zero.agent));
     // Only the owner learns `by: timeout`, from its own resubmission.
-    const d = timedOut.server.resolutionLog().at(-1);
+    const d = resolutionLogOf(timedOut.server).at(-1);
     assert(d, "a resolution");
     expect(
       timedOut.server.submit(timedOut.agent, d.decisionId, { kind: "deliveryBid", amount: 1 }),
@@ -139,7 +139,7 @@ describe("obligation 8: sealed bids over the API", () => {
     const hb = decisionOf(third.server, 0, "deliveryBid");
     third.server.submit(0, hb.id, { kind: "deliveryBid", amount: 0 });
     third.clock.advance(90_000); // and its runoff bid
-    expect(third.server.resolutionLog().at(-1)).toMatchObject({ by: "timeout" });
+    expect(resolutionLogOf(third.server).at(-1)).toMatchObject({ by: "timeout" });
     for (const seat of [0, 1, 2].filter((s) => s !== third.agent)) {
       expect(observed(third.server, seat)).toBe(observed(r1.server, seat));
     }
@@ -195,7 +195,7 @@ describe("obligation 16: the seed and the PRNG state are never output", () => {
         outputs.push(JSON.stringify(server.submit((pick.seat + 1) % 3, pick.decision.id, {})));
       }
     }
-    for (const r of server.resolutionLog()) {
+    for (const r of resolutionLogOf(server)) {
       shadow = resolve(shadow, r.decisionId, r.choice).state;
       secrets.add(shadow.prng);
     }

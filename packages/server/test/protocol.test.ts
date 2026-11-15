@@ -3,7 +3,7 @@
 
 import type { GameEvent } from "@container/engine";
 import { describe, expect, it } from "vitest";
-import { GameServer } from "../src/game-server.js";
+import { GameServer, resolutionLogOf } from "../src/game-server.js";
 import type { ServedEvent } from "../src/types.js";
 import {
   AGENT_MS,
@@ -46,7 +46,7 @@ describe("obligation 1: decision ids", () => {
       .map((e) => e.decision.id);
     const ids = [...initial, ...opened];
     for (let i = 1; i < ids.length; i++) expect(ids[i]).toBeGreaterThan(ids[i - 1] ?? -1);
-    const resolved = server.resolutionLog().map((r) => r.decisionId);
+    const resolved = resolutionLogOf(server).map((r) => r.decisionId);
     expect(new Set(resolved).size).toBe(resolved.length);
     expect([...resolved].sort((a, b) => a - b)).toEqual(ids);
     server.close();
@@ -62,7 +62,7 @@ describe("obligation 1: decision ids", () => {
     // The id is issued now, to seat 1; seat 0's earlier submission did not touch it.
     const next = ownDecision(server, 1);
     expect(next?.id).toBe(future);
-    expect(server.resolutionLog().map((r) => r.decisionId)).toEqual([first.id]);
+    expect(resolutionLogOf(server).map((r) => r.decisionId)).toEqual([first.id]);
     for (const bad of ["1", 1.5, -1, null, undefined, Number.NaN, 2 ** 60]) {
       expect(server.submit(1, bad, { kind: "endTurn" })).toEqual({ status: "not_owner" });
     }
@@ -82,7 +82,7 @@ describe("obligation 2: check order (R-PROTO-2)", () => {
     expect(unknown).toEqual(forged);
     expect(illegal).toEqual(forged);
     expect(JSON.stringify(forged)).toBe(JSON.stringify(unknown));
-    expect(server.resolutionLog()).toEqual([]);
+    expect(resolutionLogOf(server)).toEqual([]);
     expect(ownDecision(server, 0)?.id).toBe(d.id);
     server.close();
   });
@@ -142,7 +142,7 @@ describe("obligation 2: check order (R-PROTO-2)", () => {
       reason: "choice too large",
     });
     expect([0, 1, 2].map((s) => JSON.stringify(server.stateFor(s)))).toEqual(before);
-    expect(server.resolutionLog()).toEqual([]);
+    expect(resolutionLogOf(server)).toEqual([]);
     expect(server.submit(0, d.id, { kind: "endTurn" }).status).toBe("accepted");
     server.close();
   });
@@ -180,7 +180,7 @@ describe("obligation 2: check order (R-PROTO-2)", () => {
       },
     };
     expect(server.submit(0, d.id, tricky).status).toBe("accepted");
-    expect(server.resolutionLog()[0]?.choice).toEqual({ kind: "endTurn" });
+    expect(resolutionLogOf(server)[0]?.choice).toEqual({ kind: "endTurn" });
     server.close();
   });
 });
@@ -201,7 +201,7 @@ describe("obligation 3: one transaction per resolution", () => {
       for (let i = 0; i < 12; i++) randomStep(server, rng);
       const states = [0, 1, 2].map((s) => JSON.stringify(server.stateFor(s)));
       const events = [0, 1, 2].map((s) => JSON.stringify(server.eventsFor(s, 0)));
-      const log = server.resolutionLog();
+      const log = resolutionLogOf(server);
       const open = allOpen(server)[0];
       assert(open, "a decision is open");
       const choice = chooseFromState(server, open.seat, open.decision, rng);
@@ -209,15 +209,15 @@ describe("obligation 3: one transaction per resolution", () => {
       expect(() => server.submit(open.seat, open.decision.id, choice)).toThrow(/injected/);
       expect([0, 1, 2].map((s) => JSON.stringify(server.stateFor(s)))).toEqual(states);
       expect([0, 1, 2].map((s) => JSON.stringify(server.eventsFor(s, 0)))).toEqual(events);
-      expect(server.resolutionLog()).toEqual(log);
+      expect(resolutionLogOf(server)).toEqual(log);
       // A timeout failing the same way changes nothing either.
       clock.advance(AGENT_MS);
-      expect(server.resolutionLog()).toEqual(log);
+      expect(resolutionLogOf(server)).toEqual(log);
       server.close();
       // The database held exactly what memory held; the reopened server re-armed the overdue
       // deadline and fired it at once, which is the only new resolution.
       const reopened = GameServer.open(path, { clock: clock });
-      const after = reopened.resolutionLog();
+      const after = resolutionLogOf(reopened);
       expect(after.slice(0, log.length)).toEqual(log);
       expect(after.slice(log.length)).toMatchObject([
         { decisionId: open.decision.id, by: "timeout" },
@@ -244,7 +244,7 @@ describe("obligation 3: one transaction per resolution", () => {
     const open = allOpen(server)[0];
     assert(open, "a decision is open");
     const choice = chooseFromState(server, open.seat, open.decision, rng);
-    const before = server.resolutionLog().length;
+    const before = resolutionLogOf(server).length;
     armed = true;
     expect(() => server.submit(open.seat, open.decision.id, choice)).toThrow(/crash/);
     expect(server.isOpen).toBe(false);
@@ -256,7 +256,7 @@ describe("obligation 3: one transaction per resolution", () => {
       status: "already_resolved",
       resolution: { choice: JSON.parse(JSON.stringify(choice)), by: "player" },
     });
-    const log = reopened.resolutionLog();
+    const log = resolutionLogOf(reopened);
     expect(log.length).toBe(before + 1);
     expect(log.filter((r) => r.decisionId === open.decision.id).length).toBe(1);
     reopened.close();
@@ -269,12 +269,12 @@ describe("obligation 3: one transaction per resolution", () => {
     for (;;) {
       const bid = findOpen(server, "deliveryBid");
       if (!bid) break;
-      const n = server.resolutionLog().length;
+      const n = resolutionLogOf(server).length;
       server.submit(bid.seat, bid.decision.id, { kind: "deliveryBid", amount: 0 });
       const closing = findOpen(server, "deliveryBid") === undefined;
       const types = server.eventsFor(bid.seat, 0).events.filter((e) => e.type === "bidsRevealed");
       expect(types.length).toBe(closing ? 1 : 0);
-      expect(server.resolutionLog().length).toBe(n + 1);
+      expect(resolutionLogOf(server).length).toBe(n + 1);
     }
     // The next phase's decisions were opened by that same transaction: a runoff (all bid $0).
     expect(findOpen(server, "runoffBid")).toBeDefined();
@@ -293,18 +293,18 @@ describe("obligation 4: timeouts are compare-and-set, with the default choices",
     clock.advance(1);
     // The timer "fired" for d (it was armed) but d is closed: nothing happens.
     expect(server.timeout(d.id)).toBe(false);
-    expect(server.resolutionLog().length).toBe(1);
+    expect(resolutionLogOf(server).length).toBe(1);
 
     const next = ownDecision(server, 1);
     assert(next, "seat 1 is next");
     clock.advance(AGENT_MS);
-    expect(server.resolutionLog().at(-1)).toMatchObject({ decisionId: next.id, by: "timeout" });
+    expect(resolutionLogOf(server).at(-1)).toMatchObject({ decisionId: next.id, by: "timeout" });
     expect(server.submit(1, next.id, { kind: "takeLoan", count: 1 })).toEqual({
       status: "already_resolved",
       resolution: { choice: { kind: "endTurn" }, by: "timeout" },
     });
     expect(server.timeout(next.id)).toBe(false);
-    expect(server.resolutionLog().length).toBe(2);
+    expect(resolutionLogOf(server).length).toBe(2);
     server.close();
   });
 
@@ -313,11 +313,11 @@ describe("obligation 4: timeouts are compare-and-set, with the default choices",
     const d = ownDecision(server, 0);
     assert(d, "seat 0 opens the game");
     clock.advance(AGENT_MS); // fired and applied
-    expect(server.resolutionLog().map((r) => r.decisionId)).toEqual([d.id]);
+    expect(resolutionLogOf(server).map((r) => r.decisionId)).toEqual([d.id]);
     // A stale second application (as if the timer had fired twice) is a no-op.
     expect(server.timeout(d.id)).toBe(false);
     expect(server.timeout(123_456)).toBe(false);
-    expect(server.resolutionLog().map((r) => r.decisionId)).toEqual([d.id]);
+    expect(resolutionLogOf(server).map((r) => r.decisionId)).toEqual([d.id]);
     server.close();
   });
 
@@ -378,7 +378,7 @@ describe("obligation 5: deadlines", () => {
     expect(human?.deadline).toBeNull();
     clock.advance(10 * AGENT_MS);
     // The game waits for its human.
-    expect(server.resolutionLog()).toEqual([]);
+    expect(resolutionLogOf(server)).toEqual([]);
     expect(ownDecision(server, 0)?.id).toBe(human?.id);
     const now = clock.now();
     server.submit(0, human?.id, { kind: "endTurn" });
@@ -393,7 +393,7 @@ describe("obligation 5: deadlines", () => {
     const now = clock.now();
     expect(ownDecision(server, 0)?.deadline).toBe(new Date(now + 5000).toISOString());
     clock.advance(5000);
-    expect(server.resolutionLog()).toMatchObject([{ by: "timeout", choice: { kind: "endTurn" } }]);
+    expect(resolutionLogOf(server)).toMatchObject([{ by: "timeout", choice: { kind: "endTurn" } }]);
     server.close();
   });
 
@@ -407,9 +407,9 @@ describe("obligation 5: deadlines", () => {
     // Not reset to now + agentMs: the persisted deadline.
     expect(ownDecision(reopened, 0)?.deadline).toBe(d.deadline);
     clock.advance(AGENT_MS / 2 - 1);
-    expect(reopened.resolutionLog()).toEqual([]);
+    expect(resolutionLogOf(reopened)).toEqual([]);
     clock.advance(1);
-    expect(reopened.resolutionLog()).toMatchObject([{ decisionId: d.id, by: "timeout" }]);
+    expect(resolutionLogOf(reopened)).toMatchObject([{ decisionId: d.id, by: "timeout" }]);
     reopened.close();
   });
 
@@ -420,7 +420,7 @@ describe("obligation 5: deadlines", () => {
     server.close();
     clock.advance(AGENT_MS * 3); // down for a long time: no timers ran
     const reopened = GameServer.open(path, { clock });
-    expect(reopened.resolutionLog()).toMatchObject([{ decisionId: d.id, by: "timeout" }]);
+    expect(resolutionLogOf(reopened)).toMatchObject([{ decisionId: d.id, by: "timeout" }]);
     // The next decision got a fresh deadline from the boot time.
     expect(ownDecision(reopened, 1)?.deadline).toBe(new Date(clock.now() + AGENT_MS).toISOString());
     reopened.close();
@@ -430,11 +430,11 @@ describe("obligation 5: deadlines", () => {
     const { server, clock, path } = createServer();
     const rng = new Rng(3);
     playUntil(server, rng, () => findOpen(server, "deliveryBid") !== undefined);
-    const n = server.resolutionLog().length;
+    const n = resolutionLogOf(server).length;
     server.close();
     clock.advance(AGENT_MS);
     const reopened = GameServer.open(path, { clock });
-    const timedOut = reopened.resolutionLog(n);
+    const timedOut = resolutionLogOf(reopened, n);
     expect(timedOut.map((r) => [r.choice.kind, r.by])).toEqual([
       ["deliveryBid", "timeout"],
       ["deliveryBid", "timeout"],
@@ -450,11 +450,11 @@ describe("obligation 5: deadlines", () => {
       const next = clock.nextAt();
       assert(next !== null, "a deadline is always armed");
       clock.advanceTo(next);
-      const n = server.resolutionLog().length;
+      const n = resolutionLogOf(server).length;
       expect(n).toBeGreaterThan(last);
       last = n;
     }
-    expect(server.resolutionLog().every((r) => r.by === "timeout")).toBe(true);
+    expect(resolutionLogOf(server).every((r) => r.by === "timeout")).toBe(true);
     server.close();
   });
 
@@ -491,7 +491,7 @@ describe("obligation 6: replies are idempotent", () => {
       expect(server.submit(pick.seat, pick.decision.id, choice).status).toBe("accepted");
       sent.push({ seat: pick.seat, id: pick.decision.id, choice });
     }
-    const log = server.resolutionLog();
+    const log = resolutionLogOf(server);
     for (const s of sent) {
       const stored = log.find((r) => r.decisionId === s.id);
       for (const again of [s.choice, { kind: "endTurn" }, { kind: "garbage" }]) {
@@ -501,7 +501,7 @@ describe("obligation 6: replies are idempotent", () => {
         });
       }
     }
-    expect(server.resolutionLog()).toEqual(log);
+    expect(resolutionLogOf(server)).toEqual(log);
     server.close();
   });
 });
