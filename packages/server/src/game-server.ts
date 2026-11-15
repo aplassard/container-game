@@ -47,6 +47,7 @@ import {
   intOrNull,
   openDatabase,
   type Row,
+  restrictMode,
   SCHEMA_VERSION,
   text,
   textOrNull,
@@ -95,6 +96,11 @@ export interface ServerOptions {
    * and be restarted; reopening replays the file.
    */
   onBroken?: (reason: string) => void;
+  /**
+   * `open` only: the setup the caller expects (a launcher's game file). On any mismatch the open
+   * fails before a deadline is re-armed or fired, naming the fields but no values.
+   */
+  expect?: GameSetup;
 }
 
 /** The largest serialized choice accepted (the HTTP body limit is 64 KiB too). */
@@ -262,7 +268,7 @@ export class GameServer {
       if (!memory) removeDatabaseFiles(tmp);
       throw error;
     }
-    return GameServer.boot(db, clock, options, "created");
+    return GameServer.boot(db, clock, options, "created", dbPath);
   }
 
   /** Opens an existing game: replays and verifies it, then re-arms its deadlines. */
@@ -271,7 +277,7 @@ export class GameServer {
       throw new Error("no game database at the given path");
     }
     const db = openDatabase(dbPath, options.durability ?? "full");
-    return GameServer.boot(db, options.clock ?? new SystemClock(), options, "opened");
+    return GameServer.boot(db, options.clock ?? new SystemClock(), options, "opened", dbPath);
   }
 
   private static boot(
@@ -279,6 +285,7 @@ export class GameServer {
     clock: Clock,
     options: ServerOptions,
     how: "created" | "opened",
+    path: string,
   ): GameServer {
     const log = options.logger ?? silentLogger;
     let server: GameServer;
@@ -334,7 +341,15 @@ export class GameServer {
       open: server.state.openDecisions.length,
       phase: server.state.phase,
     });
+    if (options.expect) {
+      const mismatches = server.setupMismatches(options.expect);
+      if (mismatches.length > 0) {
+        server.close();
+        throw new Error(`the game file does not match the database: ${mismatches.join(", ")}`);
+      }
+    }
     server.rearm();
+    restrictMode(path);
     return server;
   }
 
@@ -676,6 +691,33 @@ export class GameServer {
     }
   }
 
+  /**
+   * How `setup` differs from the game in this database, by field name only (never a value):
+   * an empty list means it matches. Used when a launcher reopens a game from its game file.
+   */
+  setupMismatches(setup: GameSetup): string[] {
+    this.usable();
+    const out: string[] = [];
+    const c = setup.config;
+    if (c?.players !== this.config.players) out.push("config.players");
+    if (c?.length !== this.config.length) out.push("config.length");
+    if (c?.seed !== this.config.seed) out.push("config.seed");
+    if (setup.deadlines?.agentMs !== this.deadlineConfig.agentMs) out.push("deadlines.agentMs");
+    if ((setup.deadlines?.humanMs ?? null) !== this.deadlineConfig.humanMs) {
+      out.push("deadlines.humanMs");
+    }
+    const seats = Array.isArray(setup.seats) ? setup.seats : [];
+    if (seats.length !== this.seats.length) out.push("seats");
+    for (const s of this.seats) {
+      const given = seats.find((x) => x?.seat === s.seat);
+      if (!given || given.name !== s.name || given.kind !== s.kind) out.push(`seats[${s.seat}]`);
+      else if (typeof given.token !== "string" || matchToken(given.token, [s]) !== s.seat) {
+        out.push(`seats[${s.seat}].token`);
+      }
+    }
+    return out;
+  }
+
   /** The seats as everyone may see them. */
   seatList(): SeatInfo[] {
     return this.seats.map((s) => ({ seat: s.seat, name: s.name, kind: s.kind }));
@@ -689,6 +731,13 @@ export class GameServer {
   /** The game's phase. */
   get phase(): GameState["phase"] {
     return this.state.phase;
+  }
+
+  /** Number of live subscriptions (long-polls and streams), for diagnostics. */
+  get subscriberCount(): number {
+    let n = 0;
+    for (const set of this.listeners.values()) n += set.size;
+    return n;
   }
 
   /** Whether the instance can still be used. */
