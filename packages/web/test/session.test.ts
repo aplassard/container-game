@@ -95,6 +95,32 @@ describe("GameSession", () => {
     session.stop();
   });
 
+  it("doubles the backoff up to the cap and takes a fresh snapshot after an outage", async () => {
+    const inner = new LocalClient({ seed: 4, players: 3, botDelayMs: 0 });
+    inner.close();
+    const flaky = new Flaky(inner);
+    const waits: number[] = [];
+    const session = new GameSession(flaky, {
+      waitMs: 10,
+      backoffMs: 100,
+      maxBackoffMs: 400,
+      sleep: async (ms) => {
+        waits.push(ms);
+      },
+    });
+    session.start();
+    await until(session, (s) => s.status === "live");
+    flaky.calls = [];
+    flaky.failures = 5;
+    await until(session, (s) => s.status === "reconnecting");
+    await until(session, (s) => s.status === "live" && flaky.failures === 0);
+    session.stop();
+    expect(waits.slice(0, 5)).toEqual([100, 200, 400, 400, 400]);
+    // The first successful call after the outage is a snapshot, not more events.
+    const firstOk = flaky.calls[5];
+    expect(firstOk).toBe("state");
+  });
+
   it("resyncs from scratch when the server's history goes backwards", async () => {
     const first = new LocalClient({ seed: 6, players: 3, botDelayMs: 0, autoplayHuman: true });
     first.close();

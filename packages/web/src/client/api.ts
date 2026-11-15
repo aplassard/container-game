@@ -53,8 +53,11 @@ export interface EventsPage {
   events: SeqEvent[];
   /** The caller's high-water mark (never the global count). */
   seq: number;
-  /** More events are waiting (pages hold at most 1000): call again from `seq` at once. */
-  more?: boolean;
+  /**
+   * More events are waiting (pages hold at most 1000): call again from `seq` at once, with
+   * `waitMs=0` (a catch-up page never long-polls).
+   */
+  more: boolean;
 }
 
 /** `POST /api/decisions/:id`, normalised. */
@@ -66,6 +69,8 @@ export type SubmitResult =
     }
   | { status: "rejected"; reason: string }
   | { status: "not_owner" }
+  /** The seat token was refused (401): the session stops and the page says so. */
+  | { status: "auth" }
   | { status: "error"; message: string };
 
 export interface GameClient {

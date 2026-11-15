@@ -5,6 +5,7 @@ import { LocalClient } from "../src/local/local-client.js";
 import { GameSession } from "../src/store/session.js";
 import { GameProvider, makeGameInfo } from "../src/ui/context.js";
 import { PlayerStatus } from "../src/ui/PlayerStatus.js";
+import { domMismatches } from "./dom-check.js";
 
 async function flush(ms = 30): Promise<void> {
   await act(async () => {
@@ -39,6 +40,28 @@ describe("spectator rendering", () => {
     expect(log.textContent).not.toContain("undefined");
     expect(screen.getByTestId("turn-indicator").textContent).toMatch(/turn/);
     session.stop();
+  });
+
+  it("shows exactly what the view holds, for 3, 4 and 5 players over a game", async () => {
+    for (const players of [3, 4, 5] as const) {
+      const client = new LocalClient({
+        seed: 30 + players,
+        players,
+        botDelayMs: 0,
+        autoplayHuman: true,
+      });
+      client.close();
+      for (const steps of [40, 120]) {
+        for (let i = 0; i < steps; i++) client.step();
+        const session = new GameSession(client, { waitMs: 10 });
+        const r = render(<App session={session} demo={client} />);
+        await flush();
+        const s = await client.getState();
+        expect(domMismatches(r.container, s.view, s.you)).toEqual([]);
+        session.stop();
+        r.unmount();
+      }
+    }
   });
 
   it("follows the game as the bots play", async () => {

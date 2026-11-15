@@ -23,6 +23,24 @@ export interface HttpClientOptions {
   submitRetryMs?: readonly number[];
 }
 
+/** Plain words for a submission the server could not take (never a game rule: those are 422). */
+function submitFailure(status: number): string {
+  switch (status) {
+    case 400:
+      return "The server could not read that choice (a bug in this page; reloading may help).";
+    case 404:
+      return "That decision does not exist on this server (reload the page).";
+    case 413:
+      return "That choice was too large for the server.";
+    case 415:
+      return "The server refused the request format (a bug in this page).";
+    case 500:
+      return "The game server hit an internal error.";
+    default:
+      return `The game server answered ${status}.`;
+  }
+}
+
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -86,7 +104,8 @@ export class HttpClient implements GameClient {
     if (!isRecord(body) || !Array.isArray(body.events) || typeof body.seq !== "number") {
       throw new TransportError("Malformed events from the server.");
     }
-    return body as unknown as EventsPage;
+    const page = body as unknown as EventsPage;
+    return { ...page, more: body.more === true };
   }
 
   async submit(decisionId: number, choice: Choice): Promise<SubmitResult> {
@@ -111,10 +130,11 @@ export class HttpClient implements GameClient {
           failure = error.message;
           continue;
         }
+        if (error instanceof AuthError) return { status: "auth" };
         throw error;
       }
     }
-    if (!response) return { status: "error", message: `${failure} Please try again.` };
+    if (!response) return { status: "error", message: failure };
     let body: unknown = null;
     try {
       body = (await response.json()) as unknown;
@@ -133,7 +153,7 @@ export class HttpClient implements GameClient {
       return { status: "rejected", reason };
     }
     if (response.status === 403) return { status: "not_owner" };
-    return { status: "error", message: `The server answered ${response.status}.` };
+    return { status: "error", message: submitFailure(response.status) };
   }
 
   close(): void {}

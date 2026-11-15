@@ -68,6 +68,11 @@ jobs:
           cache: npm
 
       - run: npm ci
+      - name: Cache the Playwright browser
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
       - run: npx playwright install --with-deps chromium
         working-directory: packages/web
       - run: npm run e2e -w packages/web

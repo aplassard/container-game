@@ -64,7 +64,13 @@ function launch(layer: HTMLElement, pending: Pending, index: number): void {
   );
   animation.onfinish = () => ghost.remove();
   animation.oncancel = () => ghost.remove();
+  // Safety net: a hidden tab may never finish the animation; never let ghosts pile up.
+  setTimeout(() => ghost.remove(), 900 + index * 70 + 1500);
+  while (layer.childElementCount > MAX_GHOSTS) layer.firstElementChild?.remove();
 }
+
+/** At most this many ghosts on screen at once. */
+const MAX_GHOSTS = 48;
 
 export function Animator({
   batch,
@@ -81,7 +87,9 @@ export function Animator({
   useLayoutEffect(() => {
     if (batch.id === seenBatch.current) return;
     seenBatch.current = batch.id;
+    if (!batch.animate) return;
     if (prefersReducedMotion() || typeof Element.prototype.animate !== "function") return;
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
     for (const flight of flightsFor(batch.events)) {
       const from = rectOf(flight.from);
       if (from) pending.current.push({ flight, from });

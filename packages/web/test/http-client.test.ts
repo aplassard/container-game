@@ -127,7 +127,7 @@ describe("HttpClient", () => {
       }),
     ).toEqual({
       status: "error",
-      message: "Cannot reach the game server. Please try again.",
+      message: "Cannot reach the game server.",
     });
     const failing: typeof fetch = async () => json(503, {});
     await expect(
@@ -147,6 +147,23 @@ describe("HttpClient", () => {
     const client = new HttpClient({ token: "x", fetch: flaky, submitRetryMs: [0, 0, 0, 0] });
     expect(await client.submit(4, { kind: "endTurn" })).toEqual({ status: "accepted", seq: 9 });
     expect(calls).toBe(4);
+  });
+
+  it("turns a refused token and malformed-request answers on submit into results", async () => {
+    const answer =
+      (status: number): typeof fetch =>
+      async () =>
+        json(status, { error: "x" });
+    const submit = (status: number) =>
+      new HttpClient({ token: "t", fetch: answer(status), submitRetryMs: [] }).submit(1, {
+        kind: "endTurn",
+      });
+    expect(await submit(401)).toEqual({ status: "auth" });
+    for (const status of [400, 413, 415, 500]) {
+      const r = await submit(status);
+      expect(r.status).toBe("error");
+      if (r.status === "error") expect(r.message).not.toMatch(/answered/);
+    }
   });
 
   it("prefixes a base URL", async () => {
@@ -176,5 +193,16 @@ describe("seat token from the URL fragment", () => {
     expect(takeToken(window.location, window.history, window.sessionStorage)).toBe("abc123");
     window.sessionStorage.clear();
     expect(takeToken(window.location, window.history, window.sessionStorage)).toBeNull();
+  });
+
+  it("keeps a + in a base64 token and strips an empty token=", () => {
+    window.sessionStorage.clear();
+    window.history.replaceState(null, "", "/#token=ab+c/d%3D");
+    expect(takeToken(window.location, window.history, window.sessionStorage)).toBe("ab+c/d=");
+    expect(window.location.hash).toBe("");
+    window.sessionStorage.clear();
+    window.history.replaceState(null, "", "/#token=&x=1");
+    expect(takeToken(window.location, window.history, window.sessionStorage)).toBeNull();
+    expect(window.location.hash).toBe("#x=1");
   });
 });

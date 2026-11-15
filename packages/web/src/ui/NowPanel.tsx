@@ -41,7 +41,7 @@ export function DeliveryStatus() {
       <div className="delivery-head">
         <span className="eyebrow">Delivery auction</span>
         <span>
-          {nameOf(d.seller)} sells {countsText(d.cargo)}
+          {d.seller === me ? "You sell" : `${nameOf(d.seller)} sells`} {countsText(d.cargo)}
         </span>
       </div>
       <BoxPile counts={d.cargo} size={13} label="cargo for sale" />

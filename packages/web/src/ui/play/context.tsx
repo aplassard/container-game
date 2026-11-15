@@ -62,6 +62,10 @@ export function PlayProvider({ session, children }: { session: GameSession; chil
             setComposer(null);
             setNotice("That decision is no longer open.");
             return false;
+          case "auth":
+            setComposer(null);
+            setNotice("This seat link is no longer valid: your choice was not sent.");
+            return false;
           case "error":
             setError(`${result.message} Your choice was not sent; try again.`);
             return false;
