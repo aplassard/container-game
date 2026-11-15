@@ -41,9 +41,15 @@ node packages/server/dist/main.js --game <game.json> --db <file> --port <n> \
 - `--port`: `0` picks a free port; the bound port is logged (`{"msg":"listening","port":…}`).
 - `--host`: default `127.0.0.1`.
 - `--static`: the built web UI directory (`packages/web/dist`); without it non-API paths are 404.
-- Logs are JSON lines on stderr. SIGINT / SIGTERM stop the HTTP server (ending streams and
-  long-polls), close the database and exit 0. One server process per database file: a second one
-  fails with "database is locked".
+- Logs are JSON lines on stderr. SIGINT / SIGTERM stop the HTTP server, close the database and
+  exit 0; open long-polls and streams are cut without a response. One server process per database
+  file: a second one fails with "database is locked".
+- If the game becomes unusable while running (a failed COMMIT, a failure right after one, or a
+  deadline timeout that keeps failing after retries with backoff of 1 s, 2 s, … up to 60 s), the
+  process logs it and exits with status 1, so the launcher's supervisor restarts it; the restart
+  replays the database. Until it exits, `/api/health` and every other `/api/*` call answer 503.
+- Files the process creates are owner-only (umask 077), and the database, WAL and shared-memory
+  files are set to 0600: the database holds the seed. Keep the data directory 0700.
 - The process reads no environment variable; in particular it never reads `OPENROUTER_API_KEY`.
 
 ## Conventions
@@ -52,18 +58,25 @@ node packages/server/dist/main.js --game <game.json> --db <file> --port <n> \
   `Cache-Control: no-store`, except the SSE stream. No CORS headers are sent: the web UI is served
   from the same origin.
 - Authentication: `Authorization: Bearer <seat token>` on every `/api/*` request except
-  `/api/health`. A missing, malformed or unknown token gives
+  `/api/health` (the scheme name is case-insensitive). Authentication runs before routing, so an
+  unknown `/api/*` path without a valid token is also 401. A missing, malformed or unknown token
+  gives
   `401 {"error":"unauthorized"}` with `WWW-Authenticate: Bearer`. The server stores only SHA-256
   hashes of tokens and compares in constant time. Never put the token in a URL (the web UI keeps
   it in the URL fragment and sends it as a header).
 - Errors: `400` bad parameters or body, `404` unknown path, `405` wrong method (with `Allow`),
   `413` body above 64 KiB, `415` POST body not `application/json`, `500` internal error,
   `503` the game is shutting down or restarting (retry).
+- Clients MUST retry on network errors too, not only on 503: a restart shows up as
+  `ECONNREFUSED` / `ECONNRESET`, and on shutdown long-polls and streams are closed without a
+  response. Retry with a short backoff and re-read `/api/state`; resubmitting a decision is safe
+  (see below).
 - Times are ISO 8601 strings in UTC.
 
 ## `GET /api/health`
 
-No auth. `200 {"ok":true}` once the game is loaded and serving. Carries no game details. The
+No auth. `200 {"ok":true}` once the game is loaded and serving; `503 {"ok":false}` when the game
+is closed or broken (the process is about to exit for a restart). Carries no game details. The
 launcher polls it before printing the human's URL.
 
 ## `GET /api/state`
@@ -118,7 +131,8 @@ The server checks, in this order (specs/README.md obligation 2, R-PROTO-2):
    after the commit: `GET /api/events?after=<previous seq>` returns what the choice did.
 
 Malformed bodies (`400`: not JSON, not UTF-8, not an object with a `choice` key) and `413` / `415`
-are refused before any of these checks and change nothing.
+are refused before any of these checks and change nothing. A leading UTF-8 byte-order mark is
+accepted.
 
 Retrying is always safe: a client that does not know whether its submission arrived (timeout,
 connection reset, server restart) re-POSTs the same `(id, choice)`; it gets `accepted` if the first
@@ -142,7 +156,8 @@ is always the seq of the last event that seat can see, never a global count.
 
 - Returns the caller's visible events with seq > `after` (default 0), at most 1000. `seq` is the
   last returned event's seq; when `more` is true, call again with `after=seq` at once.
-- Long-poll: if there is nothing to return, waits up to `waitMs` (default 0, capped at 25000) for a
+- Long-poll: if there is nothing to return, waits up to `waitMs` (default 0; values above 25000
+  are clamped to 25000, not refused) for a
   commit that gives the caller a visible event, then returns it; on timeout returns
   `{"events":[],"seq":<high-water mark>,"more":false}`. It is never woken by events the caller
   cannot see. Bad values (`after=-1`, `waitMs=x`) are `400`.
@@ -161,8 +176,9 @@ data: <ServedEvent JSON>
 
 ```
 
-The stream first sends everything after `after` (or after the `Last-Event-ID` header, whichever is
-larger), then each new visible event as it commits. Comment lines (`: keep-alive`) every 15 s keep
+The stream starts with a `retry: 2000` line (the reconnect delay hint), then sends everything after
+`after` (or after the `Last-Event-ID` header, whichever is larger) in as many pages as needed, then
+each new visible event as it commits. Comment lines (`: keep-alive`) every 15 s keep
 it open. It ends when the server shuts down; reconnect with `after=<last id>`.
 
 ## Deadlines and timeouts

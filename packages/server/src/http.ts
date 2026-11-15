@@ -30,6 +30,11 @@ export interface HttpOptions {
   staticDir?: string | null;
   logger?: Logger;
   heartbeatMs?: number;
+  /**
+   * Called when a request finds the game closed or broken (ServerClosedError). The process uses
+   * it to exit unless it is shutting down, so its supervisor restarts it (recovery = replay).
+   */
+  onUnavailable?: () => void;
 }
 
 const API_HEADERS = {
@@ -127,6 +132,11 @@ export function createHandler(
     };
     if (path === "/api/health") {
       only("GET");
+      if (!options.game().isOpen) {
+        options.onUnavailable?.();
+        sendJson(res, 503, { ok: false });
+        return 503;
+      }
       sendJson(res, 200, { ok: true });
       return 200;
     }
@@ -290,6 +300,7 @@ export function createHandler(
           if (!res.headersSent) sendJson(res, status, error.body, error.headers);
         } else if (error instanceof ServerClosedError) {
           status = 503;
+          options.onUnavailable?.();
           if (!res.headersSent) sendJson(res, 503, { error: "the game server is restarting" });
         } else {
           log.error("request failed", { method: req.method ?? "", path, error: errorName(error) });
@@ -303,7 +314,7 @@ export function createHandler(
 
 function authenticate(game: GameServer, req: IncomingMessage): PlayerId {
   const header = req.headers.authorization;
-  const match = typeof header === "string" ? /^Bearer ([\x21-\x7e]+)$/.exec(header) : null;
+  const match = typeof header === "string" ? /^Bearer ([\x21-\x7e]+)$/i.exec(header) : null;
   const seat = match ? game.authenticate(match[1]) : null;
   if (seat === null) {
     throw new HttpError(401, { error: "unauthorized" }, { "WWW-Authenticate": "Bearer" });

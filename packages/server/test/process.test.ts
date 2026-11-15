@@ -37,7 +37,9 @@ describe("deadlines in real time", () => {
       port: 0,
     });
     try {
-      await sleep(400);
+      // Poll (under load the timer may lag), with a deadline of a few seconds.
+      const until = Date.now() + 5000;
+      while (resolutionLogOf(r.game).length <= 3 && Date.now() < until) await sleep(20);
       const log = resolutionLogOf(r.game);
       expect(log.length).toBeGreaterThan(3);
       expect(log.every((x) => x.by === "timeout")).toBe(true);

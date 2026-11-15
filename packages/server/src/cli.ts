@@ -16,7 +16,7 @@ import { existsSync, readFileSync } from "node:fs";
 import type { Server } from "node:http";
 import { parseArgs } from "node:util";
 import type { Clock } from "./clock.js";
-import { GameServer } from "./game-server.js";
+import { GameServer, type ServerOptions } from "./game-server.js";
 import { createHandler, listen, stop } from "./http.js";
 import { createLogger, type LogLevel, type SecretAwareLogger } from "./log.js";
 import type { GameSetup } from "./types.js";
@@ -29,6 +29,14 @@ export interface StartOptions {
   staticDir?: string | null;
   logger?: SecretAwareLogger;
   clock?: Clock;
+  /**
+   * Called (once) when the game becomes unusable while no shutdown was requested: broken (memory
+   * out of step with the file, or a timeout that keeps failing) or closed under the server.
+   * `main` exits the process with status 1 so the launcher's supervisor restarts it.
+   */
+  onFatal?: (reason: string) => void;
+  /** Testing only: failure injection, passed to the game server. */
+  faults?: ServerOptions["faults"];
 }
 
 export interface Running {
@@ -72,7 +80,22 @@ export async function start(options: StartOptions): Promise<Running> {
   for (const seat of setup.seats) {
     if (typeof seat?.token === "string") logger.addSecret(seat.token);
   }
-  const runtime = { logger, ...(options.clock ? { clock: options.clock } : {}) };
+  let closing: Promise<void> | null = null;
+  let fatal = false;
+  const onFatal = (reason: string): void => {
+    if (closing || fatal) return;
+    fatal = true;
+    logger.error("the game is unusable; exiting so that a restart recovers it", {
+      problem: reason,
+    });
+    options.onFatal?.(reason);
+  };
+  const runtime: ServerOptions = {
+    logger,
+    onBroken: onFatal,
+    ...(options.clock ? { clock: options.clock } : {}),
+    ...(options.faults ? { faults: options.faults } : {}),
+  };
   const game = existsSync(options.dbPath)
     ? GameServer.open(options.dbPath, { ...runtime, expect: setup })
     : GameServer.create(options.dbPath, setup, runtime);
@@ -80,7 +103,12 @@ export async function start(options: StartOptions): Promise<Running> {
   let port: number;
   try {
     ({ server: http, port } = await listen(
-      createHandler({ game: () => game, staticDir: options.staticDir ?? null, logger }),
+      createHandler({
+        game: () => game,
+        staticDir: options.staticDir ?? null,
+        logger,
+        onUnavailable: () => onFatal("the game is closed"),
+      }),
       { port: options.port, ...(options.host ? { host: options.host } : {}) },
     ));
   } catch (error) {
@@ -88,7 +116,6 @@ export async function start(options: StartOptions): Promise<Running> {
     throw error;
   }
   logger.info("listening", { host: options.host ?? "127.0.0.1", port });
-  let closing: Promise<void> | null = null;
   return {
     port,
     http,
@@ -130,9 +157,15 @@ export async function main(argv: readonly string[]): Promise<void> {
     fail(USAGE);
   }
   const logger = createLogger({ level: level as LogLevel });
-  let running: Running;
+  let running: Running | null = null;
+  const exitForRestart = (): void => {
+    const done = (): never => process.exit(1);
+    if (running) running.close().then(done, done);
+    else setImmediate(done);
+  };
   try {
     running = await start({
+      onFatal: exitForRestart,
       gamePath: values.game,
       dbPath: values.db,
       port,
@@ -146,7 +179,7 @@ export async function main(argv: readonly string[]): Promise<void> {
   }
   const shutdown = (signal: string): void => {
     logger.info("shutting down", { signal });
-    running.close().then(
+    (running?.close() ?? Promise.resolve()).then(
       () => process.exit(0),
       () => process.exit(1),
     );

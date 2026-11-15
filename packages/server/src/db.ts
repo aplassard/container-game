@@ -10,6 +10,7 @@
 // - events:      the event log with its global seq; `audience` is null for public events, else the
 //                one seat that may see it.
 
+import { chmodSync, existsSync } from "node:fs";
 import { DatabaseSync, type SQLInputValue, type SQLOutputValue } from "node:sqlite";
 
 export const SCHEMA_VERSION = "1";
@@ -68,7 +69,24 @@ export function openDatabase(path: string, durability: Durability): DatabaseSync
     db.close();
     throw error;
   }
+  restrictMode(path);
   return db;
+}
+
+/**
+ * The database holds the seed (which reveals every scoring card): owner-only permissions on the
+ * file and its WAL / shared-memory files. Best effort (no-op where modes do not apply); the data
+ * directory itself should be 0700 (the launcher creates it so).
+ */
+export function restrictMode(path: string): void {
+  if (path === ":memory:") return;
+  for (const suffix of ["", "-wal", "-shm"]) {
+    try {
+      if (existsSync(`${path}${suffix}`)) chmodSync(`${path}${suffix}`, 0o600);
+    } catch {
+      // platforms without POSIX modes
+    }
+  }
 }
 
 export function createSchema(db: DatabaseSync): void {

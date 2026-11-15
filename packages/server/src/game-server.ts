@@ -47,6 +47,7 @@ import {
   intOrNull,
   openDatabase,
   type Row,
+  restrictMode,
   SCHEMA_VERSION,
   text,
   textOrNull,
@@ -267,7 +268,7 @@ export class GameServer {
       if (!memory) removeDatabaseFiles(tmp);
       throw error;
     }
-    return GameServer.boot(db, clock, options, "created");
+    return GameServer.boot(db, clock, options, "created", dbPath);
   }
 
   /** Opens an existing game: replays and verifies it, then re-arms its deadlines. */
@@ -276,7 +277,7 @@ export class GameServer {
       throw new Error("no game database at the given path");
     }
     const db = openDatabase(dbPath, options.durability ?? "full");
-    return GameServer.boot(db, options.clock ?? new SystemClock(), options, "opened");
+    return GameServer.boot(db, options.clock ?? new SystemClock(), options, "opened", dbPath);
   }
 
   private static boot(
@@ -284,6 +285,7 @@ export class GameServer {
     clock: Clock,
     options: ServerOptions,
     how: "created" | "opened",
+    path: string,
   ): GameServer {
     const log = options.logger ?? silentLogger;
     let server: GameServer;
@@ -347,6 +349,7 @@ export class GameServer {
       }
     }
     server.rearm();
+    restrictMode(path);
     return server;
   }
 
@@ -728,6 +731,13 @@ export class GameServer {
   /** The game's phase. */
   get phase(): GameState["phase"] {
     return this.state.phase;
+  }
+
+  /** Number of live subscriptions (long-polls and streams), for diagnostics. */
+  get subscriberCount(): number {
+    let n = 0;
+    for (const set of this.listeners.values()) n += set.size;
+    return n;
   }
 
   /** Whether the instance can still be used. */

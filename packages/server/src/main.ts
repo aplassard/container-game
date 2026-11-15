@@ -7,5 +7,8 @@ process.on("warning", (warning) => {
   process.stderr.write(`${warning.name}: ${warning.message}\n`);
 });
 
+// Files this process creates (the game database and its WAL) are owner-only: they hold the seed.
+process.umask(0o077);
+
 const { main } = await import("./cli.js");
 await main(process.argv.slice(2));
