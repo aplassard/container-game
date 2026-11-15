@@ -1,0 +1,87 @@
+// The shapes of the server API (docs/API.md) as the web UI sees them, and the `GameClient`
+// interface that both the real HTTP client and the in-browser demo client implement. Everything
+// the UI knows about the game comes through this interface: it never sees a GameState.
+
+import type {
+  Choice,
+  GameEvent,
+  GamePhase,
+  OwnDecision,
+  PlayerId,
+  PlayerView,
+  Scores,
+} from "@container/engine";
+
+export type SeatKind = "human" | "agent";
+
+export interface SeatInfo {
+  seat: PlayerId;
+  name: string;
+  kind: SeatKind;
+}
+
+/** One of the caller's own open decisions, with its legal moves and optional deadline. */
+export type OpenDecision = OwnDecision & { deadline: string | null };
+
+/** `GET /api/state`. */
+export interface StateSnapshot {
+  gameId: string;
+  you: PlayerId;
+  seats: SeatInfo[];
+  /** The caller's event high-water mark when the snapshot was taken. */
+  seq: number;
+  phase: GamePhase;
+  view: PlayerView;
+  decisions: OpenDecision[];
+  scores?: Scores;
+}
+
+/** An event as served: the engine event plus its global sequence number and timestamp. */
+export type SeqEvent = GameEvent & { seq: number; at: string };
+
+/** `GET /api/events`. */
+export interface EventsPage {
+  events: SeqEvent[];
+  /** The caller's high-water mark (never the global count). */
+  seq: number;
+}
+
+/** `POST /api/decisions/:id`, normalised. */
+export type SubmitResult =
+  | { status: "accepted"; seq: number }
+  | {
+      status: "already_resolved";
+      resolution: { choice: Choice; by: "player" | "timeout" };
+    }
+  | { status: "rejected"; reason: string }
+  | { status: "not_owner" }
+  | { status: "error"; message: string };
+
+export interface GameClient {
+  /** A short label for the status bar: "demo" or "live". */
+  readonly mode: "demo" | "live";
+  getState(signal?: AbortSignal): Promise<StateSnapshot>;
+  /** Long-poll: resolves at once when events after `after` exist, else after up to `waitMs`. */
+  getEvents(after: number, waitMs: number, signal?: AbortSignal): Promise<EventsPage>;
+  submit(decisionId: number, choice: Choice): Promise<SubmitResult>;
+  /** Stops background work (bots, timers). */
+  close(): void;
+}
+
+/** A transport failure the caller may retry (network down, 5xx, server restarting). */
+export class TransportError extends Error {
+  readonly status: number | null;
+  constructor(message: string, status: number | null = null) {
+    super(message);
+    this.name = "TransportError";
+    this.status = status;
+  }
+}
+
+/** The token was refused (401): retrying will not help. */
+export class AuthError extends Error {
+  constructor(message = "This link's player token was not accepted.") {
+    super(message);
+    this.name = "AuthError";
+  }
+}
