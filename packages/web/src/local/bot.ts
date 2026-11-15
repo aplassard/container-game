@@ -214,7 +214,7 @@ function turnMove(view: PlayerView, me: PublicPlayer, m: TurnMoves, rng: Rng): C
       const lot = m.callBank.lots.find(
         (l) => l.lotKind === "container" && l.minBid <= m.cash - 4 && sumCounts(l.containers) > 0,
       );
-      if (!lot || lot.lotKind !== "container") return null;
+      if (lot?.lotKind !== "container") return null;
       return cargoValue(lot.containers, card) / 2 > lot.minBid
         ? callBankCash(m, lot, lot.minBid)
         : null;

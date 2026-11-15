@@ -2,7 +2,7 @@
 // Bank with its lots and bid tiles, and the quay with every player's harbor berth. Ships sail
 // between places by CSS transitions on their position.
 
-import type { BankAuction, Color, ColorCounts, PlayerId, PublicPlayer } from "@container/engine";
+import type { BankAuction, Color, ColorCounts, PublicPlayer } from "@container/engine";
 import type { CSSProperties } from "react";
 import { COLORS, sumCounts, totals } from "../game/counts.js";
 import { lotName, poss } from "../game/describe.js";
@@ -10,6 +10,7 @@ import { Box, BoxPile } from "./Box.js";
 import { useGame } from "./context.js";
 import { berthCenter, MAP_H, MAP_W, pct, QUAY, shipPoint } from "./geometry.js";
 import { keys } from "./keys.js";
+import { useMaybePlay } from "./play/context.js";
 import { SeaBackdrop } from "./SeaBackdrop.js";
 
 const SLOT_KEYS = keys(5, "slot");
@@ -221,6 +222,69 @@ function Berths() {
   );
 }
 
+/** Clickable destinations for the human's Sail, shown while a Sail is legal. */
+function SailHotspots() {
+  const play = useMaybePlay();
+  const { snapshot, view, nameOf } = useGame();
+  const turn = snapshot.decisions.find((d) => d.kind === "turn");
+  if (!play || !turn || turn.kind !== "turn" || !turn.moves.sail) return null;
+  const s = turn.moves.sail;
+  const n = view.players.length;
+  const spots: {
+    key: string;
+    label: string;
+    to: "ocean" | "island" | "bank" | { harbor: number };
+    at: { x: number; y: number };
+  }[] = [];
+  if (s.ocean)
+    spots.push({
+      key: "ocean",
+      label: "Sail to the open sea",
+      to: "ocean",
+      at: { x: 640, y: 236 },
+    });
+  if (s.island)
+    spots.push({
+      key: "island",
+      label: "Sail to Container Island",
+      to: "island",
+      at: { x: 456, y: 330 },
+    });
+  if (s.bank)
+    spots.push({
+      key: "bank",
+      label: "Sail to the Off-Shore Bank",
+      to: "bank",
+      at: { x: 870, y: 322 },
+    });
+  for (const h of s.harbors) {
+    spots.push({
+      key: `harbor-${h.player}`,
+      label: `Sail to ${poss(nameOf(h.player))} harbor`,
+      to: { harbor: h.player },
+      at: { x: berthCenter(h.player, n), y: 436 },
+    });
+  }
+  return (
+    <>
+      {spots.map((spot) => (
+        <button
+          key={spot.key}
+          type="button"
+          className="hotspot"
+          style={pct(spot.at)}
+          title={spot.label}
+          aria-label={spot.label}
+          data-testid={`hotspot-${spot.key}`}
+          onClick={() => play.open({ kind: "sail", to: spot.to })}
+        >
+          <span className="hotspot-ring" aria-hidden="true" />
+        </button>
+      ))}
+    </>
+  );
+}
+
 export function SeaMap() {
   const { view } = useGame();
   return (
@@ -236,9 +300,8 @@ export function SeaMap() {
         {view.players.map((p: PublicPlayer) => (
           <Ship key={p.id} player={p} players={view.players} />
         ))}
+        <SailHotspots />
       </div>
     </div>
   );
 }
-
-export type { PlayerId };

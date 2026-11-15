@@ -8,6 +8,8 @@ import { DemoControls } from "./ui/DemoControls.js";
 import { EventLog } from "./ui/EventLog.js";
 import { NowPanel } from "./ui/NowPanel.js";
 import { PlayerBoard } from "./ui/PlayerBoard.js";
+import { ActionPanel, ComposerHost } from "./ui/play/ActionPanel.js";
+import { PlayProvider } from "./ui/play/context.js";
 import { SeaMap } from "./ui/SeaMap.js";
 import { ConnectionBadge, Logo, TopBar } from "./ui/TopBar.js";
 import { YouPanel } from "./ui/YouPanel.js";
@@ -73,36 +75,41 @@ export function App({ session, demo }: { session: GameSession; demo?: LocalClien
   const mine = view.players[me];
   return (
     <GameProvider value={info}>
-      <div className={`app players-${view.players.length}`} data-phase={view.phase}>
-        <TopBar>
-          {demo ? <DemoControls client={demo} /> : null}
-          <ConnectionBadge status={state.status} demo={demo !== undefined} />
-        </TopBar>
-        {state.status === "reconnecting" ? (
-          <div className="banner banner-warn" role="status">
-            Connection lost — reconnecting. Your game is safe on the server.
-          </div>
-        ) : null}
-        <main className="table">
-          <div className="opponents">
-            {opponentsInOrder(view.players, me).map((p) => (
-              <PlayerBoard key={p.id} player={p} size="compact" />
-            ))}
-          </div>
-          <SeaMap />
-          {mine ? (
-            <div className="my-board">
-              <PlayerBoard player={mine} size="full" />
+      <PlayProvider session={session}>
+        <div className={`app players-${view.players.length}`} data-phase={view.phase}>
+          <TopBar>
+            {demo ? <DemoControls client={demo} /> : null}
+            <ConnectionBadge status={state.status} demo={demo !== undefined} />
+          </TopBar>
+          {state.status === "reconnecting" ? (
+            <div className="banner banner-warn" role="status">
+              Connection lost — reconnecting. Your game is safe on the server.
             </div>
           ) : null}
-        </main>
-        <aside className="rail">
-          <YouPanel />
-          <NowPanel />
-          <EventLog events={state.events} />
-        </aside>
-        <Animator batch={state.batch} snapshot={state.snapshot} />
-      </div>
+          <main className="table">
+            <div className="opponents">
+              {opponentsInOrder(view.players, me).map((p) => (
+                <PlayerBoard key={p.id} player={p} size="compact" />
+              ))}
+            </div>
+            <SeaMap />
+            {mine ? (
+              <div className="my-board">
+                <PlayerBoard player={mine} size="full" />
+              </div>
+            ) : null}
+          </main>
+          <aside className="rail">
+            <YouPanel />
+            <ActionPanel>
+              <NowPanel />
+            </ActionPanel>
+            <EventLog events={state.events} />
+          </aside>
+          <Animator batch={state.batch} snapshot={state.snapshot} />
+          <ComposerHost />
+        </div>
+      </PlayProvider>
     </GameProvider>
   );
 }
