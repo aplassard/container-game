@@ -811,6 +811,34 @@ a {
   border-top-color: var(--pc, var(--lamp));
   animation: spin 0.9s linear infinite;
 }
+.deadline {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--pc, var(--lamp));
+  font-family: var(--font-display);
+  font-variant-numeric: tabular-nums;
+}
+.deadline-ring {
+  width: 16px;
+  height: 16px;
+}
+.deadline-track {
+  fill: none;
+  stroke: color-mix(in srgb, currentColor, transparent 75%);
+  stroke-width: 2.4;
+}
+.deadline-left {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  transition: stroke-dasharray 0.9s linear;
+}
+.deadline-text {
+  font-size: 11px;
+  min-width: 2.4em;
+}
 .pulse-dot {
   width: 8px;
   height: 8px;
@@ -1288,4 +1316,10 @@ fieldset.seg-group {
   overflow: hidden;
   clip-path: inset(50%);
   white-space: nowrap;
+}
+
+.sealed-note {
+  margin: 6px 0 0;
+  font-size: 11.5px;
+  color: var(--ink-dim);
 }

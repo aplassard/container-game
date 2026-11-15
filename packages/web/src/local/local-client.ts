@@ -25,6 +25,7 @@ import type {
   OpenDecision,
   SeatInfo,
   SeqEvent,
+  ServedView,
   StateSnapshot,
   SubmitResult,
 } from "../client/api.js";
@@ -149,13 +150,18 @@ export class LocalClient implements GameClient {
       ...d,
       deadline: null,
     }));
+    // Like the server: bot (agent) decisions carry the time at which they would time out.
+    const served: ServedView = {
+      ...view,
+      waitingFor: view.waitingFor.map((w) => ({ ...w, deadline: this.deadlineOf(w.id) })),
+    };
     const snapshot: StateSnapshot = {
       gameId: `demo-${this.state.config.seed}`,
       you: this.human,
       seats: this.seats.map((s) => ({ ...s })),
       seq: this.highWater(),
       phase: this.state.phase,
-      view,
+      view: served,
       decisions,
     };
     if (view.phase === "finished") snapshot.scores = view.scores;

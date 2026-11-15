@@ -16,6 +16,15 @@ export interface HttpClientOptions {
   baseUrl?: string;
   token: string;
   fetch?: typeof fetch;
+  /**
+   * Waits before re-sending a decision after a network error or a 503 (server restarting).
+   * Re-sending is safe: a decision that was already resolved answers `already_resolved`.
+   */
+  submitRetryMs?: readonly number[];
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -27,11 +36,13 @@ export class HttpClient implements GameClient {
   private readonly baseUrl: string;
   private readonly token: string;
   private readonly fetchImpl: typeof fetch;
+  private readonly submitRetryMs: readonly number[];
 
   constructor(options: HttpClientOptions) {
     this.baseUrl = (options.baseUrl ?? "").replace(/\/$/, "");
     this.token = options.token;
     this.fetchImpl = options.fetch ?? globalThis.fetch.bind(globalThis);
+    this.submitRetryMs = options.submitRetryMs ?? [250, 750, 1500, 3000];
   }
 
   private async request(path: string, init: RequestInit = {}): Promise<Response> {
@@ -79,17 +90,31 @@ export class HttpClient implements GameClient {
   }
 
   async submit(decisionId: number, choice: Choice): Promise<SubmitResult> {
-    let response: Response;
-    try {
-      response = await this.request(`/api/decisions/${encodeURIComponent(String(decisionId))}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ choice }),
-      });
-    } catch (error) {
-      if (error instanceof TransportError) return { status: "error", message: error.message };
-      throw error;
+    let response: Response | null = null;
+    let failure = "Cannot reach the game server.";
+    for (let attempt = 0; attempt <= this.submitRetryMs.length; attempt++) {
+      if (attempt > 0) await sleep(this.submitRetryMs[attempt - 1] ?? 0);
+      try {
+        const r = await this.request(`/api/decisions/${encodeURIComponent(String(decisionId))}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ choice }),
+        });
+        if (r.status === 503 || r.status === 502 || r.status === 504) {
+          failure = "The game server is restarting.";
+          continue;
+        }
+        response = r;
+        break;
+      } catch (error) {
+        if (error instanceof TransportError) {
+          failure = error.message;
+          continue;
+        }
+        throw error;
+      }
     }
+    if (!response) return { status: "error", message: `${failure} Please try again.` };
     let body: unknown = null;
     try {
       body = (await response.json()) as unknown;

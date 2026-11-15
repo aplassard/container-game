@@ -1,11 +1,11 @@
-import type { PlayerId, PlayerView } from "@container/engine";
+import type { PlayerId } from "@container/engine";
 import { createContext, useContext } from "react";
-import type { SeatInfo, StateSnapshot } from "../client/api.js";
+import type { SeatInfo, ServedView, StateSnapshot } from "../client/api.js";
 import { playerColor } from "../game/seats.js";
 
 export interface GameInfo {
   snapshot: StateSnapshot;
-  view: PlayerView;
+  view: ServedView;
   me: PlayerId;
   seats: SeatInfo[];
   nameOf: (player: PlayerId) => string;
