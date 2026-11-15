@@ -134,11 +134,12 @@ function priceParams(
   let raw = params.prices;
   // Small models sometimes send the object as a JSON string, or a bare number.
   if (typeof raw === "string") {
+    const text: string = raw;
     try {
-      raw = JSON.parse(raw);
+      raw = JSON.parse(text);
     } catch {
       // "$2,$2": one price for all is fine; different prices need a colour each.
-      const numbers = [...new Set(raw.match(/\d+/g) ?? [])];
+      const numbers = [...new Set(text.match(/\d+/g) ?? [])];
       if (numbers.length !== 1) return 'use price for one price, or prices like {"red": 3}';
       raw = Number(numbers[0]);
     }
