@@ -4,6 +4,7 @@
 import { createGame, type GameState, resolve, validate, viewFor } from "@container/engine";
 import { afterEach, describe, expect, it } from "vitest";
 import { AgentLoop, DEFAULT_SETTINGS, type DecisionBrain } from "../src/agent.js";
+import type { ApiClient } from "../src/api.js";
 import { createHttpApi, FatalApiError, TransientError } from "../src/api.js";
 import { ConfigError, DEFAULT_MODEL, loadConfig } from "../src/config.js";
 import type { RunOutcome } from "../src/durable.js";
@@ -11,7 +12,7 @@ import { decisionIdOf } from "../src/faux.js";
 import { createLogger, redact, silentLogger } from "../src/log.js";
 import { buildMenu, expandPick, intParam } from "../src/options.js";
 import { decisionPrompt, systemPrompt } from "../src/prompt.js";
-import { StubServer } from "../src/testing/stub-server.js";
+import { type StubOptions, StubServer } from "../src/testing/stub-server.js";
 import { autoplayer } from "./helpers.js";
 
 let stubs: StubServer[] = [];
@@ -240,12 +241,27 @@ describe("HTTP client against the stub", () => {
 
 class TestBrain implements DecisionBrain {
   asked: number[] = [];
-  constructor(private readonly behave: (id: number) => Promise<RunOutcome>) {}
-  ask(decisionId: number): Promise<RunOutcome> {
+  aborted: number[] = [];
+  constructor(
+    private readonly behave: (
+      id: number,
+      timeoutMs: number,
+      signal: AbortSignal,
+    ) => Promise<RunOutcome>,
+  ) {}
+  ask(
+    decisionId: number,
+    _attempt: number,
+    _content: string,
+    timeoutMs: number,
+    signal: AbortSignal,
+  ): Promise<RunOutcome> {
     this.asked.push(decisionId);
-    return this.behave(decisionId);
+    return this.behave(decisionId, timeoutMs, signal);
   }
-  async abortDecision(): Promise<void> {}
+  async abortDecision(id: number): Promise<void> {
+    this.aborted.push(id);
+  }
   async mappedDecisions(): Promise<number[]> {
     return [];
   }
@@ -253,44 +269,70 @@ class TestBrain implements DecisionBrain {
 }
 
 describe("fallback and deadline logic", () => {
-  it("with no time left before the margin, the agent submits the default without asking the model", async () => {
+  async function stubFor(options: Partial<StubOptions> = {}): Promise<StubServer> {
     const s = new StubServer({
       config: { players: 3, length: "short", seed: 3 },
       agentSeats: [0, 1, 2],
       deadlineMs: 60_000,
+      ...options,
     });
     await s.start();
     stubs.push(s);
+    return s;
+  }
+
+  async function runUntil(loop: AgentLoop, done: () => boolean): Promise<"finished" | "stopped"> {
+    const controller = new AbortController();
+    const run = loop.run(controller.signal);
+    const end = Date.now() + 10_000;
+    while (!done() && Date.now() < end) await new Promise((r) => setTimeout(r, 10));
+    controller.abort();
+    return run;
+  }
+
+  it("with less time left than the margin, the agent submits the default without asking the model", async () => {
+    const s = await stubFor({ deadlineMs: 5_000 }); // margin 10 s
     const owner = s.state.openDecisions[0]?.player ?? 0;
     const id = s.state.openDecisions[0]?.id ?? 0;
-    // A fake clock 59.5 s ahead: the 60 s deadline minus the 10 s margin has passed.
     const loop = new AgentLoop(
       createHttpApi({ baseUrl: s.url, token: s.tokens[owner] ?? "" }),
       silentLogger,
       DEFAULT_SETTINGS,
-      () => {},
-      () => Date.now() + 59_500,
     );
     const brain = new TestBrain(async () => ({ status: "done" }));
     loop.attach(brain);
-    const controller = new AbortController();
-    const run = loop.run(controller.signal);
-    while (!s.resolutions.has(id)) await new Promise((r) => setTimeout(r, 10));
-    controller.abort();
-    await run;
+    await runUntil(loop, () => s.resolutions.has(id));
     expect(brain.asked).toEqual([]);
     expect(s.resolutions.get(id)).toMatchObject({ by: "player", choice: { kind: "endTurn" } });
     expect(loop.records[0]).toMatchObject({ decisionId: id, by: "fallback", attempts: 0 });
   });
 
-  it("after N runs without a move the agent falls back; each run is a separate attempt", async () => {
-    const s = new StubServer({
-      config: { players: 3, length: "short", seed: 3 },
-      agentSeats: [0, 1, 2],
-      deadlineMs: 60_000,
+  for (const skew of [120_000, -120_000]) {
+    it(`time left comes from the server's clock (server ${skew > 0 ? "ahead" : "behind"} by 120 s)`, async () => {
+      const s = await stubFor({ deadlineMs: 30_000, clockOffsetMs: skew });
+      const owner = s.state.openDecisions[0]?.player ?? 0;
+      const id = s.state.openDecisions[0]?.id ?? 0;
+      const loop = new AgentLoop(
+        createHttpApi({ baseUrl: s.url, token: s.tokens[owner] ?? "" }),
+        silentLogger,
+        { ...DEFAULT_SETTINGS, maxAttempts: 1 },
+      );
+      let timeout = 0;
+      const brain = new TestBrain(async (_d, t) => {
+        timeout = t;
+        return { status: "unanswered", reason: "model_error" };
+      });
+      loop.attach(brain);
+      await runUntil(loop, () => s.resolutions.has(id));
+      // The model was asked, with about deadline - margin = 20 s to think, whatever the skew.
+      expect(brain.asked).toEqual([id]);
+      expect(timeout).toBeGreaterThan(17_000);
+      expect(timeout).toBeLessThan(20_500);
     });
-    await s.start();
-    stubs.push(s);
+  }
+
+  it("after N runs without a move the agent falls back; each run is a separate attempt", async () => {
+    const s = await stubFor();
     const owner = s.state.openDecisions[0]?.player ?? 0;
     const id = s.state.openDecisions[0]?.id ?? 0;
     const loop = new AgentLoop(
@@ -300,23 +342,16 @@ describe("fallback and deadline logic", () => {
     );
     const brain = new TestBrain(async () => ({ status: "unanswered", reason: "model_error" }));
     loop.attach(brain);
-    const controller = new AbortController();
-    const run = loop.run(controller.signal);
-    while (!s.resolutions.has(id)) await new Promise((r) => setTimeout(r, 10));
-    controller.abort();
-    await run;
+    await runUntil(loop, () => s.resolutions.has(id) && loop.records.length > 0);
     expect(brain.asked.filter((x) => x === id)).toHaveLength(3);
-    expect(loop.records[0]).toMatchObject({ by: "fallback", attempts: 3 });
+    expect(loop.records.find((r) => r.decisionId === id)).toMatchObject({
+      by: "fallback",
+      attempts: 3,
+    });
   });
 
   it("a decision the server resolved meanwhile is dropped without a POST", async () => {
-    const s = new StubServer({
-      config: { players: 3, length: "short", seed: 3 },
-      agentSeats: [0, 1, 2],
-      deadlineMs: 60_000,
-    });
-    await s.start();
-    stubs.push(s);
+    const s = await stubFor();
     const owner = s.state.openDecisions[0]?.player ?? 0;
     const id = s.state.openDecisions[0]?.id ?? 0;
     const loop = new AgentLoop(
@@ -330,17 +365,91 @@ describe("fallback and deadline logic", () => {
         return { status: "done" };
       }),
     );
-    const controller = new AbortController();
-    const run = loop.run(controller.signal);
-    while (loop.records.length === 0) await new Promise((r) => setTimeout(r, 10));
-    controller.abort();
-    await run;
+    await runUntil(loop, () => loop.records.length > 0);
     expect(loop.records[0]).toMatchObject({ decisionId: id, by: "elsewhere" });
     expect(s.submissions).toEqual([]);
     // The tool path re-reads too: choose() on a resolved decision posts nothing.
-    expect(await loop.choose(id, "end", {}, controller.signal)).toMatchObject({ terminate: true });
+    expect(await loop.choose(id, "end", {}, new AbortController().signal)).toMatchObject({
+      terminate: true,
+    });
     expect(s.submissions).toEqual([]);
   });
+
+  it("a decision resolved while the model thinks stops the wait at once (the state is watched)", async () => {
+    const s = await stubFor();
+    const owner = s.state.openDecisions[0]?.player ?? 0;
+    const id = s.state.openDecisions[0]?.id ?? 0;
+    const loop = new AgentLoop(
+      createHttpApi({ baseUrl: s.url, token: s.tokens[owner] ?? "" }),
+      silentLogger,
+      { ...DEFAULT_SETTINGS, watchMs: 100 },
+    );
+    const brain = new TestBrain(
+      (_d, _t, signal) =>
+        new Promise<RunOutcome>((_resolve, reject) => {
+          // A model that never answers; only the abort ends the wait.
+          signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+        }),
+    );
+    loop.attach(brain);
+    setTimeout(() => s.timeout(id), 300);
+    const started = Date.now();
+    await runUntil(loop, () => loop.records.length > 0);
+    expect(loop.records[0]).toMatchObject({ decisionId: id, by: "elsewhere" });
+    expect(Date.now() - started).toBeLessThan(3_000);
+    expect(brain.aborted).toContain(id);
+    expect(s.submissions).toEqual([]);
+  });
+
+  it("a fallback the server refuses is left to the server's deadline and the agent moves on", async () => {
+    let refused = -1;
+    const s = await stubFor({
+      deadlineMs: 1_500,
+      forceReject: (decisionId) => {
+        if (refused === -1) refused = decisionId;
+        return decisionId === refused;
+      },
+    });
+    const owner = s.state.openDecisions[0]?.player ?? 0;
+    const loop = new AgentLoop(
+      createHttpApi({ baseUrl: s.url, token: s.tokens[owner] ?? "" }),
+      silentLogger,
+      { ...DEFAULT_SETTINGS, marginMs: 10_000 }, // always falls back at once
+    );
+    loop.attach(new TestBrain(async () => ({ status: "done" })));
+    await runUntil(loop, () => loop.records.length >= 2);
+    // The refused decision timed out on the server; the agent went on to its next decision.
+    expect(s.resolutions.get(refused)).toMatchObject({ by: "timeout" });
+    expect(loop.records.length).toBeGreaterThanOrEqual(2);
+    expect(loop.records.some((r) => r.decisionId !== refused && r.by === "fallback")).toBe(true);
+  });
+
+  it("server trouble while posting the fallback never crashes the loop: it retries", async () => {
+    const s = await stubFor({ deadlineMs: 3_000 });
+    const owner = s.state.openDecisions[0]?.player ?? 0;
+    const real = createHttpApi({ baseUrl: s.url, token: s.tokens[owner] ?? "" });
+    let posts = 0;
+    const api: ApiClient = {
+      state: (signal) => real.state(signal),
+      events: (after, waitMs, signal) => real.events(after, waitMs, signal),
+      submit: async () => {
+        posts += 1;
+        throw new TransientError("connection reset");
+      },
+    };
+    const loop = new AgentLoop(api, silentLogger, {
+      ...DEFAULT_SETTINGS,
+      marginMs: 2_500,
+      maxAttempts: 1,
+    });
+    loop.attach(new TestBrain(async () => ({ status: "unanswered", reason: "model_error" })));
+    const controller = new AbortController();
+    const run = loop.run(controller.signal);
+    await new Promise((r) => setTimeout(r, 8_000));
+    controller.abort();
+    await expect(run).resolves.toBe("stopped");
+    expect(posts).toBeGreaterThan(1);
+  }, 15_000);
 });
 
 describe("logs and configuration", () => {
