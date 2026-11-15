@@ -1,13 +1,13 @@
 // A simple demo bot. It plays from what a seat may see — its own `PlayerView` and the legal moves
-// of its own open decision — exactly like a real agent, never from the GameState. It is not
-// clever: it produces, buys cheap, ships cargo to Container Island and bids a share of what the
-// cargo is worth on its own scoring card, which is enough for demo games to reach the end.
+// of its own open decision — exactly like a real agent, never from the GameState, and it builds
+// every choice through the UI's choice builders (src/game/choices.ts), so it is also the
+// "UI-level player" of the tests. It is not clever: it produces, buys cheap, ships cargo to
+// Container Island and bids a share of what the cargo is worth on its own scoring card.
 
 import type {
   Choice,
   Color,
   ColorCounts,
-  DeliveryBidChoice,
   FactoryLots,
   HarborLots,
   LotOffer,
@@ -15,12 +15,36 @@ import type {
   PlayerView,
   PublicPlayer,
   ScoringCard,
-  SellerChoice,
   SellerOffer,
-  TurnChoice,
   TurnMoves,
 } from "@container/engine";
-import { COLORS, emptyLots, sumCounts, totals } from "../game/counts.js";
+import {
+  type Built,
+  bankPlacement,
+  buildFactory,
+  buildWarehouse,
+  callBankCash,
+  deliveryBid,
+  factoryPurchase,
+  harborPurchase,
+  produce,
+  producePlacement,
+  purchasePlacement,
+  repayLoan,
+  reprice,
+  returnPlacement,
+  runoffBid,
+  sailBank,
+  sailHarbor,
+  sailIsland,
+  sailOcean,
+  seizure,
+  sellerAccept,
+  sellerBuyout,
+  takeLoan,
+  unitsOf,
+} from "../game/choices.js";
+import { COLORS, emptyCounts, emptyLots, sumCounts, totals } from "../game/counts.js";
 import type { Rng } from "./rng.js";
 
 /** What the bot thinks a container of each colour is worth to it at the end. */
@@ -41,7 +65,7 @@ function cargoValue(cargo: ColorCounts, card: ScoringCard): number {
 
 /**
  * Buys greedily from a seller's lots, cheapest first, within `cash`, at most `room` containers.
- * Returns the bought lots (indexed like the seller's district) and the price.
+ * Returns the bought lots (indexed like the seller's district) and how many.
  */
 export function greedyPurchase(
   seller: SellerOffer,
@@ -49,21 +73,21 @@ export function greedyPurchase(
   cash: number,
   room: number,
   rng: Rng,
-): { bought: FactoryLots; price: number; count: number };
+): { bought: FactoryLots; count: number };
 export function greedyPurchase(
   seller: SellerOffer,
   lotCount: 5,
   cash: number,
   room: number,
   rng: Rng,
-): { bought: HarborLots; price: number; count: number };
+): { bought: HarborLots; count: number };
 export function greedyPurchase(
   seller: SellerOffer,
   lotCount: 4 | 5,
   cash: number,
   room: number,
   rng: Rng,
-): { bought: ColorCounts[]; price: number; count: number } {
+): { bought: ColorCounts[]; count: number } {
   const bought: ColorCounts[] = lotCount === 4 ? emptyLots(4) : emptyLots(5);
   let left = cash;
   let space = room;
@@ -83,7 +107,7 @@ export function greedyPurchase(
       }
     }
   }
-  return { bought, price: cash - left, count };
+  return { bought, count };
 }
 
 function bestSeller(sellers: readonly SellerOffer[], cash: number): SellerOffer | null {
@@ -101,155 +125,120 @@ function bestSeller(sellers: readonly SellerOffer[], cash: number): SellerOffer 
   return best;
 }
 
-function turnMove(view: PlayerView, me: PublicPlayer, m: TurnMoves, rng: Rng): TurnChoice {
+/** The first built choice that is legal, in priority order. */
+function firstOk(...options: (() => Built | null)[]): Choice | null {
+  for (const make of options) {
+    const built = make();
+    if (built?.ok) return built.choice;
+  }
+  return null;
+}
+
+function turnMove(view: PlayerView, me: PublicPlayer, m: TurnMoves, rng: Rng): Choice {
   const cargo = sumCounts(me.ship.cargo);
   const loc = me.ship.location;
   const card = view.you.scoringCard;
+  const end: Choice = { kind: "endTurn" };
   if (m.actionsLeft === 0) {
-    if (m.repayLoan && m.cash >= 25) return { kind: "repayLoan", count: 1 };
-    return { kind: "endTurn" };
+    return (m.cash >= 25 ? firstOk(() => repayLoan(m, 1)) : null) ?? end;
   }
-  if (m.repayLoan && m.cash >= 30) return { kind: "repayLoan", count: 1 };
-  if (loc === "island" && m.sail?.ocean) return { kind: "sail", to: "ocean" };
-  if (
-    m.sail?.island &&
-    (cargo >= 3 ||
+  const choice = firstOk(
+    () => (m.cash >= 30 ? repayLoan(m, 1) : null),
+    () => (loc === "island" ? sailOcean(m) : null),
+    () =>
+      cargo >= 3 ||
       view.turn.gameEndTriggered ||
-      m.sail.shipSpace === 0 ||
-      (cargo > 0 && rng.chance(25)))
-  ) {
-    return { kind: "sail", to: "island" };
-  }
-  if (m.harborPurchase && cargo < 5) {
-    const { bought, count } = greedyPurchase(
-      m.harborPurchase.seller,
-      5,
-      m.cash - 1,
-      m.harborPurchase.shipSpace,
-      rng,
-    );
-    if (count > 0) return { kind: "harborPurchase", bought };
-  }
-  if (m.produce && m.produce.count > 0 && m.produce.loansNeeded === 0 && rng.chance(85)) {
-    const colors = rng.pick(m.produce.sets);
-    const factoryLots = me.factoryLots.map((l) => ({ ...l })) as typeof me.factoryLots;
-    for (const c of colors) {
-      const lot = factoryLots[1 + rng.int(3)];
-      if (lot) lot[c] += 1;
-    }
-    return { kind: "produce", colors, factoryLots };
-  }
-  if (m.factoryPurchase && rng.chance(75)) {
-    const seller = bestSeller(m.factoryPurchase.sellers, m.cash - 2);
-    if (seller) {
-      const room = Math.min(m.factoryPurchase.harborSpace, 1 + rng.int(3));
+      m.sail?.shipSpace === 0 ||
+      (cargo > 0 && rng.chance(25))
+        ? sailIsland(m)
+        : null,
+    () => {
+      if (!m.harborPurchase || cargo >= 5) return null;
+      const hp = m.harborPurchase;
+      const { bought, count } = greedyPurchase(hp.seller, 5, m.cash - 1, hp.shipSpace, rng);
+      return count > 0 ? harborPurchase(m, bought) : null;
+    },
+    () => {
+      const p = m.produce;
+      if (!p || p.count === 0 || p.loansNeeded > 0 || !rng.chance(85)) return null;
+      const colors = rng.pick(p.sets);
+      const units = producePlacement(me, colors).map((u) =>
+        u.fresh ? { ...u, lot: 1 + rng.int(3) } : u,
+      );
+      return produce(m, me, colors, units);
+    },
+    () => {
+      const fp = m.factoryPurchase;
+      if (!fp || !rng.chance(75)) return null;
+      const seller = bestSeller(fp.sellers, m.cash - 2);
+      if (!seller) return null;
+      const room = Math.min(fp.harborSpace, 1 + rng.int(3));
       const { bought, count } = greedyPurchase(seller, 4, m.cash - 2, room, rng);
-      if (count > 0) {
-        const harborLots = me.harborLots.map((l) => ({ ...l })) as typeof me.harborLots;
-        bought.forEach((lot, i) => {
-          const target = harborLots[Math.min(4, i + 1 + rng.int(2))];
-          if (target) for (const c of COLORS) target[c] += lot[c];
-        });
-        return {
-          kind: "factoryPurchase",
-          from: seller.player,
-          bought,
-          harborLots,
-        };
+      if (count === 0) return null;
+      const units = purchasePlacement(me, bought).map((u) =>
+        u.fresh ? { ...u, lot: Math.min(4, u.lot + rng.int(2)) } : u,
+      );
+      return factoryPurchase(m, me, seller.player, bought, units);
+    },
+    () => {
+      if (loc !== "ocean" || !m.sail || cargo >= 5) return null;
+      const bank = m.sail.bank;
+      if (bank && bank.maxLoad > 0 && rng.chance(60)) {
+        const load = emptyCounts();
+        let room = bank.maxLoad;
+        for (const c of COLORS) {
+          const n = Math.min(room, bank.holdingArea[c]);
+          load[c] = n;
+          room -= n;
+        }
+        return sailBank(m, load);
       }
-    }
-  }
-  if (loc === "ocean" && m.sail && cargo < 5) {
-    if (m.sail.bank && m.sail.bank.maxLoad > 0 && rng.chance(60)) {
-      const load = { red: 0, yellow: 0, green: 0, blue: 0, white: 0 };
-      let room = m.sail.bank.maxLoad;
-      for (const c of COLORS) {
-        const n = Math.min(room, m.sail.bank.holdingArea[c]);
-        load[c] = n;
-        room -= n;
-      }
-      return { kind: "sail", to: "bank", load };
-    }
-    const seller = bestSeller(m.sail.harbors, m.cash - 1);
-    if (seller) {
+      const seller = bestSeller(m.sail.harbors, m.cash - 1);
+      if (!seller) return null;
       const { bought, count } = greedyPurchase(seller, 5, m.cash - 1, m.sail.shipSpace, rng);
-      if (count > 0) {
-        return {
-          kind: "sail",
-          to: { harbor: seller.player },
-          purchase: { bought },
-        };
-      }
-    }
-  }
-  if ((loc === "bank" || typeof loc === "object") && m.sail?.ocean && rng.chance(85)) {
-    return { kind: "sail", to: "ocean" };
-  }
-  const factory = m.build.factory;
-  if (
-    factory &&
-    factory.loansNeeded === 0 &&
-    me.factories.length < 3 &&
-    m.cash >= factory.cost + 4
-  ) {
-    return { kind: "build", building: "factory", color: rng.pick(factory.colors) };
-  }
-  const warehouse = m.build.warehouse;
-  if (
-    warehouse &&
-    warehouse.loansNeeded === 0 &&
-    me.warehouses < 4 &&
-    m.cash >= warehouse.cost + 4
-  ) {
-    return { kind: "build", building: "warehouse" };
-  }
-  if (m.callBank && rng.chance(10)) {
-    const lot = m.callBank.lots.find(
-      (l) => l.lotKind === "container" && l.minBid <= m.cash - 4 && sumCounts(l.containers) > 0,
-    );
-    if (lot && lot.lotKind === "container") {
-      const value = cargoValue(lot.containers, card);
-      if (value / 2 > lot.minBid) {
-        return { kind: "callBank", lotKind: "container", lot: lot.lot, cash: lot.minBid };
-      }
-    }
-  }
-  // Stale harbor prices: occasionally move everything one lot cheaper.
-  const harborTotal = sumCounts(totals(me.harborLots));
-  if (harborTotal > 0 && m.reprice.includes("harbor") && rng.chance(8)) {
-    const lots = emptyLots(5);
-    me.harborLots.forEach((lot, i) => {
-      const target = lots[Math.max(0, i - 1)];
-      if (target) for (const c of COLORS) target[c] += lot[c];
-    });
-    return { kind: "reprice", district: "harbor", lots };
-  }
-  if (m.takeLoan && m.cash < 3 && me.loans === 0 && rng.chance(40)) {
-    return { kind: "takeLoan", count: 1 };
-  }
-  return { kind: "endTurn" };
+      return count > 0 ? sailHarbor(m, seller.player, bought) : null;
+    },
+    () => ((loc === "bank" || typeof loc === "object") && rng.chance(85) ? sailOcean(m) : null),
+    () => {
+      const f = m.build.factory;
+      if (!f || f.loansNeeded > 0 || me.factories.length >= 3 || m.cash < f.cost + 4) return null;
+      return buildFactory(m, rng.pick(f.colors));
+    },
+    () => {
+      const w = m.build.warehouse;
+      if (!w || w.loansNeeded > 0 || me.warehouses >= 4 || m.cash < w.cost + 4) return null;
+      return buildWarehouse(m);
+    },
+    () => {
+      if (!m.callBank || !rng.chance(10)) return null;
+      const lot = m.callBank.lots.find(
+        (l) => l.lotKind === "container" && l.minBid <= m.cash - 4 && sumCounts(l.containers) > 0,
+      );
+      if (!lot || lot.lotKind !== "container") return null;
+      return cargoValue(lot.containers, card) / 2 > lot.minBid
+        ? callBankCash(m, lot, lot.minBid)
+        : null;
+    },
+    () => {
+      // Stale harbor prices: occasionally move everything one lot cheaper.
+      if (sumCounts(totals(me.harborLots)) === 0 || !rng.chance(8)) return null;
+      const units = unitsOf(me.harborLots).map((u) => ({ ...u, lot: Math.max(0, u.lot - 1) }));
+      return reprice(m, me, "harbor", units);
+    },
+    () => (m.cash < 3 && me.loans === 0 && rng.chance(40) ? takeLoan(m, 1) : null),
+  );
+  return choice ?? end;
 }
 
-function sealedBid(cash: number, cargo: ColorCounts, card: ScoringCard, rng: Rng): number {
+function sealedAmount(cash: number, cargo: ColorCounts, card: ScoringCard, rng: Rng): number {
   const value = cargoValue(cargo, card);
   const share = 0.3 + rng.int(35) / 100;
   return Math.max(0, Math.min(cash, Math.round(value * share)));
 }
 
-function sellerChoice(
-  d: Extract<OwnDecision, { kind: "sellerDecision" }>,
-  card: ScoringCard,
-): SellerChoice {
-  const m = d.moves;
-  const value = cargoValue(m.cargo, card);
-  if (m.buyout && m.buyout.loansNeeded === 0 && m.price * 2.5 < value) {
-    return { kind: "seller", action: "buyout" };
-  }
-  const winner = m.accept.winners[0];
-  if (m.accept.winnerRequired && winner !== undefined) {
-    return { kind: "seller", action: "accept", winner };
-  }
-  return { kind: "seller", action: "accept" };
+function must(built: Built): Choice {
+  if (!built.ok) throw new Error(`bot built an illegal choice: ${built.reason}`);
+  return built.choice;
 }
 
 /** The bot's choice for one of its own open decisions. */
@@ -262,23 +251,26 @@ export function botChoice(view: PlayerView, decision: OwnDecision, rng: Rng): Ch
       return turnMove(view, me, decision.moves, rng);
     case "deliveryBid": {
       const m = decision.moves;
-      const choice: DeliveryBidChoice = {
-        kind: "deliveryBid",
-        amount: sealedBid(m.cash, m.cargo, card, rng),
-      };
-      return choice;
+      return must(deliveryBid(m, sealedAmount(m.cash, m.cargo, card, rng)));
     }
     case "runoffBid": {
       const m = decision.moves;
-      return { kind: "runoffBid", amount: Math.min(m.cash, rng.int(4)) };
+      return must(runoffBid(m, Math.min(m.cash, rng.int(4))));
     }
-    case "sellerDecision":
-      return sellerChoice(decision, card);
-    case "returnPlacement":
-      return decision.moves.default;
+    case "sellerDecision": {
+      const m = decision.moves;
+      if (m.buyout && m.buyout.loansNeeded === 0 && m.price * 2.5 < cargoValue(m.cargo, card)) {
+        return must(sellerBuyout(m));
+      }
+      return must(sellerAccept(m, m.accept.winners[0] ?? null));
+    }
+    case "returnPlacement": {
+      const m = decision.moves;
+      return must(returnPlacement(m, unitsOf(m.returned.factory), unitsOf(m.returned.harbor)));
+    }
     case "bankPlacement":
-      return decision.moves.default;
+      return must(bankPlacement(decision.moves, decision.moves.default.paymentOrder));
     case "seizure":
-      return decision.moves.default;
+      return must(seizure(decision.moves, 0));
   }
 }

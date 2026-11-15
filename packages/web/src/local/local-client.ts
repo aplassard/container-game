@@ -13,7 +13,9 @@ import {
   type GameState,
   type PlayerCount,
   type PlayerId,
+  type PlayerView,
   resolve,
+  type Validation,
   validate,
   viewFor,
 } from "@container/engine";
@@ -250,6 +252,25 @@ export class LocalClient implements GameClient {
     if (!own) throw new Error(`no moves for decision ${decision.id}`);
     this.apply(decision, botChoice(view, own, this.rng));
     return true;
+  }
+
+  /**
+   * Test hooks (demo client only): any seat's view, and whether a choice would be accepted, without
+   * applying it.
+   */
+  viewOf(seat: PlayerId): PlayerView {
+    return viewFor(this.state, seat);
+  }
+
+  check(decisionId: number, choice: Choice): Validation {
+    return validate(this.state, decisionId, choice);
+  }
+
+  /** Resolves any seat's open decision (tests only); throws if illegal. */
+  force(decisionId: number, choice: Choice): void {
+    const decision = this.state.openDecisions.find((d) => d.id === decisionId);
+    if (!decision) throw new Error(`decision ${decisionId} is not open`);
+    this.apply(decision, choice);
   }
 
   close(): void {
