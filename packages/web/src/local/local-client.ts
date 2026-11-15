@@ -49,6 +49,9 @@ export interface LocalClientOptions {
 
 type Waiter = () => void;
 
+/** Events per page, as the server serves them. */
+export const PAGE_LIMIT = 1000;
+
 export class LocalClient implements GameClient {
   readonly mode = "demo" as const;
   readonly human: PlayerId;
@@ -165,8 +168,12 @@ export class LocalClient implements GameClient {
 
   async getEvents(after: number, waitMs: number, signal?: AbortSignal): Promise<EventsPage> {
     const page = (): EventsPage => {
-      const events = this.visible().filter((e) => e.seq > after);
-      return { events: structuredClone(events), seq: this.highWater() };
+      // Pages of at most PAGE_LIMIT events, like the server.
+      const all = this.visible().filter((e) => e.seq > after);
+      const events = all.slice(0, PAGE_LIMIT);
+      const more = all.length > events.length;
+      const seq = more ? (events[events.length - 1]?.seq ?? after) : this.highWater();
+      return { events: structuredClone(events), seq, more };
     };
     const first = page();
     if (first.events.length > 0 || waitMs <= 0) return first;

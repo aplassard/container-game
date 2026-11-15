@@ -76,9 +76,12 @@ export class GameSession {
     const snapshot = await this.client.getState(signal);
     this.dispatch({ type: "snapshot", snapshot });
     // The history up to now, so the log starts complete (no waiting).
-    const after = this.state.eventSeq;
-    const page = await this.client.getEvents(after, 0, signal);
-    this.dispatch({ type: "events", after, page });
+    for (let pages = 0; pages < 10_000; pages++) {
+      const after = this.state.eventSeq;
+      const page = await this.client.getEvents(after, 0, signal);
+      this.dispatch({ type: "events", after, page });
+      if (!page.more) break;
+    }
   }
 
   private async refresh(signal: AbortSignal): Promise<void> {
@@ -90,6 +93,7 @@ export class GameSession {
     let backoff = this.backoffMs;
     let loaded = false;
     let refreshNext = false;
+    let more = false;
     while (!signal.aborted) {
       try {
         if (!loaded || this.state.resync) {
@@ -100,15 +104,16 @@ export class GameSession {
           backoff = this.backoffMs;
           continue;
         }
-        if (this.state.stale || refreshNext) {
+        if ((this.state.stale && !more) || refreshNext) {
           await this.refresh(signal);
           refreshNext = false;
           if (this.state.status !== "live") this.dispatch({ type: "status", status: "live" });
           continue;
         }
         const after = this.state.eventSeq;
-        const page = await this.client.getEvents(after, this.waitMs, signal);
+        const page = await this.client.getEvents(after, more ? 0 : this.waitMs, signal);
         if (signal.aborted) return;
+        more = page.more === true;
         this.dispatch({ type: "events", after, page });
         if (this.state.status !== "live") this.dispatch({ type: "status", status: "live" });
         backoff = this.backoffMs;

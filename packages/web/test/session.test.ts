@@ -137,3 +137,34 @@ describe("GameSession", () => {
     session.stop();
   });
 });
+
+describe("event paging", () => {
+  it("follows `more` until the whole history is folded", async () => {
+    const client = new LocalClient({
+      seed: 3,
+      players: 5,
+      length: "standard",
+      botDelayMs: 0,
+      autoplayHuman: true,
+    });
+    client.close();
+    for (let i = 0; i < 6000 && client.step(); i++);
+    const first = await client.getEvents(0, 0);
+    expect(first.more).toBe(true);
+    expect(first.events.length).toBe(1000);
+    const all: number[] = [];
+    let after = 0;
+    for (;;) {
+      const page = await client.getEvents(after, 0);
+      all.push(...page.events.map((e) => e.seq));
+      after = page.seq;
+      if (!page.more) break;
+    }
+    const session = new GameSession(client, fast);
+    session.start();
+    const s = await until(session, (x) => x.status === "live");
+    expect(s.events.map((e) => e.seq)).toEqual(all.slice(-2000));
+    expect(s.eventSeq).toBe(all[all.length - 1]);
+    session.stop();
+  });
+});

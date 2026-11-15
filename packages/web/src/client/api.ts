@@ -44,6 +44,8 @@ export interface EventsPage {
   events: SeqEvent[];
   /** The caller's high-water mark (never the global count). */
   seq: number;
+  /** More events are waiting (pages hold at most 1000): call again from `seq` at once. */
+  more?: boolean;
 }
 
 /** `POST /api/decisions/:id`, normalised. */
