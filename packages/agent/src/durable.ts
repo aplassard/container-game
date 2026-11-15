@@ -47,6 +47,9 @@ import { obj, opt, str, unknown } from "@earendil-works/pi-schema";
 import type { Logger } from "./log.js";
 
 export const OPENROUTER_PROVIDER = "openrouter";
+/** A non-OpenRouter OpenAI-compatible endpoint (only with --allow-custom-base-url, e.g. a mock). */
+export const CUSTOM_PROVIDER = "custom-endpoint";
+export const OPENROUTER_HOST = "openrouter.ai";
 export const FAUX_PROVIDER = "container-faux";
 
 /** USD per million tokens, from OpenRouter's public model list (used for the cost estimate). */
@@ -60,6 +63,12 @@ export type ModelConfig =
   | {
       kind: "openrouter";
       modelId: string;
+      /**
+       * The OpenRouter API, or (only when the config allowed it explicitly) another
+       * OpenAI-compatible endpoint. OPENROUTER_API_KEY is only ever sent to the OpenRouter host;
+       * another endpoint gets CONTAINER_AGENT_CUSTOM_API_KEY, and none of OpenRouter's own
+       * request fields.
+       */
       baseUrl: string;
       maxTokens: number;
       prices: ModelPrices;
@@ -181,18 +190,37 @@ function fauxModels(respond: FauxResponder): { models: Models; modelId: string }
   return { models, modelId: "scripted" };
 }
 
-function openRouterModels(config: Extract<ModelConfig, { kind: "openrouter" }>): Models {
+/** Whether `baseUrl` is the OpenRouter API (https, host openrouter.ai). */
+export function isOpenRouter(baseUrl: string): boolean {
+  try {
+    const url = new URL(baseUrl);
+    return url.protocol === "https:" && url.hostname === OPENROUTER_HOST;
+  } catch {
+    return false;
+  }
+}
+
+function remoteModels(config: Extract<ModelConfig, { kind: "openrouter" }>): {
+  models: Models;
+  provider: string;
+} {
+  const openRouter = isOpenRouter(config.baseUrl);
+  const id = openRouter ? OPENROUTER_PROVIDER : CUSTOM_PROVIDER;
   const provider = createProvider({
-    id: OPENROUTER_PROVIDER,
-    name: "OpenRouter",
+    id,
+    name: openRouter ? "OpenRouter" : "Custom endpoint",
     baseUrl: config.baseUrl,
-    auth: { apiKey: envApiKeyAuth("OpenRouter", ["OPENROUTER_API_KEY"]) },
+    auth: {
+      apiKey: openRouter
+        ? envApiKeyAuth("OpenRouter", ["OPENROUTER_API_KEY"])
+        : envApiKeyAuth("Custom endpoint", ["CONTAINER_AGENT_CUSTOM_API_KEY"]),
+    },
     models: [
       {
         id: config.modelId,
         name: config.modelId,
         api: "openai-completions",
-        provider: OPENROUTER_PROVIDER,
+        provider: id,
         baseUrl: config.baseUrl,
         reasoning: false,
         input: ["text"],
@@ -203,6 +231,7 @@ function openRouterModels(config: Extract<ModelConfig, { kind: "openrouter" }>):
           cacheWrite: 0,
         },
         contextWindow: 1_048_576,
+        // pi-ai sends this as the request's output limit (max_completion_tokens).
         maxTokens: config.maxTokens,
       },
     ],
@@ -210,7 +239,7 @@ function openRouterModels(config: Extract<ModelConfig, { kind: "openrouter" }>):
   });
   const models = createModels();
   models.setProvider(provider);
-  return models;
+  return { models, provider: id };
 }
 
 export class Brain {
@@ -229,10 +258,10 @@ export class Brain {
       models = faux.models;
       model = { provider: FAUX_PROVIDER, modelId: faux.modelId };
     } else {
-      models = openRouterModels(options.model);
-      model = { provider: OPENROUTER_PROVIDER, modelId: options.model.modelId };
+      const remote = remoteModels(options.model);
+      models = remote.models;
+      model = { provider: remote.provider, modelId: options.model.modelId };
     }
-    const maxTokens = options.model.kind === "openrouter" ? options.model.maxTokens : 512;
     const requestTimeoutMs =
       options.model.kind === "openrouter" ? options.model.requestTimeoutMs : 30_000;
 
@@ -247,13 +276,9 @@ export class Brain {
       execute: async (args, api, context) => {
         const mapped = await api.snapshot(DecisionOfDoc, api.conversationId, context);
         const decision = mapped?.decision ?? -1;
-        const controller = new AbortController();
-        const result = await options.onChoose(
-          decision,
-          args.option,
-          args.params,
-          controller.signal,
-        );
+        // The task's own signal: an aborted run or a closing harness stops the HTTP retries.
+        const signal = context.abortSignal ?? new AbortController().signal;
+        const result = await options.onChoose(decision, args.option, args.params, signal);
         return {
           output: [{ type: "text", text: result.text }],
           ...(result.terminate ? { control: { terminate: true } } : {}),
@@ -269,16 +294,19 @@ export class Brain {
         tools: [choose],
         hooks: [
           hook(GenerationTask, {
-            // Small, fast answers: no reasoning, a short output budget, the one tool forced.
+            // Small, fast answers: the one tool forced (standard OpenAI fields) and, on OpenRouter
+            // only, reasoning off: this model reasons by default there, which cost 0.4-1.3k hidden
+            // tokens and seconds per answer. The output limit is pi-ai's (model maxTokens).
             beforeProviderRequest: (request) => {
-              if (model.provider !== OPENROUTER_PROVIDER) return undefined;
+              if (model.provider === FAUX_PROVIDER) return undefined;
               const payload = request.payload;
               if (typeof payload !== "object" || payload === null) return undefined;
               return {
                 payload: {
                   ...payload,
-                  max_tokens: maxTokens,
-                  reasoning: { enabled: false },
+                  ...(model.provider === OPENROUTER_PROVIDER
+                    ? { reasoning: { enabled: false } }
+                    : {}),
                   tool_choice: { type: "function", function: { name: "choose" } },
                   parallel_tool_calls: false,
                 },
@@ -351,14 +379,14 @@ export class Brain {
 
   /**
    * Hands `content` to the model for `decisionId` (attempt n > 1 is a retry with a note) and waits
-   * until the run settles, `deadline` (ms epoch) passes, or `signal` aborts. Idempotent per
+   * until the run settles, `timeoutMs` passes ("timeout"), or `signal` aborts (throws). Idempotent per
    * (decision, attempt): resubmitting finds the existing submission.
    */
   async ask(
     decisionId: number,
     attempt: number,
     content: string,
-    deadline: number,
+    timeoutMs: number,
     signal: AbortSignal,
   ): Promise<RunOutcome> {
     const conversation = await this.conversationFor(decisionId);
@@ -367,7 +395,7 @@ export class Brain {
       { type: "input", content, requestId },
       BACKGROUND_CONTEXT,
     );
-    const timer = AbortSignal.timeout(Math.max(1, deadline - Date.now()));
+    const timer = AbortSignal.timeout(Math.max(1, Math.round(timeoutMs)));
     const waitSignal = AbortSignal.any([signal, timer]);
     try {
       const settled = await submission.wait(withAbortSignal(waitSignal, BACKGROUND_CONTEXT));
@@ -405,6 +433,11 @@ export class Brain {
 
   async close(): Promise<void> {
     await this.harness.close(BACKGROUND_CONTEXT);
+  }
+
+  /** Settles when the harness has closed: "failed" after a storage error (the process should exit 1). */
+  ended(): Promise<"failed" | "closed"> {
+    return this.harness.closed.then((end) => (end.kind === "failed" ? "failed" : "closed"));
   }
 }
 

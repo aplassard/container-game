@@ -249,6 +249,7 @@ class TestBrain implements DecisionBrain {
   async mappedDecisions(): Promise<number[]> {
     return [];
   }
+  resume(): void {}
 }
 
 describe("fallback and deadline logic", () => {

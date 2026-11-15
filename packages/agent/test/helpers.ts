@@ -47,7 +47,6 @@ export async function startAgent(options: {
     },
   });
   loop.attach(brain);
-  brain.resume();
   return {
     loop,
     brain,

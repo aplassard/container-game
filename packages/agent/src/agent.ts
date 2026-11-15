@@ -1,7 +1,12 @@
 // The agent loop: read the state, take the oldest own open decision, let the model pick a menu
 // option (through the durable `choose` tool), and fall back to the decision's default before the
 // server deadline. The server is the authority: the loop re-reads the state before and after every
-// model run, drops decisions the server reports resolved, and never waits on a stale run.
+// model run, watches it during the run, drops decisions the server reports resolved, and never
+// waits on a stale run.
+//
+// Time: deadlines are server times. Time left is computed from the server's clock (the `Date`
+// header of /api/state) and then counted on the local MONOTONIC clock, so a skewed or jumping
+// local wall clock changes nothing.
 
 import type { Choice, OwnDecision, PlayerView, ScoringCard } from "@container/engine";
 import {
@@ -26,15 +31,18 @@ export interface DecisionBrain {
     decisionId: number,
     attempt: number,
     content: string,
-    deadline: number,
+    timeoutMs: number,
     signal: AbortSignal,
   ): Promise<RunOutcome>;
   abortDecision(decisionId: number): Promise<void>;
   mappedDecisions(): Promise<number[]>;
+  /** Starts running (resuming) durable work; called once stale runs have been swept. */
+  resume(): void;
 }
 
 export type DiePoint =
   | "before-model"
+  | "in-model"
   | "tool-before-post"
   | "tool-after-post"
   | "after-run"
@@ -52,6 +60,8 @@ export interface AgentSettings {
   noDeadlineMs: number;
   /** Long-poll wait while nothing is ours to decide. */
   pollWaitMs: number;
+  /** While the model thinks, re-read the state this often and stop if the decision is gone. */
+  watchMs: number;
 }
 
 export const DEFAULT_SETTINGS: AgentSettings = {
@@ -60,6 +70,7 @@ export const DEFAULT_SETTINGS: AgentSettings = {
   maxInvalidPicks: 3,
   noDeadlineMs: 60_000,
   pollWaitMs: 25_000,
+  watchMs: 3_000,
 };
 
 /** How a decision ended, from this agent's point of view. */
@@ -103,7 +114,8 @@ export class AgentLoop {
     private readonly log: Logger,
     private readonly settings: AgentSettings,
     private readonly die: (point: DiePoint) => void = () => {},
-    private readonly now: () => number = Date.now,
+    /** Monotonic milliseconds (never the wall clock); injectable for tests. */
+    private readonly mono: () => number = () => performance.now(),
   ) {}
 
   attach(brain: DecisionBrain): void {
@@ -123,6 +135,7 @@ export class AgentLoop {
   private state(signal: AbortSignal, until?: number): Promise<StateResponse> {
     return withRetry(() => this.api.state(signal), {
       signal,
+      now: this.mono,
       ...(until === undefined ? {} : { until }),
       onRetry: (error, attempt) => {
         if (attempt % 5 === 0) this.log.warn("server unreachable, retrying", { error });
@@ -163,7 +176,7 @@ export class AgentLoop {
     this.die("tool-before-post");
     let st: StateResponse;
     try {
-      st = await this.state(signal, this.now() + 20_000);
+      st = await this.state(signal, this.mono() + 20_000);
     } catch {
       return { text: "The game server is unreachable; your move was not made.", terminate: true };
     }
@@ -188,7 +201,12 @@ export class AgentLoop {
     }
     let result: SubmitResult;
     try {
-      result = await this.submitWithRetry(decisionId, expanded.choice, signal, this.now() + 20_000);
+      result = await this.submitWithRetry(
+        decisionId,
+        expanded.choice,
+        signal,
+        this.mono() + 20_000,
+      );
     } catch {
       return {
         text: "The game server is unreachable; your move may not have been made.",
@@ -225,7 +243,11 @@ export class AgentLoop {
     signal: AbortSignal,
     until: number,
   ): Promise<SubmitResult> {
-    return withRetry(() => this.api.submit(decisionId, choice, signal), { signal, until });
+    return withRetry(() => this.api.submit(decisionId, choice, signal), {
+      signal,
+      until,
+      now: this.mono,
+    });
   }
 
   /**
@@ -264,7 +286,10 @@ export class AgentLoop {
         }
         if (first) {
           first = false;
+          // Stop runs of decisions resolved while this process was down BEFORE the scheduler
+          // resumes them, so none of them makes a paid model call.
           await this.sweepStale(st);
+          this.brain?.resume();
         }
         const mine = st.decisions.filter((d) => !this.gaveUp.has(d.id)).sort((a, b) => a.id - b.id);
         const next = mine[0];
@@ -285,13 +310,47 @@ export class AgentLoop {
     }
   }
 
-  /** After a restart: stop runs of mapped decisions the server no longer has open. */
+  /** After a restart: stop runs of every mapped decision the server no longer has open. */
   private async sweepStale(st: StateResponse): Promise<void> {
     if (!this.brain) return;
     const open = new Set(st.decisions.map((d) => d.id));
     const mapped = await this.brain.mappedDecisions();
-    for (const id of mapped.slice(-8)) {
+    for (const id of mapped) {
       if (!open.has(id)) await this.brain.abortDecision(id);
+    }
+  }
+
+  /** Server time left until an ISO deadline, or null for none. */
+  private msUntil(deadline: string | null, st: StateResponse): number | null {
+    if (deadline === null) return null;
+    const at = Date.parse(deadline);
+    if (Number.isNaN(at)) return null;
+    if (!st.clock) {
+      // No Date header (not the real server): the local wall clock is the only estimate.
+      return at - Date.now();
+    }
+    // The header has second resolution (truncated), so the server may be up to 1 s further on.
+    const serverNow = st.clock.server + 1_000 + (this.mono() - st.clock.mono);
+    return at - serverNow;
+  }
+
+  /** Re-reads the state every `watchMs` until `stop`; calls `onGone` once the decision is closed. */
+  private async watchDecision(id: number, stop: AbortSignal, onGone: () => void): Promise<void> {
+    while (!stop.aborted) {
+      try {
+        await sleep(this.settings.watchMs, stop);
+      } catch {
+        return;
+      }
+      try {
+        const st = await this.api.state(stop);
+        if (!st.decisions.some((d) => d.id === id)) {
+          onGone();
+          return;
+        }
+      } catch {
+        // Transient trouble or stopped: keep watching until stopped.
+      }
     }
   }
 
@@ -300,14 +359,13 @@ export class AgentLoop {
     st: StateResponse,
     signal: AbortSignal,
   ): Promise<void> {
-    const start = this.now();
+    const start = this.mono();
     const menu = this.remember(st.view, decision);
     const ds = this.decisionState(decision.id);
-    const deadline = decision.deadline === null ? null : Date.parse(decision.deadline);
+    // All on the monotonic clock from here on.
+    const left = this.msUntil(decision.deadline, st);
     const fallbackAt =
-      deadline === null || Number.isNaN(deadline)
-        ? start + this.settings.noDeadlineMs
-        : deadline - this.settings.marginMs;
+      left === null ? start + this.settings.noDeadlineMs : start + left - this.settings.marginMs;
     const record = (by: ResolvedBy, attempts: number): void => {
       const r: DecisionRecord = {
         decisionId: decision.id,
@@ -315,7 +373,7 @@ export class AgentLoop {
         by,
         attempts,
         invalid: ds.invalid,
-        ms: this.now() - start,
+        ms: Math.round(this.mono() - start),
         option: ds.option,
       };
       this.records.push(r);
@@ -336,25 +394,45 @@ export class AgentLoop {
 
     let attempts = 0;
     let note: string | undefined;
-    if (this.brain && fallbackAt > this.now()) {
+    if (this.brain && fallbackAt > this.mono()) {
       for (let attempt = 1; attempt <= this.settings.maxAttempts; attempt++) {
-        if (this.now() >= fallbackAt) break;
+        if (this.mono() >= fallbackAt) break;
         attempts = attempt;
         const content = decisionPrompt({
           view: st.view,
           menu,
-          secondsLeft: Math.max(1, Math.round((fallbackAt - this.now()) / 1000)),
+          secondsLeft: Math.max(1, Math.round((fallbackAt - this.mono()) / 1000)),
           recentEvents: this.recent.slice(-15),
           ...(note === undefined ? {} : { note }),
         });
         this.die("before-model");
         let outcome: RunOutcome;
+        // Watch the server while the model thinks: a decision resolved meanwhile (by timeout, or
+        // by an earlier run's replayed tool) stops the wait and the run at once.
+        const stopWatch = new AbortController();
+        const gone = new AbortController();
+        const watcher = this.watchDecision(decision.id, stopWatch.signal, () => gone.abort());
         try {
-          outcome = await this.brain.ask(decision.id, attempt, content, fallbackAt, signal);
+          outcome = await this.brain.ask(
+            decision.id,
+            attempt,
+            content,
+            Math.max(1, fallbackAt - this.mono()),
+            AbortSignal.any([signal, gone.signal]),
+          );
         } catch (error) {
           if (signal.aborted) throw error;
-          this.log.warn("model run failed", { decision: decision.id, error });
-          outcome = { status: "unanswered", reason: "error" };
+          if (!gone.signal.aborted)
+            this.log.warn("model run failed", { decision: decision.id, error });
+          outcome = { status: "unanswered", reason: gone.signal.aborted ? "resolved" : "error" };
+        } finally {
+          stopWatch.abort();
+          await watcher;
+        }
+        if (gone.signal.aborted) {
+          this.brain.abortDecision(decision.id).catch((error: unknown) => {
+            this.log.warn("abort failed", { decision: decision.id, error });
+          });
         }
         this.die("after-run");
         const after = await this.state(signal);
@@ -401,9 +479,12 @@ export class AgentLoop {
         decisionId,
         choice,
         signal,
-        Math.max(until, this.now() + 5_000),
+        Math.max(until, this.mono() + 5_000),
       );
       if (result.status === "rejected") {
+        // Only a bug on this side gets here (the fallback is the engine default, and 400 / 413 /
+        // 415 map to "rejected"). Leave the decision to the server's deadline, which every agent
+        // decision has, and move on: the loop skips decisions in `gaveUp`.
         this.log.error("fallback rejected; leaving the decision to the server timeout", {
           decision: decisionId,
           reason: result.reason,
@@ -414,7 +495,9 @@ export class AgentLoop {
     } catch (error) {
       if (signal.aborted || error instanceof FatalApiError) throw error;
       if (!(error instanceof TransientError)) throw error;
-      this.log.warn("could not submit; the server timeout will apply", { decision: decisionId });
+      // Never crash on server trouble: the main loop re-reads the state (retrying until the server
+      // is back) and handles the decision again if it is still open; else the timeout applied.
+      this.log.warn("could not submit; will re-read the state", { decision: decisionId });
       return "unreachable";
     }
   }

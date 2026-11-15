@@ -1,7 +1,7 @@
 // Configuration from the environment (set by the launcher) and command-line flags (which win).
 
 import { type AgentSettings, DEFAULT_SETTINGS, type DiePoint } from "./agent.js";
-import type { ModelPrices } from "./durable.js";
+import { isOpenRouter, type ModelPrices } from "./durable.js";
 import { type Level, parseLevel } from "./log.js";
 
 export const DEFAULT_MODEL = "deepseek/deepseek-v4.1-flash-1017";
@@ -32,6 +32,7 @@ export class ConfigError extends Error {
 
 const DIE_POINTS: readonly DiePoint[] = [
   "before-model",
+  "in-model",
   "tool-before-post",
   "tool-after-post",
   "after-run",
@@ -69,10 +70,26 @@ export function loadConfig(env: NodeJS.ProcessEnv, argv: readonly string[]): Age
     return v;
   };
   const faux = f.get("faux") === "true" || env.CONTAINER_AGENT_FAUX === "1";
-  if (!faux && !env.OPENROUTER_API_KEY) {
-    throw new ConfigError(
-      "OPENROUTER_API_KEY is not set; run with --faux (CONTAINER_AGENT_FAUX=1) for the scripted model",
-    );
+  const baseUrl = f.get("base-url") ?? env.CONTAINER_AGENT_BASE_URL ?? DEFAULT_BASE_URL;
+  const allowCustom =
+    f.get("allow-custom-base-url") === "true" || env.CONTAINER_AGENT_ALLOW_CUSTOM_BASE_URL === "1";
+  if (!faux) {
+    if (!isOpenRouter(baseUrl)) {
+      // OPENROUTER_API_KEY must never go to another host; a mock endpoint is opt-in and uses its
+      // own key variable.
+      if (!allowCustom) {
+        throw new ConfigError(
+          "the model base URL must be https://openrouter.ai/...; pass --allow-custom-base-url (CONTAINER_AGENT_ALLOW_CUSTOM_BASE_URL=1) for another OpenAI-compatible endpoint, which then uses CONTAINER_AGENT_CUSTOM_API_KEY",
+        );
+      }
+      if (!env.CONTAINER_AGENT_CUSTOM_API_KEY) {
+        throw new ConfigError("CONTAINER_AGENT_CUSTOM_API_KEY is not set for the custom base URL");
+      }
+    } else if (!env.OPENROUTER_API_KEY) {
+      throw new ConfigError(
+        "OPENROUTER_API_KEY is not set; run with --faux (CONTAINER_AGENT_FAUX=1) for the scripted model",
+      );
+    }
   }
   let dieAt: AgentConfig["dieAt"] = null;
   const die = env.CONTAINER_AGENT_TEST_DIE_AT;
@@ -90,7 +107,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, argv: readonly string[]): Age
     faux,
     fauxSeed: int(f.get("faux-seed") ?? env.CONTAINER_AGENT_FAUX_SEED, 1, "faux seed"),
     modelId: f.get("model") ?? env.CONTAINER_AGENT_MODEL ?? DEFAULT_MODEL,
-    baseUrl: f.get("base-url") ?? env.CONTAINER_AGENT_BASE_URL ?? DEFAULT_BASE_URL,
+    baseUrl,
     maxTokens: int(f.get("max-tokens") ?? env.CONTAINER_AGENT_MAX_TOKENS, 256, "max tokens"),
     requestTimeoutMs: int(env.CONTAINER_AGENT_REQUEST_TIMEOUT_MS, 30_000, "request timeout"),
     logLevel: parseLevel(f.get("log-level") ?? env.CONTAINER_AGENT_LOG_LEVEL),
@@ -115,6 +132,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, argv: readonly string[]): Age
         "no-deadline think time",
       ),
       pollWaitMs: int(env.CONTAINER_AGENT_POLL_WAIT_MS, DEFAULT_SETTINGS.pollWaitMs, "poll wait"),
+      watchMs: int(env.CONTAINER_AGENT_WATCH_MS, DEFAULT_SETTINGS.watchMs, "watch interval"),
     },
     dieAt,
   };

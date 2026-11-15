@@ -91,7 +91,6 @@ const brain = await Brain.open({
   },
 });
 loop.attach(brain);
-brain.resume();
 
 const before = await keyUsage();
 const controller = new AbortController();

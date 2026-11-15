@@ -39,6 +39,9 @@ export interface StubOptions {
   /** Seats driven from outside (agents); the others are played by `autoplay`. */
   agentSeats: number[];
   deadlineMs: number;
+  /** The server's clock runs this far ahead of the local one (negative: behind), as seen in its
+   * deadlines and its `Date` header: to test clock skew between server and agent. */
+  clockOffsetMs?: number;
   /** Plays a non-agent seat's decision (in-process), or null to leave it open. */
   autoplay?: ((state: GameState, decision: Decision) => Choice | null) | undefined;
   autoplayDelayMs?: number;
@@ -122,7 +125,7 @@ export class StubServer {
   }
 
   private trackOpened(): void {
-    const now = Date.now();
+    const now = this.serverNow();
     for (const d of this.state.openDecisions) {
       if (!this.owners.has(d.id)) {
         this.owners.set(d.id, d.player);
@@ -135,7 +138,7 @@ export class StubServer {
   private deadlineOf(id: number): number | null {
     const owner = this.owners.get(id);
     if (owner === undefined || !this.options.agentSeats.includes(owner)) return null;
-    return (this.openedAt.get(id) ?? Date.now()) + this.options.deadlineMs;
+    return (this.openedAt.get(id) ?? this.serverNow()) + this.options.deadlineMs;
   }
 
   private arm(d: Decision): void {
@@ -147,7 +150,7 @@ export class StubServer {
         // Compare-and-set: only if still open.
         if (!this.stopped) this.timeout(d.id);
       },
-      Math.max(0, at - Date.now()),
+      Math.max(0, at - this.serverNow()),
     );
     this.timers.set(d.id, timer);
   }
@@ -197,8 +200,17 @@ export class StubServer {
     return seat >= 0 ? seat : null;
   }
 
+  private serverNow(): number {
+    return Date.now() + (this.options.clockOffsetMs ?? 0);
+  }
+
   private send(res: ServerResponse, status: number, body: unknown): void {
-    res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
+    res
+      .writeHead(status, {
+        "content-type": "application/json",
+        date: new Date(this.serverNow()).toUTCString(),
+      })
+      .end(JSON.stringify(body));
   }
 
   private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {

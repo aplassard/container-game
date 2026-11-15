@@ -15,6 +15,13 @@ export interface StateResponse {
   view: PlayerView;
   decisions: ServerDecision[];
   scores?: Scores;
+  /**
+   * Not part of the body: the server's clock from the response's `Date` header (ms epoch, second
+   * resolution), and the local monotonic time (`performance.now()`) at which the response arrived.
+   * Deadlines are server times, so time left is computed from these, never from the local wall
+   * clock. Absent when the server sent no `Date` header.
+   */
+  clock?: { server: number; mono: number };
 }
 
 export type ServerEvent = GameEvent & { seq: number; at: string };
@@ -75,7 +82,7 @@ export function createHttpApi(options: HttpApiOptions): ApiClient {
     body: unknown,
     extraMs: number,
     signal: AbortSignal | undefined,
-  ): Promise<{ status: number; json: unknown }> {
+  ): Promise<{ status: number; json: unknown; date: number | null; mono: number }> {
     const timeout = AbortSignal.timeout(timeoutMs + extraMs);
     const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
     let response: Response;
@@ -107,12 +114,19 @@ export function createHttpApi(options: HttpApiOptions): ApiClient {
     // 503: the server is shutting down or restarting; retry like a network error.
     if (response.status === 401)
       throw new FatalApiError(401, "the server refused this agent's token (401)");
-    return { status: response.status, json };
+    const header = response.headers.get("date");
+    const date = header === null ? Number.NaN : Date.parse(header);
+    return {
+      status: response.status,
+      json,
+      date: Number.isNaN(date) ? null : date,
+      mono: performance.now(),
+    };
   }
 
   return {
     async state(signal) {
-      const { status, json } = await call("GET", "/api/state", undefined, 0, signal);
+      const { status, json, date, mono } = await call("GET", "/api/state", undefined, 0, signal);
       if (
         status !== 200 ||
         !isObject(json) ||
@@ -121,7 +135,9 @@ export function createHttpApi(options: HttpApiOptions): ApiClient {
       ) {
         throw new TransientError(`GET /api/state: unexpected response (HTTP ${status})`);
       }
-      return json as unknown as StateResponse;
+      const state = json as unknown as StateResponse;
+      if (date !== null) state.clock = { server: date, mono };
+      return state;
     },
     async events(after, waitMs, signal) {
       const { status, json } = await call(
@@ -201,17 +217,20 @@ export async function withRetry<T>(
   fn: () => Promise<T>,
   options: {
     signal?: AbortSignal;
+    /** Give up (rethrow) once `now()` would pass this; a monotonic time by default. */
     until?: number;
+    now?: () => number;
     onRetry?: (error: unknown, attempt: number) => void;
   },
 ): Promise<T> {
+  const now = options.now ?? (() => performance.now());
   for (let attempt = 0; ; attempt++) {
     try {
       return await fn();
     } catch (error) {
       if (!(error instanceof TransientError)) throw error;
       const wait = backoffMs(attempt);
-      if (options.until !== undefined && Date.now() + wait > options.until) throw error;
+      if (options.until !== undefined && now() + wait > options.until) throw error;
       options.onRetry?.(error, attempt);
       await sleep(wait, options.signal);
     }
