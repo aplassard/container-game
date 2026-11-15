@@ -1,0 +1,1015 @@
+// The authoritative game server, without HTTP: the decision / submit / timeout protocol of
+// specs/ActionSubmit.tla over the pure engine, persisted in SQLite (specs/README.md "Implementation
+// obligations", R-PROTO-1..8).
+//
+// Single writer. Every state change is `apply`: one synchronous IMMEDIATE transaction that marks
+// the decision row resolved (a compare-and-set on its status), appends the resolution to the log,
+// appends the events with their global seq and audience, and inserts the newly opened decisions
+// with their deadlines. The in-memory state is replaced only after COMMIT; if anything throws
+// before, nothing is persisted and memory is unchanged. All mutations (submissions and deadline
+// timeouts) run synchronously on the one JS thread and refuse re-entry, so they are serialized:
+// a submission racing a timeout yields exactly one resolution, the loser seeing it as
+// `already_resolved` (submission) or a no-op (timeout).
+//
+// Boot (`open`) rebuilds the state by replaying the resolution log from `createGame(config)`,
+// checks that the replay reproduces every persisted event and the decision table exactly (else it
+// throws), then re-arms every open decision's deadline from the table; overdue ones fire at once.
+//
+// Secrets: the seed lives only in the meta table; tokens only as SHA-256 hashes. No method returns
+// the seed, the PRNG state, another seat's secrets, or a stored resolution to anyone but its owner.
+
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, renameSync, rmSync } from "node:fs";
+import type { DatabaseSync, StatementSync } from "node:sqlite";
+import {
+  type Choice,
+  checkInvariants,
+  createGame,
+  type Decision,
+  type DecisionKind,
+  defaultChoice,
+  type GameConfig,
+  type GameEvent,
+  type GameState,
+  type PlayerId,
+  resolve,
+  validate,
+  validateConfig,
+  viewFor,
+} from "@container/engine";
+import { type Clock, SystemClock, type Timer } from "./clock.js";
+import {
+  blob,
+  CommitError,
+  createSchema,
+  type Durability,
+  int,
+  intOrNull,
+  openDatabase,
+  type Row,
+  restrictMode,
+  SCHEMA_VERSION,
+  text,
+  textOrNull,
+  transaction,
+} from "./db.js";
+import { type Logger, silentLogger } from "./log.js";
+import { hashToken, MIN_TOKEN_LENGTH, matchToken } from "./tokens.js";
+import type {
+  Deadlines,
+  EventsPage,
+  GameSetup,
+  OpenDecision,
+  ResolutionRecord,
+  ResolvedBy,
+  SeatInfo,
+  SeatKind,
+  SeatState,
+  ServedEvent,
+  StoredResolution,
+  SubmitResult,
+} from "./types.js";
+
+/** Points inside `apply` where a test can inject a failure (a crash). */
+export type ApplyStage =
+  | "decision"
+  | "resolution"
+  | "events"
+  | "opened"
+  | "beforeCommit"
+  | "commit"
+  | "afterCommit";
+
+export interface ServerOptions {
+  clock?: Clock;
+  logger?: Logger;
+  /** SQLite `synchronous`: "full" (default) survives power loss; "normal" an application crash. */
+  durability?: Durability;
+  /**
+   * Testing only: `apply` is called at each stage of a resolution (throwing at "commit" is
+   * reported as a failed COMMIT); `create` inside the creating transaction, before its COMMIT.
+   */
+  faults?: { apply?: (stage: ApplyStage, decisionId: number) => void; create?: () => void };
+  /**
+   * Called once when the instance becomes unusable: memory may be out of step with the file (a
+   * failure after or during COMMIT), or a deadline timeout keeps failing. The process should exit
+   * and be restarted; reopening replays the file.
+   */
+  onBroken?: (reason: string) => void;
+  /**
+   * `open` only: the setup the caller expects (a launcher's game file). On any mismatch the open
+   * fails before a deadline is re-armed or fired, naming the fields but no values.
+   */
+  expect?: GameSetup;
+}
+
+/** The largest serialized choice accepted (the HTTP body limit is 64 KiB too). */
+export const MAX_CHOICE_BYTES = 64 * 1024;
+/** Events per page of `eventsFor`. */
+export const EVENTS_PAGE_SIZE = 1000;
+const MAX_NAME_LENGTH = 64;
+/** A failing deadline timeout is retried after min(2^k s, 60 s), at most this many times. */
+export const MAX_TIMEOUT_FAILURES = 8;
+const TIMEOUT_RETRY_MAX_MS = 60_000;
+/** The key of the test-only accessor of the resolution log (not exported from the package). */
+const RESOLUTION_LOG = Symbol("resolutionLog");
+
+interface DecisionRow {
+  id: number;
+  owner: PlayerId;
+  kind: DecisionKind;
+  status: "open" | "resolved";
+  deadlineAt: number | null;
+  choiceJson: string | null;
+  resolvedBy: ResolvedBy | null;
+}
+
+interface SeatRow extends SeatInfo {
+  hash: Buffer;
+}
+
+interface Statements {
+  decision: StatementSync;
+  resolveDecision: StatementSync;
+  insertResolution: StatementSync;
+  insertEvent: StatementSync;
+  insertDecision: StatementSync;
+  eventsAfter: StatementSync;
+  resolutionsAfter: StatementSync;
+}
+
+/** Thrown by every method once the server is closed, or broken by a failure after a commit. */
+export class ServerClosedError extends Error {
+  constructor(message = "the game server is closed") {
+    super(message);
+    this.name = "ServerClosedError";
+  }
+}
+
+/** Thrown by `open` when the database does not replay to what it recorded. */
+export class ReplayMismatchError extends Error {
+  constructor(message: string) {
+    super(`game database replay mismatch: ${message}`);
+    this.name = "ReplayMismatchError";
+  }
+}
+
+export class GameServer {
+  private state: GameState;
+  private lastSeq: number;
+  private resolutionCount: number;
+  /** Per seat: the seq of the last event that seat may see. */
+  private readonly highWater: number[];
+  /** Open decision id → deadline (epoch ms) or null. */
+  private readonly deadlines = new Map<number, number | null>();
+  private readonly timers = new Map<number, Timer>();
+  private readonly listeners = new Map<PlayerId, Set<() => void>>();
+  private readonly stmts: Statements;
+  private busy = false;
+  /** Consecutive failed timeout attempts per decision. */
+  private readonly timeoutFailures = new Map<number, number>();
+  private closed = false;
+  private broken = false;
+
+  private constructor(
+    private readonly db: DatabaseSync,
+    private readonly gameId: string,
+    private readonly config: GameConfig,
+    private readonly deadlineConfig: Deadlines,
+    private readonly seats: readonly SeatRow[],
+    replayed: { state: GameState; lastSeq: number; resolutions: number },
+    private readonly clock: Clock,
+    private readonly log: Logger,
+    private readonly faults: ServerOptions["faults"],
+    private readonly onBroken: ServerOptions["onBroken"],
+  ) {
+    this.state = replayed.state;
+    this.lastSeq = replayed.lastSeq;
+    this.resolutionCount = replayed.resolutions;
+    this.stmts = {
+      decision: db.prepare(
+        "SELECT id, owner, kind, status, deadline_at, choice_json, resolved_by FROM decisions WHERE id = ?",
+      ),
+      // The compare-and-set: only an open row is resolved (R-PROTO-5).
+      resolveDecision: db.prepare(
+        "UPDATE decisions SET status = 'resolved', choice_json = ?, resolved_by = ?, resolved_at = ? WHERE id = ? AND status = 'open'",
+      ),
+      insertResolution: db.prepare(
+        "INSERT INTO resolutions (n, decision_id, choice_json, resolved_by, at) VALUES (?, ?, ?, ?, ?)",
+      ),
+      insertEvent: db.prepare(
+        "INSERT INTO events (seq, resolution, at, audience, json) VALUES (?, ?, ?, ?, ?)",
+      ),
+      insertDecision: db.prepare(
+        "INSERT INTO decisions (id, owner, kind, opened_seq, deadline_at, status) VALUES (?, ?, ?, ?, ?, 'open')",
+      ),
+      eventsAfter: db.prepare(
+        "SELECT seq, at, json FROM events WHERE seq > ? AND (audience IS NULL OR audience = ?) ORDER BY seq LIMIT ?",
+      ),
+      resolutionsAfter: db.prepare(
+        "SELECT n, decision_id, choice_json, resolved_by, at FROM resolutions WHERE n > ? ORDER BY n",
+      ),
+    };
+    const hw = db.prepare(
+      "SELECT coalesce(max(seq), 0) AS seq FROM events WHERE audience IS NULL OR audience = ?",
+    );
+    this.highWater = seats.map((s) => int(hw.get(s.seat) ?? {}, "seq"));
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Creation and boot
+
+  /** Creates a new game in a new database file. Refuses to overwrite an existing file. */
+  static create(dbPath: string, setup: GameSetup, options: ServerOptions = {}): GameServer {
+    checkSetup(setup);
+    if (dbPath !== ":memory:" && existsSync(dbPath)) {
+      throw new Error("refusing to create a game over an existing database file");
+    }
+    const clock = options.clock ?? new SystemClock();
+    // Created under a temporary name and renamed only once committed and closed, so a crash
+    // during creation never leaves a half-made file at `dbPath` (a stale temporary is replaced).
+    const memory = dbPath === ":memory:";
+    const tmp = memory ? dbPath : `${dbPath}.creating`;
+    if (!memory) removeDatabaseFiles(tmp);
+    let db = openDatabase(tmp, options.durability ?? "full");
+    try {
+      const state = createGame(setup.config);
+      const now = clock.now();
+      transaction(db, () => {
+        createSchema(db);
+        const meta = db.prepare("INSERT INTO meta (key, value) VALUES (?, ?)");
+        meta.run("schema", SCHEMA_VERSION);
+        meta.run("game_id", randomUUID());
+        meta.run("config", JSON.stringify(setup.config));
+        meta.run("deadlines", JSON.stringify(setup.deadlines));
+        meta.run("created_at", String(now));
+        meta.run("setup_digest", setupDigest(setup.config));
+        const seat = db.prepare(
+          "INSERT INTO seats (seat, name, kind, token_hash) VALUES (?, ?, ?, ?)",
+        );
+        for (const s of setup.seats) seat.run(s.seat, s.name, s.kind, hashToken(s.token));
+        const decision = db.prepare(
+          "INSERT INTO decisions (id, owner, kind, opened_seq, deadline_at, status) VALUES (?, ?, ?, 0, ?, 'open')",
+        );
+        for (const d of state.openDecisions) {
+          const kind = setup.seats.find((s) => s.seat === d.player)?.kind ?? "agent";
+          decision.run(d.id, d.player, d.kind, deadlineFor(kind, setup.deadlines, now));
+        }
+        options.faults?.create?.();
+      });
+      if (!memory) {
+        db.close();
+        renameSync(tmp, dbPath);
+        removeDatabaseFiles(tmp);
+        db = openDatabase(dbPath, options.durability ?? "full");
+      }
+    } catch (error) {
+      if (db.isOpen) db.close();
+      if (!memory) removeDatabaseFiles(tmp);
+      throw error;
+    }
+    return GameServer.boot(db, clock, options, "created", dbPath);
+  }
+
+  /** Opens an existing game: replays and verifies it, then re-arms its deadlines. */
+  static open(dbPath: string, options: ServerOptions = {}): GameServer {
+    if (dbPath === ":memory:" || !existsSync(dbPath)) {
+      throw new Error("no game database at the given path");
+    }
+    const db = openDatabase(dbPath, options.durability ?? "full");
+    return GameServer.boot(db, options.clock ?? new SystemClock(), options, "opened", dbPath);
+  }
+
+  private static boot(
+    db: DatabaseSync,
+    clock: Clock,
+    options: ServerOptions,
+    how: "created" | "opened",
+    path: string,
+  ): GameServer {
+    const log = options.logger ?? silentLogger;
+    let server: GameServer;
+    try {
+      const meta = new Map(
+        db
+          .prepare("SELECT key, value FROM meta")
+          .all()
+          .map((r) => [text(r, "key"), text(r, "value")]),
+      );
+      if (meta.get("schema") !== SCHEMA_VERSION) {
+        throw new Error("not a game database of this server version");
+      }
+      const config = JSON.parse(meta.get("config") ?? "null") as GameConfig;
+      if (meta.get("setup_digest") !== setupDigest(config)) {
+        throw new ReplayMismatchError("the game config does not match its setup digest");
+      }
+      const deadlines = JSON.parse(meta.get("deadlines") ?? "null") as Deadlines;
+      const gameId = meta.get("game_id") ?? "";
+      const seats = db
+        .prepare("SELECT seat, name, kind, token_hash FROM seats ORDER BY seat")
+        .all()
+        .map(
+          (r): SeatRow => ({
+            seat: int(r, "seat"),
+            name: text(r, "name"),
+            kind: text(r, "kind") as SeatKind,
+            hash: blob(r, "token_hash"),
+          }),
+        );
+      const replayed = replay(db, config);
+      server = new GameServer(
+        db,
+        gameId,
+        config,
+        deadlines,
+        seats,
+        replayed,
+        clock,
+        log,
+        options.faults,
+        options.onBroken,
+      );
+    } catch (error) {
+      db.close();
+      throw error;
+    }
+    log.info(`game ${how}`, {
+      gameId: server.gameId,
+      players: server.config.players,
+      length: server.config.length,
+      resolutions: server.resolutionCount,
+      open: server.state.openDecisions.length,
+      phase: server.state.phase,
+    });
+    if (options.expect) {
+      const mismatches = server.setupMismatches(options.expect);
+      if (mismatches.length > 0) {
+        server.close();
+        throw new Error(`the game file does not match the database: ${mismatches.join(", ")}`);
+      }
+    }
+    server.rearm();
+    restrictMode(path);
+    return server;
+  }
+
+  /** Arms every open decision's deadline from the table; overdue ones fire now, earliest first. */
+  private rearm(): void {
+    const rows = this.db
+      .prepare("SELECT id, deadline_at FROM decisions WHERE status = 'open' ORDER BY id")
+      .all();
+    const overdue: { id: number; at: number }[] = [];
+    const now = this.clock.now();
+    for (const r of rows) {
+      const id = int(r, "id");
+      const at = intOrNull(r, "deadline_at");
+      this.deadlines.set(id, at);
+      if (at === null) continue;
+      if (at <= now) overdue.push({ id, at });
+      else this.arm(id, at);
+    }
+    overdue.sort((a, b) => a.at - b.at || a.id - b.id);
+    if (overdue.length > 0)
+      this.log.info("overdue deadlines fire at boot", { count: overdue.length });
+    for (const { id } of overdue) this.onDeadline(id);
+  }
+
+  private arm(id: number, at: number): void {
+    this.timers.get(id)?.cancel();
+    this.timers.set(
+      id,
+      this.clock.schedule(at, () => this.onDeadline(id)),
+    );
+  }
+
+  private onDeadline(id: number): void {
+    this.timers.delete(id);
+    if (this.closed || this.broken) return;
+    const at = this.deadlines.get(id);
+    if (at === undefined || at === null) return; // resolved meanwhile, or no deadline
+    if (this.clock.now() < at) {
+      this.arm(id, at);
+      return;
+    }
+    try {
+      this.timeout(id);
+      this.timeoutFailures.delete(id);
+    } catch (error) {
+      if (this.closed || this.broken) return;
+      const failures = (this.timeoutFailures.get(id) ?? 0) + 1;
+      this.timeoutFailures.set(id, failures);
+      this.log.error("deadline timeout failed", {
+        decision: id,
+        failures,
+        error: errorName(error),
+      });
+      if (failures >= MAX_TIMEOUT_FAILURES) {
+        this.markBroken("a deadline timeout keeps failing");
+        return;
+      }
+      // Retry with capped exponential backoff, without a restart (a transient fault may clear).
+      const delay = Math.min(2 ** (failures - 1) * 1000, TIMEOUT_RETRY_MAX_MS);
+      this.retryAt(id, this.clock.now() + delay);
+    }
+  }
+
+  /** Arms a retry of `id`'s timeout at `at` (its deadline has passed, so it fires then). */
+  private retryAt(id: number, at: number): void {
+    this.timers.get(id)?.cancel();
+    this.timers.set(
+      id,
+      this.clock.schedule(at, () => this.onDeadline(id)),
+    );
+  }
+
+  /** Marks the instance unusable, ends waits and timers, and tells the owner (`onBroken`). */
+  private markBroken(reason: string): void {
+    if (this.broken) return;
+    this.broken = true;
+    for (const t of this.timers.values()) t.cancel();
+    this.timers.clear();
+    this.log.error("game server broken: reopen to recover", { problem: reason });
+    const all = [...this.listeners.values()].flatMap((set) => [...set]);
+    for (const listener of all) {
+      try {
+        listener();
+      } catch {
+        // broken anyway
+      }
+    }
+    try {
+      this.onBroken?.(reason);
+    } catch {
+      // the owner's handler must not hide the state
+    }
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Authentication and submission
+
+  /** The seat `token` belongs to, or null. Constant time over all seats. */
+  authenticate(token: unknown): PlayerId | null {
+    this.usable();
+    return matchToken(token, this.seats);
+  }
+
+  /**
+   * Handles a submission of `choice` for decision `decisionId` by `seat`, with the checks of
+   * R-PROTO-2 in order: ownership, already resolved, legality, apply.
+   */
+  submit(seat: PlayerId, decisionId: unknown, choice: unknown): SubmitResult {
+    return this.exclusive(() => {
+      // 1. Ownership. An unknown id and another seat's id give the same answer.
+      if (typeof decisionId !== "number" || !Number.isSafeInteger(decisionId)) {
+        return { status: "not_owner" };
+      }
+      const row = this.decisionRow(decisionId);
+      if (!row || row.owner !== seat) return { status: "not_owner" };
+      // 2. Already resolved: echo the stored resolution to its owner, whatever was resubmitted.
+      if (row.status === "resolved") return { status: "already_resolved", resolution: stored(row) };
+      // 3. Legality, on a plain-JSON snapshot of the choice (what is validated is what is stored).
+      const plain = snapshot(choice);
+      if (!plain.ok) return { status: "rejected", reason: plain.reason };
+      const verdict = validate(this.state, decisionId, plain.value);
+      if (!verdict.ok) return { status: "rejected", reason: verdict.reason };
+      // 4. Apply.
+      this.apply(this.openDecision(decisionId), plain.value as Choice, "player");
+      return { status: "accepted", seq: this.highWater[seat] ?? 0 };
+    });
+  }
+
+  /**
+   * The deadline transaction (R-PROTO-5): if `decisionId` is still open and its deadline has
+   * passed, resolves it with the engine's default choice, `by: "timeout"`; otherwise does nothing.
+   * Returns whether it resolved the decision. The timers call it; tests may too.
+   */
+  timeout(decisionId: number): boolean {
+    return this.exclusive(() => {
+      const row = this.decisionRow(decisionId);
+      if (row?.status !== "open" || row.deadlineAt === null) return false;
+      if (this.clock.now() < row.deadlineAt) return false;
+      const choice = defaultChoice(this.state, decisionId);
+      this.apply(this.openDecision(decisionId), choice, "timeout");
+      return true;
+    });
+  }
+
+  /**
+   * Resolves an open decision: the one transaction of obligation 3. Throws (persisting nothing,
+   * changing nothing in memory) if the engine, the invariants or the database fail.
+   */
+  private apply(decision: Decision, choice: Choice, by: ResolvedBy): void {
+    const before = this.state;
+    const result = resolve(before, decision.id, choice);
+    checkInvariants(result.state);
+    const still = new Set(result.state.openDecisions.map((d) => d.id));
+    for (const d of before.openDecisions) {
+      if (d.id !== decision.id && !still.has(d.id)) {
+        throw new Error(`decision ${d.id} closed without its own resolution`);
+      }
+    }
+    const was = new Set(before.openDecisions.map((d) => d.id));
+    const opened = result.state.openDecisions.filter((d) => !was.has(d.id));
+    const now = this.clock.now();
+    const n = this.resolutionCount + 1;
+    const choiceJson = JSON.stringify(choice);
+    const fault = (stage: ApplyStage): void => this.faults?.apply?.(stage, decision.id);
+    const firstSeq = this.lastSeq + 1;
+    const openedAt = new Map<number, number>();
+    const deadlineOf = new Map<number, number | null>();
+
+    const body = (): void => {
+      const changed = this.stmts.resolveDecision.run(choiceJson, by, now, decision.id);
+      if (Number(changed.changes) !== 1) throw new Error(`decision ${decision.id} is not open`);
+      fault("decision");
+      this.stmts.insertResolution.run(n, decision.id, choiceJson, by, now);
+      fault("resolution");
+      result.events.forEach((event, i) => {
+        const seq = firstSeq + i;
+        if (event.type === "decisionOpened") openedAt.set(event.decision.id, seq);
+        this.stmts.insertEvent.run(seq, n, now, audienceOf(event), JSON.stringify(event));
+      });
+      fault("events");
+      const lastSeq = firstSeq + result.events.length - 1;
+      for (const d of opened) {
+        const deadline = deadlineFor(this.kindOf(d.player), this.deadlineConfig, now);
+        deadlineOf.set(d.id, deadline);
+        this.stmts.insertDecision.run(
+          d.id,
+          d.player,
+          d.kind,
+          openedAt.get(d.id) ?? lastSeq,
+          deadline,
+        );
+      }
+      fault("opened");
+      fault("beforeCommit");
+    };
+    try {
+      transaction(this.db, body, () => fault("commit"));
+    } catch (error) {
+      // A failed COMMIT may or may not have reached the disk: memory can no longer be trusted.
+      if (error instanceof CommitError) this.markBroken("COMMIT failed");
+      throw error;
+    }
+
+    // Committed. From here on the database is ahead of memory until the assignments below are
+    // done; a failure in between leaves this instance unusable (reopen to recover).
+    try {
+      fault("afterCommit");
+    } catch (error) {
+      this.markBroken("failure after COMMIT");
+      throw error;
+    }
+    this.state = result.state;
+    this.resolutionCount = n;
+    this.lastSeq = firstSeq + result.events.length - 1;
+    const woke: PlayerId[] = [];
+    result.events.forEach((event, i) => {
+      for (const s of this.seats) {
+        if (audienceOf(event) === null || audienceOf(event) === s.seat) {
+          if (!woke.includes(s.seat)) woke.push(s.seat);
+          this.highWater[s.seat] = firstSeq + i;
+        }
+      }
+    });
+    this.deadlines.delete(decision.id);
+    this.timers.get(decision.id)?.cancel();
+    this.timers.delete(decision.id);
+    for (const [id, at] of deadlineOf) {
+      this.deadlines.set(id, at);
+      if (at !== null) this.arm(id, at);
+    }
+    this.log.debug("decision resolved", { decision: decision.id, kind: decision.kind, n });
+    if (this.state.phase === "finished" && before.phase !== "finished") {
+      this.log.info("game finished", { gameId: this.gameId, resolutions: n });
+    }
+    for (const seat of woke) this.notify(seat);
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Reads
+
+  /** What `seat` may know now (`GET /api/state`). */
+  stateFor(seat: PlayerId): SeatState {
+    this.usable();
+    const view = viewFor(this.state, this.seatIndex(seat));
+    const decisions = view.decisions.map(
+      (d): OpenDecision => ({ ...d, deadline: isoOrNull(this.deadlines.get(d.id) ?? null) }),
+    );
+    const out: SeatState = {
+      gameId: this.gameId,
+      you: seat,
+      seats: this.seatList(),
+      seq: this.highWater[seat] ?? 0,
+      phase: view.phase,
+      view,
+      decisions,
+    };
+    if (view.phase === "finished") out.scores = view.scores;
+    return out;
+  }
+
+  /** The events `seat` may see with seq > `after`, at most one page (`GET /api/events`). */
+  eventsFor(seat: PlayerId, after: number, limit = EVENTS_PAGE_SIZE): EventsPage {
+    this.usable();
+    this.seatIndex(seat);
+    if (!Number.isSafeInteger(after) || after < 0) {
+      throw new RangeError("after must be a non-negative integer");
+    }
+    const from = after;
+    const size = Math.max(1, Math.min(EVENTS_PAGE_SIZE, Math.floor(limit)));
+    const rows = this.stmts.eventsAfter.all(from, seat, size + 1);
+    const more = rows.length > size;
+    const events = rows.slice(0, size).map(
+      (r): ServedEvent => ({
+        seq: int(r, "seq"),
+        at: new Date(int(r, "at")).toISOString(),
+        ...(JSON.parse(text(r, "json")) as GameEvent),
+      }),
+    );
+    const last = events.at(-1);
+    return { events, seq: last ? last.seq : (this.highWater[seat] ?? 0), more };
+  }
+
+  /**
+   * Like `eventsFor`, but when nothing is visible after `after` it waits up to `timeoutMs` for the
+   * next commit that gives `seat` a visible event (never woken by events it cannot see). Resolves
+   * with an empty page on timeout, on `signal` abort, or when the server closes.
+   */
+  waitForEvents(
+    seat: PlayerId,
+    after: number,
+    timeoutMs: number,
+    signal?: AbortSignal,
+  ): Promise<EventsPage> {
+    const page = this.eventsFor(seat, after);
+    if (page.events.length > 0 || timeoutMs <= 0 || signal?.aborted) return Promise.resolve(page);
+    return new Promise((done) => {
+      let finished = false;
+      const finish = (): void => {
+        if (finished) return;
+        finished = true;
+        unsubscribe();
+        timer.cancel();
+        signal?.removeEventListener("abort", finish);
+        if (this.closed || this.broken) done({ events: [], seq: page.seq, more: false });
+        else done(this.eventsFor(seat, after));
+      };
+      const unsubscribe = this.subscribe(seat, finish);
+      const timer = this.clock.schedule(this.clock.now() + timeoutMs, finish);
+      signal?.addEventListener("abort", finish);
+    });
+  }
+
+  /**
+   * Calls `listener` after each commit that gives `seat` new visible events, and once when the
+   * server closes. Returns the unsubscribe function. Listeners must not call back into the server
+   * synchronously (it refuses re-entry); they are told that something changed, then read.
+   */
+  subscribe(seat: PlayerId, listener: () => void): () => void {
+    this.usable();
+    this.seatIndex(seat);
+    let set = this.listeners.get(seat);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(seat, set);
+    }
+    set.add(listener);
+    return () => {
+      this.listeners.get(seat)?.delete(listener);
+    };
+  }
+
+  private notify(seat: PlayerId): void {
+    for (const listener of [...(this.listeners.get(seat) ?? [])]) {
+      try {
+        listener();
+      } catch (error) {
+        this.log.warn("event listener failed", { error: errorName(error) });
+      }
+    }
+  }
+
+  /**
+   * How `setup` differs from the game in this database, by field name only (never a value):
+   * an empty list means it matches. Used when a launcher reopens a game from its game file.
+   */
+  setupMismatches(setup: GameSetup): string[] {
+    this.usable();
+    const out: string[] = [];
+    const c = setup.config;
+    if (c?.players !== this.config.players) out.push("config.players");
+    if (c?.length !== this.config.length) out.push("config.length");
+    if (c?.seed !== this.config.seed) out.push("config.seed");
+    if (setup.deadlines?.agentMs !== this.deadlineConfig.agentMs) out.push("deadlines.agentMs");
+    if ((setup.deadlines?.humanMs ?? null) !== this.deadlineConfig.humanMs) {
+      out.push("deadlines.humanMs");
+    }
+    const seats = Array.isArray(setup.seats) ? setup.seats : [];
+    if (seats.length !== this.seats.length) out.push("seats");
+    for (const s of this.seats) {
+      const given = seats.find((x) => x?.seat === s.seat);
+      if (!given || given.name !== s.name || given.kind !== s.kind) out.push(`seats[${s.seat}]`);
+      else if (typeof given.token !== "string" || matchToken(given.token, [s]) !== s.seat) {
+        out.push(`seats[${s.seat}].token`);
+      }
+    }
+    return out;
+  }
+
+  /** The seats as everyone may see them. */
+  seatList(): SeatInfo[] {
+    return this.seats.map((s) => ({ seat: s.seat, name: s.name, kind: s.kind }));
+  }
+
+  /** The game's public id (random, unrelated to the seed). */
+  get id(): string {
+    return this.gameId;
+  }
+
+  /** The game's phase. */
+  get phase(): GameState["phase"] {
+    return this.state.phase;
+  }
+
+  /** Number of live subscriptions (long-polls and streams), for diagnostics. */
+  get subscriberCount(): number {
+    let n = 0;
+    for (const set of this.listeners.values()) n += set.size;
+    return n;
+  }
+
+  /** Whether the instance can still be used. */
+  get isOpen(): boolean {
+    return !this.closed && !this.broken;
+  }
+
+  /** See `resolutionLogOf`. */
+  [RESOLUTION_LOG](after = 0): ResolutionRecord[] {
+    this.usable();
+    return this.stmts.resolutionsAfter.all(after).map((r) => ({
+      n: int(r, "n"),
+      decisionId: int(r, "decision_id"),
+      choice: JSON.parse(text(r, "choice_json")) as Choice,
+      by: text(r, "resolved_by") as ResolvedBy,
+      at: int(r, "at"),
+    }));
+  }
+
+  /** Cancels the timers, ends waits and subscriptions, and closes the database. Idempotent. */
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    for (const t of this.timers.values()) t.cancel();
+    this.timers.clear();
+    const all = [...this.listeners.values()].flatMap((s) => [...s]);
+    this.listeners.clear();
+    for (const listener of all) {
+      try {
+        listener();
+      } catch {
+        // closing anyway
+      }
+    }
+    this.db.close();
+    this.log.info("game closed", { gameId: this.gameId });
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Helpers
+
+  private exclusive<T>(body: () => T): T {
+    this.usable();
+    if (this.busy) throw new Error("re-entrant call into the game server");
+    this.busy = true;
+    try {
+      return body();
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  private usable(): void {
+    if (this.closed) throw new ServerClosedError();
+    if (this.broken) throw new ServerClosedError("the game server must be reopened");
+  }
+
+  private seatIndex(seat: PlayerId): PlayerId {
+    if (!this.seats.some((s) => s.seat === seat)) throw new RangeError("no such seat");
+    return seat;
+  }
+
+  private kindOf(seat: PlayerId): SeatKind {
+    const s = this.seats.find((x) => x.seat === seat);
+    if (!s) throw new Error(`no seat ${seat}`);
+    return s.kind;
+  }
+
+  private decisionRow(id: number): DecisionRow | null {
+    const r = this.stmts.decision.get(id);
+    if (!r) return null;
+    return {
+      id: int(r, "id"),
+      owner: int(r, "owner"),
+      kind: text(r, "kind") as DecisionKind,
+      status: text(r, "status") as DecisionRow["status"],
+      deadlineAt: intOrNull(r, "deadline_at"),
+      choiceJson: textOrNull(r, "choice_json"),
+      resolvedBy: textOrNull(r, "resolved_by") as ResolvedBy | null,
+    };
+  }
+
+  private openDecision(id: number): Decision {
+    const d = this.state.openDecisions.find((x) => x.id === id);
+    if (!d) throw new Error(`decision ${id} is open in the table but not in the state`);
+    return d;
+  }
+}
+
+// -----------------------------------------------------------------------------------------------
+
+/**
+ * Test and diagnostics only (not exported from the package index): the resolution log after
+ * entry `after`. It holds every choice, sealed bids included, so it must never reach a client.
+ */
+export function resolutionLogOf(server: GameServer, after = 0): ResolutionRecord[] {
+  return server[RESOLUTION_LOG](after);
+}
+
+/** SHA-256 of the freshly created engine state: ties the stored config (and seed) to the game. */
+function setupDigest(config: GameConfig): string {
+  try {
+    return createHash("sha256")
+      .update(JSON.stringify(createGame(config)))
+      .digest("hex");
+  } catch {
+    return "invalid";
+  }
+}
+
+/** Removes a database file with its WAL and shared-memory files, if present. */
+function removeDatabaseFiles(path: string): void {
+  for (const suffix of ["", "-wal", "-shm", "-journal"])
+    rmSync(`${path}${suffix}`, { force: true });
+}
+
+function checkSetup(setup: GameSetup): void {
+  const { config, seats, deadlines } = setup;
+  try {
+    validateConfig(config);
+  } catch {
+    // The engine's message may quote the seed; never pass it on.
+    throw new RangeError("invalid game config (players 3-5, a known length, a safe-integer seed)");
+  }
+  if (seats.length !== config.players) throw new RangeError("one seat per player is required");
+  const tokens = new Set<string>();
+  seats.forEach((s, i) => {
+    if (s.seat !== i) throw new RangeError("seats must be listed in order 0..players-1");
+    if (typeof s.name !== "string" || s.name.trim() === "" || s.name.length > MAX_NAME_LENGTH) {
+      throw new RangeError(`seat ${i}: name must be 1-${MAX_NAME_LENGTH} characters`);
+    }
+    if (s.kind !== "human" && s.kind !== "agent") {
+      throw new RangeError(`seat ${i}: kind must be human or agent`);
+    }
+    if (typeof s.token !== "string" || s.token.length < MIN_TOKEN_LENGTH) {
+      throw new RangeError(`seat ${i}: token must be at least ${MIN_TOKEN_LENGTH} characters`);
+    }
+    tokens.add(s.token);
+  });
+  if (tokens.size !== seats.length) throw new RangeError("seat tokens must be distinct");
+  const positive = (n: unknown): boolean =>
+    typeof n === "number" && Number.isSafeInteger(n) && n > 0;
+  if (!positive(deadlines.agentMs)) throw new RangeError("agentMs must be a positive integer");
+  if (deadlines.humanMs !== null && !positive(deadlines.humanMs)) {
+    throw new RangeError("humanMs must be a positive integer or null");
+  }
+}
+
+function deadlineFor(kind: SeatKind, deadlines: Deadlines, now: number): number | null {
+  if (kind === "agent") return now + deadlines.agentMs;
+  return deadlines.humanMs === null ? null : now + deadlines.humanMs;
+}
+
+function audienceOf(event: GameEvent): PlayerId | null {
+  return event.visibility.to === "all" ? null : event.visibility.player;
+}
+
+function stored(row: DecisionRow): StoredResolution {
+  if (row.choiceJson === null || row.resolvedBy === null) {
+    throw new Error(`decision ${row.id} is resolved without a stored resolution`);
+  }
+  return { choice: JSON.parse(row.choiceJson) as Choice, by: row.resolvedBy };
+}
+
+function isoOrNull(at: number | null): string | null {
+  return at === null ? null : new Date(at).toISOString();
+}
+
+/** A plain-JSON copy of an untrusted choice, or why there is none. */
+function snapshot(choice: unknown): { ok: true; value: unknown } | { ok: false; reason: string } {
+  let json: string | undefined;
+  try {
+    json = JSON.stringify(choice);
+  } catch {
+    return { ok: false, reason: "malformed choice" };
+  }
+  if (json === undefined) return { ok: false, reason: "malformed choice" };
+  if (Buffer.byteLength(json, "utf8") > MAX_CHOICE_BYTES) {
+    return { ok: false, reason: "choice too large" };
+  }
+  return { ok: true, value: JSON.parse(json) as unknown };
+}
+
+function errorName(error: unknown): string {
+  return error instanceof Error ? error.name : typeof error;
+}
+
+/**
+ * Rebuilds the state from `createGame(config)` and the resolution log, checking it against the
+ * persisted events and decision table. Throws ReplayMismatchError on any difference.
+ */
+function replay(
+  db: DatabaseSync,
+  config: GameConfig,
+): { state: GameState; lastSeq: number; resolutions: number } {
+  let state = createGame(config);
+  const initial = new Set(state.openDecisions.map((d) => d.id));
+  const resolutions = db
+    .prepare("SELECT n, decision_id, choice_json, resolved_by FROM resolutions ORDER BY n")
+    .all();
+  const eventRows = db
+    .prepare("SELECT seq, resolution, audience, json FROM events ORDER BY seq")
+    .all();
+  const decisionRows = new Map<number, Row>(
+    db
+      .prepare(
+        "SELECT id, owner, kind, opened_seq, status, choice_json, resolved_by FROM decisions",
+      )
+      .all()
+      .map((r) => [int(r, "id"), r]),
+  );
+  const fail = (message: string): never => {
+    throw new ReplayMismatchError(message);
+  };
+  const opened = new Map<number, Decision>(state.openDecisions.map((d) => [d.id, d]));
+  let e = 0;
+  for (const [i, r] of resolutions.entries()) {
+    const n = int(r, "n");
+    const id = int(r, "decision_id");
+    if (n !== i + 1) fail(`resolution log gap at ${i + 1}`);
+    if (!state.openDecisions.some((d) => d.id === id)) fail(`resolution ${n}: ${id} is not open`);
+    const choice = JSON.parse(text(r, "choice_json")) as unknown;
+    const row = decisionRows.get(id);
+    if (
+      !row ||
+      text(row, "status") !== "resolved" ||
+      textOrNull(row, "choice_json") !== text(r, "choice_json") ||
+      textOrNull(row, "resolved_by") !== text(r, "resolved_by")
+    ) {
+      fail(`decision ${id} does not match its resolution`);
+    }
+    let result: ReturnType<typeof resolve>;
+    try {
+      result = resolve(state, id, choice);
+    } catch {
+      throw new ReplayMismatchError(`resolution ${n} does not apply`);
+    }
+    for (const event of result.events) {
+      const stored = eventRows[e];
+      if (
+        !stored ||
+        int(stored, "seq") !== e + 1 ||
+        int(stored, "resolution") !== n ||
+        intOrNull(stored, "audience") !== audienceOf(event) ||
+        text(stored, "json") !== JSON.stringify(event)
+      ) {
+        fail(`event ${e + 1} differs from the replay`);
+      }
+      if (event.type === "decisionOpened") opened.set(event.decision.id, event.decision);
+      e += 1;
+    }
+    state = result.state;
+  }
+  if (e !== eventRows.length) fail(`${eventRows.length - e} persisted events beyond the replay`);
+  // The decision table: exactly the decisions ever opened, open ones exactly the state's.
+  const open = new Set(state.openDecisions.map((d) => d.id));
+  for (const d of state.openDecisions) opened.set(d.id, d);
+  if (decisionRows.size !== opened.size) fail("decision table size differs from the replay");
+  for (const [id, d] of opened) {
+    const row = decisionRows.get(id);
+    if (!row || int(row, "owner") !== d.player || text(row, "kind") !== d.kind) {
+      fail(`decision ${id} differs from the replay`);
+    }
+    if (open.has(id) !== (text(row ?? {}, "status") === "open")) {
+      fail(`decision ${id} open status differs from the replay`);
+    }
+    if (initial.has(id) && int(row ?? {}, "opened_seq") !== 0) fail(`decision ${id} opened_seq`);
+  }
+  try {
+    checkInvariants(state);
+  } catch {
+    fail("the replayed state breaks an invariant");
+  }
+  return { state, lastSeq: eventRows.length, resolutions: resolutions.length };
+}
