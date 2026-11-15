@@ -19,9 +19,12 @@ export interface StateResponse {
 
 export type ServerEvent = GameEvent & { seq: number; at: string };
 
+/** docs/API.md `EventsPage`: at most 1000 events; `more` means call again from `seq` at once. */
 export interface EventsResponse {
   events: ServerEvent[];
+  /** The caller's own high-water mark (seqs the caller sees have gaps). */
   seq: number;
+  more: boolean;
 }
 
 export type SubmitResult =
@@ -35,7 +38,7 @@ export class TransientError extends Error {
   override readonly name = "TransientError";
 }
 
-/** The token was refused (401) or the request was malformed (400): retrying will not help. */
+/** The token was refused (401) or a GET was refused as malformed: retrying will not help. */
 export class FatalApiError extends Error {
   override readonly name = "FatalApiError";
   readonly status: number;
@@ -101,6 +104,7 @@ export function createHttpApi(options: HttpApiOptions): ApiClient {
     }
     if (response.status >= 500)
       throw new TransientError(`${method} ${path.split("?")[0]}: HTTP ${response.status}`);
+    // 503: the server is shutting down or restarting; retry like a network error.
     if (response.status === 401)
       throw new FatalApiError(401, "the server refused this agent's token (401)");
     return { status: response.status, json };
@@ -130,7 +134,8 @@ export function createHttpApi(options: HttpApiOptions): ApiClient {
       if (status !== 200 || !isObject(json) || !Array.isArray(json.events)) {
         throw new TransientError(`GET /api/events: unexpected response (HTTP ${status})`);
       }
-      return json as unknown as EventsResponse;
+      const page = json as unknown as EventsResponse;
+      return { events: page.events, seq: page.seq, more: page.more === true };
     },
     async submit(decisionId, choice, signal) {
       const { status, json } = await call(
@@ -148,8 +153,15 @@ export function createHttpApi(options: HttpApiOptions): ApiClient {
         return { status: "rejected", reason };
       }
       if (status === 403) return { status: "not_owner" };
-      if (status === 400)
-        throw new FatalApiError(400, `POST /api/decisions/${decisionId}: bad request`);
+      // 400 / 413 / 415: the server refused the body before any check; the decision is unchanged.
+      // That is a bug on this side, so treat it like a rejection (the loop falls back) rather
+      // than stopping the agent.
+      if (status === 400 || status === 413 || status === 415) {
+        return {
+          status: "rejected",
+          reason: `the server refused the request body (HTTP ${status})`,
+        };
+      }
       throw new TransientError(
         `POST /api/decisions/${decisionId}: unexpected response (HTTP ${status})`,
       );

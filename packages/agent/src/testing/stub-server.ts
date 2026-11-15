@@ -1,4 +1,5 @@
-// A test and smoke-test game server (not the real server: no persistence, no web UI) implementing the agent-facing API (S/API-CONTRACT.md / docs/API.md) over
+// A test and smoke-test game server (not the real server: no persistence, no web UI) following
+// docs/API.md implementing the agent-facing API (S/API-CONTRACT.md / docs/API.md) over
 // the REAL engine: bearer tokens per seat, per-seat views, long-polled events filtered by
 // visibility, POST /api/decisions/:id with the contract's check order (ownership, already resolved,
 // legality, apply) and dedupe by decision id, deadlines that apply the engine default "by timeout".
@@ -180,6 +181,15 @@ export class StubServer {
     }, this.options.autoplayDelayMs ?? 0);
   }
 
+  /** The seq of the last event `seat` can see (docs/API.md: never a global count). */
+  private highWater(seat: number): number {
+    for (let i = this.events.length - 1; i >= 0; i--) {
+      const e = this.events[i];
+      if (e && visibleTo(e, seat)) return e.seq;
+    }
+    return 0;
+  }
+
   private seatOf(req: IncomingMessage): number | null {
     const auth = req.headers.authorization ?? "";
     const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
@@ -210,7 +220,7 @@ export class StubServer {
           name: `P${i}`,
           kind: this.options.agentSeats.includes(i) ? "agent" : "human",
         })),
-        seq: this.seq,
+        seq: this.highWater(seat),
         phase: this.state.phase,
         view,
         decisions,
@@ -231,17 +241,30 @@ export class StubServer {
           });
         });
       }
-      const events = visible();
-      const mark = events.length > 0 ? (events[events.length - 1]?.seq ?? after) : after;
-      return this.send(res, 200, { events, seq: mark });
+      const all = visible();
+      const events = all.slice(0, 1000);
+      const last = events[events.length - 1];
+      return this.send(res, 200, {
+        events,
+        seq: last ? last.seq : this.highWater(seat),
+        more: all.length > events.length,
+      });
     }
     const match = /^\/api\/decisions\/(\d+)$/.exec(url.pathname);
     if (req.method === "POST" && match) {
       const id = Number(match[1]);
+      if (!(req.headers["content-type"] ?? "").startsWith("application/json")) {
+        return this.send(res, 415, { error: "unsupported media type" });
+      }
       let body: unknown;
       try {
         const chunks: Buffer[] = [];
-        for await (const chunk of req) chunks.push(chunk as Buffer);
+        let size = 0;
+        for await (const chunk of req) {
+          size += (chunk as Buffer).length;
+          if (size > 64 * 1024) return this.send(res, 413, { error: "body too large" });
+          chunks.push(chunk as Buffer);
+        }
         body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
       } catch {
         return this.send(res, 400, { error: "malformed JSON" });
@@ -283,7 +306,7 @@ export class StubServer {
       if (!decision) return this.send(res, 500, {});
       this.apply(decision, choice as Choice, "player");
       record("accepted");
-      return this.send(res, 200, { status: "accepted", seq: this.seq });
+      return this.send(res, 200, { status: "accepted", seq: this.highWater(seat) });
     }
     return this.send(res, 404, { error: "not found" });
   }

@@ -228,14 +228,22 @@ export class AgentLoop {
     return withRetry(() => this.api.submit(decisionId, choice, signal), { signal, until });
   }
 
+  /**
+   * Follows the caller's events: pages through `more` at once, and long-polls `waitMs` when
+   * caught up. Events are context for the prompt only; decisions always come from /api/state (the
+   * first decision of a game opens without an event).
+   */
   private async pollEvents(waitMs: number, signal: AbortSignal): Promise<void> {
     try {
-      const after = this.eventsLoaded ? this.eventSeq : 0;
-      const res = await this.api.events(after, this.eventsLoaded ? waitMs : 0, signal);
-      this.eventsLoaded = true;
-      for (const e of res.events) this.recent.push(e);
-      if (this.recent.length > 40) this.recent.splice(0, this.recent.length - 40);
-      this.eventSeq = Math.max(this.eventSeq, res.seq);
+      for (let page = 0; page < 50; page++) {
+        const first = !this.eventsLoaded;
+        const res = await this.api.events(this.eventSeq, first || page > 0 ? 0 : waitMs, signal);
+        this.eventsLoaded = true;
+        for (const e of res.events) this.recent.push(e);
+        if (this.recent.length > 40) this.recent.splice(0, this.recent.length - 40);
+        this.eventSeq = Math.max(this.eventSeq, res.seq);
+        if (!res.more) return;
+      }
     } catch (error) {
       if (signal.aborted || error instanceof FatalApiError) throw error;
       // Transient: back off a little, the main loop re-reads the state.

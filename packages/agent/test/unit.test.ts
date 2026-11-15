@@ -201,6 +201,29 @@ describe("HTTP client against the stub", () => {
     expect(ev.seq).toBeGreaterThan(0);
   });
 
+  it("follows docs/API.md: own high-water marks, paged events, a too-large body is a rejection", async () => {
+    const s = await stub();
+    const owner = s.state.openDecisions[0]?.player ?? 0;
+    const api = createHttpApi({ baseUrl: s.url, token: s.tokens[owner] ?? "" });
+    const st = await api.state();
+    expect(st.seq).toBe(0); // createGame emits no events
+    const d = st.decisions[0];
+    if (!d) throw new Error("no decision");
+    const huge = { kind: "endTurn", pad: "x".repeat(70 * 1024) } as unknown as Parameters<
+      typeof api.submit
+    >[1];
+    expect(await api.submit(d.id, huge)).toMatchObject({
+      status: "rejected",
+      reason: expect.stringContaining("413"),
+    });
+    const accepted = await api.submit(d.id, { kind: "endTurn" });
+    expect(accepted.status).toBe("accepted");
+    const page = await api.events(0, 0);
+    expect(page.more).toBe(false);
+    expect(accepted.status === "accepted" && accepted.seq).toBe(page.seq);
+    expect(page.events.at(-1)?.seq).toBe(page.seq);
+  });
+
   it("a refused token is fatal; a dead server is transient", async () => {
     const s = await stub();
     await expect(createHttpApi({ baseUrl: s.url, token: "wrong" }).state()).rejects.toBeInstanceOf(
