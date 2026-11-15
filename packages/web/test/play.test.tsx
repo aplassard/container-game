@@ -99,7 +99,7 @@ describe("playing through the controls", () => {
     });
     fireEvent.click(screen.getByTestId("end-turn"));
     await flush();
-    expect(screen.getByRole("status").textContent).toMatch(/Too late/);
+    expect(screen.getByTestId("notice").textContent).toMatch(/Too late/);
     session.stop();
   });
 });

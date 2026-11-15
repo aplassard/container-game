@@ -230,7 +230,7 @@ export function ActionPanel({ children }: { children?: ReactNode }) {
   return (
     <section className="panel action-panel" aria-label="Your move" data-testid="action-panel">
       {notice ? (
-        <div className="notice" role="status">
+        <div className="notice" role="status" data-testid="notice">
           <span>{notice}</span>
           <button type="button" className="icon-btn" onClick={clearNotice} aria-label="Dismiss">
             ×
