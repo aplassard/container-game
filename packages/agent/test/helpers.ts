@@ -1,4 +1,4 @@
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AgentLoop, type AgentSettings, DEFAULT_SETTINGS } from "../src/agent.js";
@@ -8,8 +8,17 @@ import { scriptedResponder } from "../src/faux.js";
 import { createLogger, type Logger, silentLogger } from "../src/log.js";
 import { systemPrompt } from "../src/prompt.js";
 
+const created: string[] = [];
+
 export function tempDir(prefix = "agent-test-"): string {
-  return mkdtempSync(join(tmpdir(), prefix));
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  created.push(dir);
+  return dir;
+}
+
+/** Removes every directory `tempDir` made (test/setup.ts runs it after each file). */
+export function removeTempDirs(): void {
+  for (const dir of created.splice(0)) rmSync(dir, { recursive: true, force: true });
 }
 
 export { autoplayer } from "../src/testing/autoplay.js";

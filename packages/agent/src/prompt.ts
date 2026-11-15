@@ -1,6 +1,7 @@
 // What the model reads: a fixed system section (a short rules and strategy summary in our own
 // words, plus the agent's secret scoring card), and per decision one compact user message (the
-// view, recent public events, the options menu). Kept small: a decision costs a few hundred tokens.
+// view, recent public events, the options menu). Kept small: measured requests are about 1.4k-2.2k
+// input tokens (3 players; more with 5) and about 50 output tokens.
 
 import {
   COLORS,
@@ -17,19 +18,19 @@ import { LOT_NAMES, type Menu } from "./options.js";
 
 export const RULES_SUMMARY = `You play the board game Container against other players. Win by having the most money at the end.
 
-How money is made:
-- Produce (once per turn): pay a $1 wage to the player on your right; each of your factories makes 1 container of its colour into your factory district, where you set its sale price ($1-$4).
-- Others buy your factory containers (Factory Purchase), paying you, and put them in their harbor for resale ($2-$6). Ships buy from harbors (Harbor Purchase), paying the harbor owner, max 5 cargo.
-- Delivery: sail a loaded ship to Container Island. Every other player makes one sealed bid; you may accept the best bid (you get the bid PLUS the same again from the bank) or buy the cargo yourself by paying that amount. Accepting is usually best. The cargo goes to the winner's island area and is only worth points at the end.
-- Off-Shore Bank: Call Bank auctions a Bank lot (containers for cash, or cash for your containers); if nobody outbids you, you win it at your next turn start. Won containers wait in your holding area until your ship loads them at the Bank.
-- Nobody may buy their own containers. Ships move ocean <-> (a harbor, the Off-Shore Bank, or the Island); leaving any place means sailing to the ocean first.
+Your turn: up to 2 actions, then end the turn (unused actions are lost). The same action may be taken twice, except Produce and Call Bank (once per turn each). Taking or repaying loans is free.
+- Produce: pay a $1 wage to the player on your right; each of your factories makes 1 container of its colour (as many as your free factory storage allows) into your factory district, where you set its sale price ($1-$4).
+- Factory Purchase: buy containers from an opponent's factory district at their prices (paid to them) into your harbor district (storage: 1 per warehouse) and price them for resale ($2-$6).
+- Sail: ships move between the open sea and one place (an opponent's harbor, the Off-Shore Bank, or Container Island); going anywhere means sailing to the sea first. Arriving at a harbor you may buy there at once (free); later a Harbor Purchase action buys there too. A ship holds 5 containers. Nobody may buy their own containers.
+- Delivery: sailing a loaded ship to Container Island auctions all its cargo. Each opponent makes one sealed bid; if the highest bids tie, the tied bidders each add one sealed runoff bid, and if still tied you pick among them. You then accept the best bid (you get the bid PLUS the same amount again from the bank; the cargo goes to the winner's island) or buy the cargo yourself by paying that amount to the Bank. Accepting is usually best. Delivering ends your turn.
+- Build: you start with 1 factory and 1 warehouse. More factories cost $6, $9, $12 (at most 4, all different colours; each adds 2 factory storage); more warehouses cost $4, $5, $6, $7 (at most 5).
+- Call Bank: auction one Off-Shore Bank lot: bid cash on a lot of containers, or bid your own factory/harbor containers on a lot of cash. Others may outbid you (by at least 1); if your bid still stands at the start of your next turn you win it (no Call Bank in that turn). Won containers wait in your holding area until your ship loads them at the Bank.
+- Reprice: rearrange the prices of one of your districts.
+Loans: $10 each, at most 2; $1 interest per loan at each of your turn starts; each loan still held at the end costs $11.
 
-Each turn: up to 2 actions (build, produce, buy, sail, reprice, call bank), plus free loans/repayments, then end. Unused actions are lost.
-Building: factories (more colours to produce) and warehouses (more harbor storage) cost money; the first of each is free.
-Loans: $10 each, max 2, $1 interest per loan every turn, and each unpaid loan costs $11 at the end. Avoid them unless the gain is clear.
-The game ends when the supply runs out of two colours. Final score = cash + island containers valued by your SECRET scoring card (most numerous colour on your island is discarded first; the "10/5" colour scores $10 only if your island has all five colours) + $3 per container on ship/holding area + $2 per harbor container - loans.
+The game ends after the turn in which the supply runs out of a second colour. Final score = cash + island containers valued by your SECRET scoring card + $3 per container on your ship or in your holding area + $2 per container in your harbor - $11 per loan. Before the island is scored, all containers of the colour you have most of are discarded (if several colours tie and your "10/5" colour is one of them, it is the one discarded). The "10/5" colour scores $10 each only if your island held all five colours before that discard, else $5.
 
-Strategy: keep producing and selling; buy cheap, resell higher; deliver full ships; bid on cargo that holds colours valuable on YOUR card, up to about their card value; price factory goods so others buy them ($2-$3 is typical). Do not waste turns: prefer real actions over ending early.
+Strategy: keep producing and selling; buy cheap, resell higher; deliver full ships; bid on cargo holding colours valuable on YOUR card, up to about their card value; price factory goods so others buy them ($2-$3 is typical). When buying, use take to choose colours that suit your card. Do not waste turns: prefer real actions over ending early.
 
 Answer by calling the tool choose exactly once with an option id from the list (and params only if you want to change a default). Never invent options.`;
 

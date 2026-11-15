@@ -104,7 +104,8 @@ function playGame(
                   `seed ${seed}: ${option.id} ${JSON.stringify(params)} -> ${vp.reason}`,
                 );
               }
-              for (const key of Object.keys(params)) seenParams.add(`${option.id.split("-")[0]}:${key}`);
+              for (const key of Object.keys(params))
+                seenParams.add(`${option.id.split("-")[0]}:${key}`);
             }
           }
           checked += 2;
@@ -193,7 +194,15 @@ describe("options layer over whole games", () => {
     ]) {
       expect(seenOptions).toContain(id);
     }
-    for (const p of ["buy:take", "buy:maxPrice", "buy:resale", "harbor:take", "sail:take", "bank:give", "sail:load"]) {
+    for (const p of [
+      "buy:take",
+      "buy:maxPrice",
+      "buy:resale",
+      "harbor:take",
+      "sail:take",
+      "bank:give",
+      "sail:load",
+    ]) {
       expect(seenParams).toContain(p);
     }
   });

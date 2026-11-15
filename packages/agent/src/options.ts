@@ -335,9 +335,11 @@ function selectUnits(
       picked.push(...have.slice(0, want));
     }
     if (picked.length === 0) return "take names no container";
-    if (picked.length > space) return `room for ${space} container(s) only, take asks for ${picked.length}`;
+    if (picked.length > space)
+      return `room for ${space} container(s) only, take asks for ${picked.length}`;
     const cost = picked.reduce((sum, u) => sum + u.price, 0);
-    if (cost > budget) return `that costs $${cost}; you can spend at most $${budget} (cash plus loans)`;
+    if (cost > budget)
+      return `that costs $${cost}; you can spend at most $${budget} (cash plus loans)`;
     return picked;
   }
   const colorP = colorParam(params, "color");
@@ -421,7 +423,11 @@ function turnOptions(view: PlayerView, moves: TurnMoves): MenuOption[] {
             typeof resaleRaw === "object" ||
             (typeof resaleRaw === "string" && resaleRaw.trim().startsWith("{"));
           const pricing = priceParams(
-            resaleObject ? { prices: resaleRaw } : resaleRaw === undefined ? {} : { price: resaleRaw },
+            resaleObject
+              ? { prices: resaleRaw }
+              : resaleRaw === undefined
+                ? {}
+                : { price: resaleRaw },
             HARBOR_PRICES,
           );
           if (typeof pricing === "string") return fail(pricing.replace(/prices?/, "resale"));
@@ -555,18 +561,24 @@ function turnOptions(view: PlayerView, moves: TurnMoves): MenuOption[] {
       add(
         "sail-bank",
         `Sail to the Off-Shore Bank${bank.maxLoad > 0 ? ` and load ${countsText(load)} from your holding area` : ""}.`,
-        bank.maxLoad > 0 ? `load {"red":1,...} (default: best for your card, up to ${bank.maxLoad})` : "",
+        bank.maxLoad > 0
+          ? `load {"red":1,...} (default: best for your card, up to ${bank.maxLoad})`
+          : "",
         (params) => {
           const asked = countsParam(params, "load");
           if (typeof asked === "string") return fail(asked);
           const chosen = asked ?? load;
           for (const c of COLORS) {
             if (chosen[c] > bank.holdingArea[c]) {
-              return fail(`your holding area has ${bank.holdingArea[c]} ${c}, load asks for ${chosen[c]}`);
+              return fail(
+                `your holding area has ${bank.holdingArea[c]} ${c}, load asks for ${chosen[c]}`,
+              );
             }
           }
           if (sumCounts(chosen) > bank.maxLoad) {
-            return fail(`your ship has room for ${bank.maxLoad}, load asks for ${sumCounts(chosen)}`);
+            return fail(
+              `your ship has room for ${bank.maxLoad}, load asks for ${sumCounts(chosen)}`,
+            );
           }
           return ok(
             sumCounts(chosen) > 0
@@ -635,11 +647,18 @@ function turnOptions(view: PlayerView, moves: TurnMoves): MenuOption[] {
             if (give !== undefined) {
               const n = sumCounts(give);
               if (n < lot.minBid || n > biddable.count) {
-                return fail(`give ${n} container(s); the bid must be ${lot.minBid}-${biddable.count}`);
+                return fail(
+                  `give ${n} container(s); the bid must be ${lot.minBid}-${biddable.count}`,
+                );
               }
               const picked = pickNamedContainers(biddable.factory, biddable.harbor, give);
               if (typeof picked === "string") return fail(picked);
-              return ok({ kind: "callBank", lotKind: "cash", lot: lot.lot as BankLotIndex, containers: picked });
+              return ok({
+                kind: "callBank",
+                lotKind: "cash",
+                lot: lot.lot as BankLotIndex,
+                containers: picked,
+              });
             }
             const count = intParam(params, "count", lot.minBid, biddable.count, lot.minBid);
             if (typeof count === "string") return fail(count);
