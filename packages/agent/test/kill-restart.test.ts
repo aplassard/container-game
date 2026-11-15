@@ -106,6 +106,7 @@ function checkInvariants(stub: StubServer, logs: string[]): void {
 
 const POINTS = [
   ["before-model", 2],
+  ["in-model", 2],
   ["tool-before-post", 2],
   ["tool-after-post", 2],
   ["after-run", 2],
@@ -152,6 +153,37 @@ describe("kill and restart (child processes)", () => {
       expect(acceptedBy(stub, AGENT)).toBeGreaterThan(0);
     }, 40_000);
   }
+
+  it("a run cut off in the model call, whose decision timed out meanwhile, is swept before it resumes: no paid call for it", async () => {
+    const stub = await newStub(27);
+    const db = join(tempDir(), "agent.sqlite");
+    const first = spawnAgent(stub, db, { CONTAINER_AGENT_TEST_DIE_AT: "in-model:2" });
+    expect((await first.exit).signal).toBe("SIGKILL");
+    const cut = stub.state.openDecisions.filter((d) => d.player === AGENT).map((d) => d.id);
+    expect(cut.length).toBeGreaterThan(0);
+    for (const id of cut) stub.timeout(id);
+    const second = spawnAgent(stub, db);
+    cleanup.push(async () => {
+      second.proc.kill("SIGKILL");
+      await second.exit;
+    });
+    const before = resolvedFor(stub, AGENT);
+    await until(
+      () => resolvedFor(stub, AGENT) >= before + 3,
+      25_000,
+      "decisions after the restart",
+    );
+    second.proc.kill("SIGTERM");
+    expect((await second.exit).code).toBe(0);
+    const asked = second.logs
+      .join("")
+      .split("\n")
+      .filter((l) => l.includes("faux model asked"))
+      .map((l) => (JSON.parse(l) as { decision: number }).decision);
+    for (const id of cut) expect(asked).not.toContain(id);
+    expect(asked.length).toBeGreaterThan(0);
+    checkInvariants(stub, [...first.logs, ...second.logs]);
+  }, 40_000);
 
   it("the stub server restarts mid-game: the agent process keeps playing", async () => {
     const stub = await newStub(23);
