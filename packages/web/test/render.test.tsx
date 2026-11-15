@@ -1,0 +1,58 @@
+import { act, render, screen, within } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+import { App, opponentsInOrder } from "../src/App.js";
+import { LocalClient } from "../src/local/local-client.js";
+import { GameSession } from "../src/store/session.js";
+
+async function flush(ms = 30): Promise<void> {
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, ms));
+  });
+}
+
+describe("spectator rendering", () => {
+  it("shows the sea map, every board, the supply, the secret card and the log", async () => {
+    const client = new LocalClient({ seed: 21, players: 4, botDelayMs: 0, autoplayHuman: true });
+    client.close();
+    for (let i = 0; i < 80; i++) client.step();
+    const session = new GameSession(client, { waitMs: 20 });
+    render(<App session={session} demo={client} />);
+    await flush();
+    expect(screen.getByTestId("sea-map")).toBeTruthy();
+    for (const seat of [0, 1, 2, 3]) {
+      expect(screen.getByTestId(`board-${seat}`)).toBeTruthy();
+      expect(screen.getByTestId(`ship-${seat}`)).toBeTruthy();
+      expect(screen.getByTestId(`plot-${seat}`)).toBeTruthy();
+    }
+    // Own cash is shown, everyone else's is hidden.
+    const s = await client.getState();
+    expect(screen.getByTestId("your-cash").dataset.value).toBe(String(s.view.you.cash));
+    for (const seat of [1, 2, 3]) {
+      expect(within(screen.getByTestId(`board-${seat}`)).getByText("$ ?")).toBeTruthy();
+    }
+    expect(screen.getByText("Secret scoring card")).toBeTruthy();
+    expect(screen.getByTestId("supply").textContent).toContain("Supply");
+    const log = screen.getByTestId("event-log");
+    expect(log.querySelectorAll("li").length).toBeGreaterThan(5);
+    expect(log.textContent).not.toContain("undefined");
+    expect(screen.getByTestId("turn-indicator").textContent).toMatch(/turn/);
+    session.stop();
+  });
+
+  it("follows the game as the bots play", async () => {
+    const client = new LocalClient({ seed: 8, players: 3, botDelayMs: 0, autoplayHuman: true });
+    const session = new GameSession(client, { waitMs: 20 });
+    render(<App session={session} demo={client} />);
+    await flush(50);
+    const first = screen.getByTestId("event-log").querySelectorAll("li").length;
+    await flush(200);
+    expect(screen.getByTestId("event-log").querySelectorAll("li").length).toBeGreaterThan(first);
+    session.stop();
+    client.close();
+  });
+
+  it("orders opponents clockwise from the viewer", () => {
+    const players = [0, 1, 2, 3, 4].map((id) => ({ id }) as never);
+    expect(opponentsInOrder(players, 2).map((p: { id: number }) => p.id)).toEqual([3, 4, 0, 1]);
+  });
+});

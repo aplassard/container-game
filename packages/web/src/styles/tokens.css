@@ -1,0 +1,36 @@
+/* Design tokens: "harbor at dusk". */
+:root {
+  --font-text: "Barlow", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-display: "Barlow Condensed", "Bahnschrift", "Arial Narrow", system-ui, sans-serif;
+
+  --bg: #050f1a;
+  --bg-2: #0a1a2a;
+  --panel: rgba(13, 32, 50, 0.86);
+  --panel-solid: #0e2235;
+  --panel-raised: #13304a;
+  --line: rgba(150, 196, 232, 0.13);
+  --line-strong: rgba(150, 196, 232, 0.26);
+
+  --ink: #e7eef6;
+  --ink-dim: #a3b6ca;
+  --ink-faint: #6a8299;
+
+  --lamp: #ffb547;
+  --lamp-hot: #ffd27a;
+  --lamp-soft: rgba(255, 181, 71, 0.14);
+  --sea-teal: #2fb7b0;
+  --good: #57d68d;
+  --bad: #ff6b6b;
+
+  --c-red: #e5484d;
+  --c-yellow: #f2c443;
+  --c-green: #3dae7c;
+  --c-blue: #3d8bf2;
+  --c-white: #e9eef4;
+
+  --radius: 12px;
+  --radius-sm: 7px;
+  --shadow: 0 10px 30px -12px rgba(0, 0, 0, 0.7);
+  --ease: cubic-bezier(0.45, 0.05, 0.3, 1);
+  --rail-w: 344px;
+}
