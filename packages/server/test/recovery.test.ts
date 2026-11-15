@@ -134,6 +134,18 @@ describe("replay verification on boot", () => {
       "UPDATE decisions SET resolved_by = 'timeout' WHERE id = (SELECT decision_id FROM resolutions WHERE n = 1 AND resolved_by = 'player') ",
     ],
     ["a missing decision row", "DELETE FROM decisions WHERE id = (SELECT max(id) FROM decisions)"],
+    [
+      "an extra decision row",
+      "INSERT INTO decisions (id, owner, kind, opened_seq, deadline_at, status) SELECT max(id) + 1, 0, 'turn', 0, NULL, 'open' FROM decisions",
+    ],
+    [
+      "a stored choice in the decision table that differs from the log",
+      'UPDATE decisions SET choice_json = \'{"kind":"takeLoan","count":1}\' WHERE id = (SELECT decision_id FROM resolutions WHERE n = 1)',
+    ],
+    [
+      "a changed seed",
+      "UPDATE meta SET value = replace(value, '\"seed\":', '\"seed\":1') WHERE key = 'config'",
+    ],
   ];
   for (const [what, sql] of tamperings) {
     it(`refuses ${what}`, () => {
@@ -147,6 +159,22 @@ describe("replay verification on boot", () => {
       expect(() => new DatabaseSync(path).close()).not.toThrow();
     });
   }
+
+  it("refuses a changed seed or config even before the first resolution (setup digest)", () => {
+    for (const sql of [
+      "UPDATE meta SET value = replace(value, '\"seed\":', '\"seed\":1') WHERE key = 'config'",
+      "UPDATE meta SET value = replace(value, '\"short\"', '\"extended\"') WHERE key = 'config'",
+      "DELETE FROM meta WHERE key = 'setup_digest'",
+    ]) {
+      const { server, path, clock } = createServer();
+      server.close();
+      const db = new DatabaseSync(path);
+      db.exec(sql);
+      expect(Number(db.prepare("SELECT count(*) AS n FROM resolutions").get()?.n)).toBe(0);
+      db.close();
+      expect(() => GameServer.open(path, { clock })).toThrow(ReplayMismatchError);
+    }
+  });
 
   it("refuses a resolution log with its tail cut off (decisions say resolved)", () => {
     const { server, path, clock } = createServer();
