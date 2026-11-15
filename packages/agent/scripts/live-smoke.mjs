@@ -9,7 +9,7 @@
 //
 // It stops before the estimated spend passes --budget (USD). It never prints the key.
 
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -75,8 +75,9 @@ const log = createLogger({
 });
 const api = createHttpApi({ baseUrl: stub.url, token: stub.tokens[AGENT] });
 const loop = new AgentLoop(api, log, { ...DEFAULT_SETTINGS });
+const dir = mkdtempSync(join(tmpdir(), "live-smoke-"));
 const brain = await Brain.open({
-  dbPath: join(mkdtempSync(join(tmpdir(), "live-smoke-")), "agent.sqlite"),
+  dbPath: join(dir, "agent.sqlite"),
   log,
   maxTurns: 3,
   system: () => systemPrompt(loop.scoringCard()),
@@ -115,6 +116,7 @@ await run.catch(() => {});
 const usage = await brain.usage();
 await brain.close();
 await stub.stop();
+rmSync(dir, { recursive: true, force: true });
 const after = await keyUsage();
 
 const asked = loop.records.filter((r) => r.by !== "direct");
