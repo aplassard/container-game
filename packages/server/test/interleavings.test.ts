@@ -21,7 +21,7 @@ import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { deadEconomy } from "../../engine/test/dead-economy.js";
 import { ManualClock } from "../src/clock.js";
-import { type ApplyStage, GameServer } from "../src/game-server.js";
+import { type ApplyStage, GameServer, resolutionLogOf } from "../src/game-server.js";
 import type { SeatKind } from "../src/types.js";
 import { allOpen, assert, chooseFromState, Rng, setup, tempDb } from "./helpers.js";
 
@@ -100,13 +100,13 @@ class Harness {
 
   /** The step checks. */
   check(): void {
-    const fresh = this.server.resolutionLog(this.applied);
+    const fresh = resolutionLogOf(this.server, this.applied);
     for (const r of fresh) {
       this.shadow = resolve(this.shadow, r.decisionId, r.choice).state;
       checkInvariants(this.shadow);
       this.applied = r.n;
     }
-    const ids = this.server.resolutionLog().map((r) => r.decisionId);
+    const ids = resolutionLogOf(this.server).map((r) => r.decisionId);
     expect(new Set(ids).size).toBe(ids.length);
     for (const { seat } of this.server.seatList()) {
       const state = this.server.stateFor(seat);
@@ -130,9 +130,9 @@ class Harness {
 
   /** Delivers a submission; any outcome but a lost or doubled resolution is allowed. */
   deliver(s: Sent): void {
-    const before = this.server.resolutionLog().length;
+    const before = resolutionLogOf(this.server).length;
     const result = this.server.submit(s.seat, s.id, s.choice);
-    const after = this.server.resolutionLog();
+    const after = resolutionLogOf(this.server);
     if (result.status === "accepted") {
       expect(after.length).toBe(before + 1);
       expect(after.at(-1)).toMatchObject({ decisionId: s.id, by: "player" });
@@ -168,7 +168,7 @@ class Harness {
         const s = rng.pick(this.sent);
         const choice: Choice = op === "duplicate" ? s.choice : { kind: "endTurn" };
         const result = server.submit(s.seat, s.id, choice);
-        const stored = server.resolutionLog().find((r) => r.decisionId === s.id);
+        const stored = resolutionLogOf(server).find((r) => r.decisionId === s.id);
         expect(result).toEqual({
           status: "already_resolved",
           resolution: { choice: stored?.choice, by: stored?.by },
@@ -182,12 +182,12 @@ class Harness {
         if (!target) return;
         const others = server.seatList().filter((x) => x.seat !== target.seat);
         const by = rng.pick(others).seat;
-        const before = server.resolutionLog().length;
+        const before = resolutionLogOf(server).length;
         expect(server.submit(by, target.id, target.choice)).toEqual({ status: "not_owner" });
         expect(server.submit(by, 1_000_000 + rng.int(1000), target.choice)).toEqual({
           status: "not_owner",
         });
-        expect(server.resolutionLog().length).toBe(before);
+        expect(resolutionLogOf(server).length).toBe(before);
         return;
       }
       case "illegal": {
@@ -258,7 +258,7 @@ function runCase(players: PlayerCount, seed: number, driverSeed: number, ops: Op
       if (i % 10 === 0) h.check();
     }
     h.check();
-    const ids = h.server.resolutionLog().map((r) => r.decisionId);
+    const ids = resolutionLogOf(h.server).map((r) => r.decisionId);
     expect(ids.length).toBe(new Set(ids).size);
     if (h.server.phase === "finished") {
       // Every decision ever opened was resolved, and no deadline is left armed.
@@ -269,9 +269,9 @@ function runCase(players: PlayerCount, seed: number, driverSeed: number, ops: Op
     // Never stuck: the only unfinished outcome is the R-RULE-36 dead economy, where a deadline
     // is always armed and turns keep passing.
     assert(deadEconomy(h.shadow), "the game neither finished nor is a dead economy");
-    const n = h.server.resolutionLog().length;
+    const n = resolutionLogOf(h.server).length;
     h.run("timeout");
-    expect(h.server.resolutionLog().length).toBe(n + 1);
+    expect(resolutionLogOf(h.server).length).toBe(n + 1);
     return false;
   } finally {
     h.server.close();

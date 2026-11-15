@@ -6,7 +6,12 @@ import { DatabaseSync } from "node:sqlite";
 import type { Choice } from "@container/engine";
 import { describe, expect, it } from "vitest";
 import { ManualClock } from "../src/clock.js";
-import { type ApplyStage, GameServer, ReplayMismatchError } from "../src/game-server.js";
+import {
+  type ApplyStage,
+  GameServer,
+  ReplayMismatchError,
+  resolutionLogOf,
+} from "../src/game-server.js";
 import {
   allOpen,
   assert,
@@ -83,7 +88,7 @@ function scriptedGame(crash: false | { every: number }) {
     }
     step += 1;
   }
-  const result = { log: server.resolutionLog(), observed: observable(server), steps: step };
+  const result = { log: resolutionLogOf(server), observed: observable(server), steps: step };
   server.close();
   return result;
 }
@@ -195,7 +200,7 @@ describe("replay verification on boot", () => {
     };
     expect(() => server.submit(first.seat, first.decision.id, { kind: "endTurn" })).toThrow();
     const reopened = GameServer.open(path, { clock });
-    expect(reopened.resolutionLog()).toEqual([]);
+    expect(resolutionLogOf(reopened)).toEqual([]);
     expect(reopened.submit(first.seat, first.decision.id, { kind: "endTurn" }).status).toBe(
       "accepted",
     );

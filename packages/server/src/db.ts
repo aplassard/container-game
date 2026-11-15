@@ -75,8 +75,23 @@ export function createSchema(db: DatabaseSync): void {
   db.exec(SCHEMA);
 }
 
-/** Runs `body` in one IMMEDIATE transaction: committed if it returns, rolled back if it throws. */
-export function transaction<T>(db: DatabaseSync, body: () => T): T {
+/**
+ * COMMIT itself failed. Whether the transaction reached the disk is then unknown (an I/O error
+ * may come after the write), so the caller must treat its memory as out of step with the file.
+ */
+export class CommitError extends Error {
+  constructor(override readonly cause: unknown) {
+    super("COMMIT failed");
+    this.name = "CommitError";
+  }
+}
+
+/**
+ * Runs `body` in one IMMEDIATE transaction: committed if it returns, rolled back if it throws.
+ * A failure of COMMIT itself is a CommitError. `beforeCommit` is a testing hook run in place of a
+ * failing COMMIT: throwing from it is reported exactly like a COMMIT error.
+ */
+export function transaction<T>(db: DatabaseSync, body: () => T, beforeCommit?: () => void): T {
   db.exec("BEGIN IMMEDIATE");
   let result: T;
   try {
@@ -86,10 +101,15 @@ export function transaction<T>(db: DatabaseSync, body: () => T): T {
     throw error;
   }
   try {
+    beforeCommit?.();
     db.exec("COMMIT");
   } catch (error) {
-    if (db.isTransaction) db.exec("ROLLBACK");
-    throw error;
+    try {
+      if (db.isTransaction) db.exec("ROLLBACK");
+    } catch {
+      // the handle may be unusable; the caller treats the instance as broken
+    }
+    throw new CommitError(error);
   }
   return result;
 }
