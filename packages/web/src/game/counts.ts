@@ -9,6 +9,7 @@ import {
   type FactoryLots,
   HARBOR_LOT_PRICES,
   type HarborLots,
+  type ScoringCard,
   sumCounts,
 } from "@container/engine";
 
@@ -74,4 +75,30 @@ export function lotsEqual(a: readonly ColorCounts[], b: readonly ColorCounts[]):
       return other !== undefined && countsEqual(lot, other);
     })
   );
+}
+
+/**
+ * What containers are worth on a scoring card, ignoring the end-of-game discard: the "10/5"
+ * colour counts $5 here and $10 when the island ends with all five colours.
+ */
+export function cardValue(card: ScoringCard, counts: ColorCounts): { low: number; high: number } {
+  let low = 0;
+  let high = 0;
+  for (const c of COLORS) {
+    const n = counts[c];
+    if (n === 0) continue;
+    const v =
+      card.ten === c
+        ? [10, 10]
+        : card.twoValue === c
+          ? [5, 10]
+          : card.six === c
+            ? [6, 6]
+            : card.four === c
+              ? [4, 4]
+              : [2, 2];
+    low += n * (v[0] ?? 0);
+    high += n * (v[1] ?? 0);
+  }
+  return { low, high };
 }

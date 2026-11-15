@@ -84,11 +84,14 @@ export function Confirm({
   label,
   decisionId,
   testId,
+  secondary = false,
 }: {
   built: Built;
   label: string;
   decisionId: number;
   testId?: string;
+  /** The less likely of two options: outlined instead of filled. */
+  secondary?: boolean;
 }) {
   const { send, busy } = usePlay();
   return (
@@ -96,7 +99,7 @@ export function Confirm({
       {!built.ok ? <span className="confirm-why">{built.reason}</span> : null}
       <button
         type="button"
-        className="btn btn-primary"
+        className={`btn ${secondary ? "btn-outline" : "btn-primary"}`}
         disabled={!built.ok || busy}
         data-testid={testId ?? "confirm"}
         data-decision={decisionId}

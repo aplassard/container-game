@@ -4,6 +4,7 @@
 import {
   type BankPlacementMoves,
   type Color,
+  type ColorCounts,
   type DeliveryBidMoves,
   FACTORY_LOT_PRICES,
   HARBOR_LOT_PRICES,
@@ -15,7 +16,7 @@ import {
 import { useState } from "react";
 import type { OpenDecision } from "../../client/api.js";
 import * as B from "../../game/choices.js";
-import { sumCounts } from "../../game/counts.js";
+import { cardValue, sumCounts } from "../../game/counts.js";
 import { countsText, lotName, poss } from "../../game/describe.js";
 import { Box, BoxPile } from "../Box.js";
 import { useGame } from "../context.js";
@@ -88,6 +89,7 @@ function BidComposer({
     >
       <div className="cargo-show">
         <BoxPile counts={moves.cargo} size={20} label="cargo" />
+        <CardWorth counts={moves.cargo} />
       </div>
       {r ? (
         <Summary rows={r.bids.map((b) => [nameOf(b.player), `$${b.bid}`] as [string, string])} />
@@ -106,6 +108,17 @@ function BidComposer({
       </p>
       <LoanNote loans={loans} />
     </Modal>
+  );
+}
+
+/** What the cargo would be worth on the viewer's own secret card (before the end discard). */
+function CardWorth({ counts }: { counts: ColorCounts }) {
+  const { view } = useGame();
+  const v = cardValue(view.you.scoringCard, counts);
+  return (
+    <span className="card-worth" data-testid="card-worth">
+      On your card: <strong>{v.low === v.high ? `$${v.low}` : `$${v.low}–$${v.high}`}</strong>
+    </span>
   );
 }
 
@@ -129,6 +142,7 @@ function SellerComposer({ id, moves }: { id: number; moves: SellerMoves }) {
     >
       <div className="cargo-show">
         <BoxPile counts={moves.cargo} size={20} label="cargo" />
+        <CardWorth counts={moves.cargo} />
       </div>
       <Summary
         rows={moves.bids.map(
@@ -144,7 +158,7 @@ function SellerComposer({ id, moves }: { id: number; moves: SellerMoves }) {
           <h3>Accept</h3>
           <p>
             You get <strong>${moves.price}</strong> from the winner plus a{" "}
-            <strong>${moves.price}</strong> subsidy from the bank:{" "}
+            <strong>${moves.price}</strong> subsidy from the Bank:{" "}
             <strong>${moves.price * 2}</strong>. The containers go to the winner's island.
           </p>
           {moves.accept.winnerRequired ? (
@@ -183,6 +197,7 @@ function SellerComposer({ id, moves }: { id: number; moves: SellerMoves }) {
             label={`Keep for $${moves.price}`}
             decisionId={id}
             testId="seller-buyout"
+            secondary
           />
         </div>
       </div>

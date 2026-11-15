@@ -204,7 +204,7 @@
   place-items: center;
   padding: 24px;
   background: rgba(2, 8, 14, 0.55);
-  backdrop-filter: blur(3px);
+  backdrop-filter: blur(1.5px);
   animation: fade-in 0.18s ease-out;
 }
 .modal {
@@ -335,8 +335,22 @@
   box-shadow: 0 0 0 1px var(--lamp) inset;
 }
 .choice-name {
+  display: inline-block;
   font-weight: 600;
-  text-transform: capitalize;
+}
+.choice-name::first-letter {
+  text-transform: uppercase;
+}
+.choice-card:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+  border-style: dashed;
+}
+.choice-why {
+  display: block;
+  font-size: 11.5px;
+  color: var(--ink-dim);
+  font-weight: 400;
 }
 .choice-cost {
   font: 700 15px / 1 var(--font-display);
@@ -427,8 +441,23 @@
   background: rgba(255, 255, 255, 0.07);
 }
 .unit-fresh {
+  position: relative;
   border-color: rgba(255, 210, 122, 0.45);
   background: rgba(255, 210, 122, 0.08);
+}
+.unit-fresh::after {
+  content: "new";
+  position: absolute;
+  top: -8px;
+  right: -6px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--lamp-hot);
+  color: #1b1204;
+  font: 700 8.5px / 1.2 var(--font-text);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  pointer-events: none;
 }
 .unit-selected,
 .unit-picked {
@@ -526,6 +555,8 @@
 .cargo-show {
   display: flex;
   justify-content: center;
+  align-items: center;
+  gap: 16px;
   padding: 10px;
   border-radius: 12px;
   background: rgba(0, 0, 0, 0.2);
@@ -621,4 +652,43 @@ fieldset.choice-row {
   padding: 0;
   border: 0;
   min-width: 0;
+}
+
+.free-tag {
+  margin-left: 6px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--line-strong);
+  font-size: 9.5px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-dim);
+}
+
+.card-worth {
+  font-size: 12.5px;
+  color: var(--ink-dim);
+}
+.card-worth strong {
+  color: var(--lamp-hot);
+  font: 700 15px / 1 var(--font-display);
+}
+.btn-outline {
+  border: 1px solid var(--lamp);
+  background: rgba(255, 181, 71, 0.06);
+  color: var(--lamp-hot);
+}
+.btn-outline:hover:not(:disabled) {
+  background: rgba(255, 181, 71, 0.14);
+}
+
+.bank-row {
+  margin: 0 0 12px;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+.bank-row .choice-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
 }

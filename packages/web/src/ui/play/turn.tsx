@@ -194,11 +194,18 @@ function ProduceComposer({ moves, me }: { moves: TurnMoves; me: PublicPlayer }) 
           No room or no supply: this Produce makes nothing but still costs the wage.
         </p>
       ) : null}
+      <Summary
+        rows={[
+          ["Wage", `$${p.wage}`],
+          ["New containers", String(p.count)],
+          ["Factory storage", `${B.plural(p.factorySpace, "free space")} (2 per factory)`],
+        ]}
+      />
       <ArrangeLots
         units={units}
         prices={FACTORY_LOT_PRICES}
         onChange={setUnits}
-        label="Factory prices"
+        label="Factory prices (new containers are marked)"
       />
     </Shell>
   );
@@ -373,6 +380,7 @@ function SailComposer({ moves, initial }: { moves: TurnMoves; initial?: Dest }) 
   const [load, setLoad] = useState<ColorCounts>(emptyCounts());
   const s = moves.sail;
   const cargo = sumCounts(view.players[me]?.ship.cargo ?? emptyCounts());
+  const atSea = view.players[me]?.ship.location === "ocean";
   const built: B.Built =
     dest === null
       ? { ok: false, reason: "Choose a destination." }
@@ -431,11 +439,19 @@ function SailComposer({ moves, initial }: { moves: TurnMoves; initial?: Dest }) 
             <span className="choice-name">{name(d)}</span>
           </button>
         ))}
+        {atSea && !targets.includes("island") ? (
+          <button type="button" className="choice-card" disabled data-testid="sail-island-off">
+            <span>
+              <span className="choice-name">Container Island</span>
+              <span className="choice-why">Load cargo first</span>
+            </span>
+          </button>
+        ) : null}
       </fieldset>
       {dest === "island" ? (
         <p className="hint">
-          Your {B.plural(cargo, "container")} go up for a sealed-bid auction among the other
-          players; your turn ends when it is settled.
+          Your {B.plural(cargo, "container")} {cargo === 1 ? "goes" : "go"} up for a sealed-bid
+          auction among the other players; your turn ends when it is settled.
         </p>
       ) : null}
       {dest === "bank" && s?.bank ? (
@@ -580,37 +596,45 @@ function CallBankComposer({ moves, initial }: { moves: TurnMoves; initial?: stri
       label={lot?.lotKind === "cash" ? `Bid ${B.plural(tileCount, "container")}` : `Bid $${cash}`}
       wide
     >
-      <fieldset className="choice-row">
-        <legend className="sr-only">Bank lot</legend>
-        {cb.lots.map((l) => (
-          <button
-            key={lotKey(l)}
-            type="button"
-            className={`choice-card bank-choice${lotKey(l) === key ? " choice-on" : ""}`}
-            aria-pressed={lotKey(l) === key}
-            data-testid={`bank-lot-${lotKey(l)}`}
-            onClick={() => {
-              setKey(lotKey(l));
-              setCash(l.minBid);
-              setTile(B.emptyTile());
-            }}
-          >
-            <span className="choice-name">
-              {l.lotKind === "container" ? "Containers" : "Cash"} lot {lotName(l.lot)}
-            </span>
-            {l.lotKind === "container" ? (
-              <BoxPile counts={l.containers} size={12} />
-            ) : (
-              <span className="choice-cost">${l.cash}</span>
-            )}
-            <span className="choice-meta">
-              {l.holder === null
-                ? `open · min ${l.lotKind === "container" ? `$${l.minBid}` : B.plural(l.minBid, "container")}`
-                : `${nameOf(l.holder)} holds ${l.lotKind === "container" ? `$${l.currentBid}` : B.plural(l.currentBid ?? 0, "container")}`}
-            </span>
-          </button>
-        ))}
-      </fieldset>
+      {(["container", "cash"] as const).map((kind) => (
+        <fieldset key={kind} className="bank-row">
+          <legend className="arrange-label">
+            {kind === "container"
+              ? "Container lots: bid cash, win the containers"
+              : "Cash lots: bid containers, win the cash"}
+          </legend>
+          <div className="choice-row">
+            {cb.lots
+              .filter((l) => l.lotKind === kind)
+              .map((l) => (
+                <button
+                  key={lotKey(l)}
+                  type="button"
+                  className={`choice-card bank-choice${lotKey(l) === key ? " choice-on" : ""}`}
+                  aria-pressed={lotKey(l) === key}
+                  data-testid={`bank-lot-${lotKey(l)}`}
+                  onClick={() => {
+                    setKey(lotKey(l));
+                    setCash(l.minBid);
+                    setTile(B.emptyTile());
+                  }}
+                >
+                  <span className="choice-name">Lot {lotName(l.lot)}</span>
+                  {l.lotKind === "container" ? (
+                    <BoxPile counts={l.containers} size={12} />
+                  ) : (
+                    <span className="choice-cost">${l.cash}</span>
+                  )}
+                  <span className="choice-meta">
+                    {l.holder === null
+                      ? `open · min ${l.lotKind === "container" ? `$${l.minBid}` : B.plural(l.minBid, "container")}`
+                      : `${nameOf(l.holder)} holds ${l.lotKind === "container" ? `$${l.currentBid}` : B.plural(l.currentBid ?? 0, "container")}`}
+                  </span>
+                </button>
+              ))}
+          </div>
+        </fieldset>
+      ))}
       {lot?.lotKind === "container" ? (
         <>
           <div className="arrange-label">Cash bid (at least ${lot.minBid})</div>

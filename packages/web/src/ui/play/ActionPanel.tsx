@@ -121,9 +121,6 @@ function TurnActions({ decision }: { decision: Extract<OpenDecision, { kind: "tu
   if (!mine) return null;
   const m = decision.moves;
   const actions = actionsFor(m, mine, nameOf);
-  const loanBits: string[] = [];
-  if (m.takeLoan) loanBits.push("take");
-  if (m.repayLoan) loanBits.push("repay");
   return (
     <div className="actions-wrap">
       <div className="actions-head">
@@ -148,7 +145,14 @@ function TurnActions({ decision }: { decision: Extract<OpenDecision, { kind: "tu
           data-testid="action-loan"
           title="Free action"
         >
-          Loans{loanBits.length ? ` (${loanBits.join(" / ")})` : ""}
+          {m.takeLoan && m.repayLoan
+            ? "Loans: take or repay"
+            : m.takeLoan
+              ? "Take a loan"
+              : m.repayLoan
+                ? "Repay a loan"
+                : "Loans"}
+          <span className="free-tag">free</span>
         </button>
         <button
           type="button"

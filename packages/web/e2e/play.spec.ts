@@ -114,7 +114,7 @@ test("a human plays every kind of move through the controls", async ({ page }) =
     if (
       !done.has("loan") &&
       (await enabled(page, "action-loan")) &&
-      (await page.getByTestId("action-loan").textContent())?.includes("take")
+      /take/i.test((await page.getByTestId("action-loan").textContent()) ?? "")
     ) {
       await page.getByTestId("action-loan").click();
       await submit(page, page.getByTestId("take-loan"));
