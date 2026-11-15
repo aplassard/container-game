@@ -49,7 +49,7 @@ export function Modal({
         aria-modal="true"
         aria-labelledby={`${id}-t`}
         ref={ref}
-        data-testid={testId ?? "composer"}
+        data-testid="composer"
       >
         <header className="modal-head">
           <div>
@@ -64,7 +64,9 @@ export function Modal({
             </button>
           ) : null}
         </header>
-        <div className="modal-body">{children}</div>
+        <div className="modal-body" data-testid={testId ?? "composer-body"}>
+          {children}
+        </div>
         {error ? (
           <div className="modal-error" role="alert" data-testid="composer-error">
             {error}
@@ -97,6 +99,7 @@ export function Confirm({
         className="btn btn-primary"
         disabled={!built.ok || busy}
         data-testid={testId ?? "confirm"}
+        data-decision={decisionId}
         onClick={() => {
           if (built.ok) void send(decisionId, built.choice);
         }}

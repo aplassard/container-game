@@ -2,7 +2,7 @@
 // pricing, factory purchase, sail to a harbor and buy, sail to Container Island, bid in someone
 // else's auction, decide as the seller, take a loan and call the Bank. Bots play the other seats.
 
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 
 type Goal =
   | "loan"
@@ -14,6 +14,9 @@ type Goal =
   | "bid"
   | "seller"
   | "callBank";
+
+// A fixed seed whose game lets the script reach every goal quickly (see the seed scan in the PR).
+const SEED = process.env.E2E_SEED ?? "5";
 
 const ALL: Goal[] = [
   "loan",
@@ -35,11 +38,19 @@ async function shipLocation(page: Page): Promise<string> {
   return (await page.getByTestId("ship-0").getAttribute("data-location")) ?? "";
 }
 
-async function confirmAndClose(page: Page, testId = "confirm"): Promise<void> {
-  const button = page.getByTestId("composer").getByTestId(testId);
+/**
+ * Clicks a submit button and waits until its decision is resolved (the next decision may open a
+ * new dialog at once, so "the dialog closed" is not the signal).
+ */
+async function submit(page: Page, button: Locator): Promise<void> {
   await expect(button).toBeEnabled();
+  const id = await button.getAttribute("data-decision");
   await button.click();
-  await expect(page.getByTestId("composer")).toBeHidden({ timeout: 10_000 });
+  await expect(page.locator(`[data-decision="${id}"]`)).toHaveCount(0, { timeout: 10_000 });
+}
+
+async function confirmAndClose(page: Page, testId = "confirm"): Promise<void> {
+  await submit(page, page.getByTestId("composer").getByTestId(testId));
 }
 
 async function enabled(page: Page, testId: string): Promise<boolean> {
@@ -48,13 +59,13 @@ async function enabled(page: Page, testId: string): Promise<boolean> {
 }
 
 test("a human plays every kind of move through the controls", async ({ page }) => {
-  test.setTimeout(240_000);
+  test.setTimeout(90_000);
   const errors: string[] = [];
   page.on("console", (m) => {
     if (m.type() === "error") errors.push(m.text());
   });
   page.on("pageerror", (e) => errors.push(String(e)));
-  await page.goto("./?demo=1&seed=5&players=3&length=extended&speed=fast");
+  await page.goto(`./?demo=1&seed=${SEED}&players=3&length=short&speed=turbo`);
   await expect(page.getByTestId("sea-map")).toBeVisible();
 
   const done = new Set<Goal>();
@@ -67,7 +78,7 @@ test("a human plays every kind of move through the controls", async ({ page }) =
     const composer = page.getByTestId("composer");
     const actions = page.getByTestId("actions");
     const openDecision = page.getByTestId("open-decision");
-    await expect(composer.or(actions).or(openDecision)).toBeVisible({ timeout: 60_000 });
+    await expect(composer.or(actions).or(openDecision).first()).toBeVisible({ timeout: 60_000 });
 
     if (!(await composer.isVisible()) && (await openDecision.isVisible())) {
       // The composer may open by itself at the same moment.
@@ -78,15 +89,13 @@ test("a human plays every kind of move through the controls", async ({ page }) =
       if (await page.getByTestId("bid-composer").isVisible()) {
         const max = Number(await page.getByTestId("bid-amount-input").getAttribute("max"));
         await page.getByTestId("bid-amount-input").fill(String(Math.min(3, max)));
-        await page.getByTestId("seal-bid").click();
-        await expect(composer).toBeHidden();
+        await submit(page, page.getByTestId("seal-bid"));
         log("bid");
       } else if (await page.getByTestId("seller-composer").isVisible()) {
         const winner = page.locator('[data-testid^="winner-"]').first();
         if (await winner.count()) await winner.click();
         const before = (await page.getByTestId("your-cash").getAttribute("data-value")) ?? "0";
-        await page.getByTestId("seller-accept").click();
-        await expect(composer).toBeHidden();
+        await submit(page, page.getByTestId("seller-accept"));
         // Selling earns the price twice (the winner's bid plus the subsidy).
         await expect(page.getByTestId("your-cash"))
           .not.toHaveAttribute("data-value", before, { timeout: 10_000 })
@@ -94,8 +103,7 @@ test("a human plays every kind of move through the controls", async ({ page }) =
         log("seller");
       } else {
         // Bank decisions (re-placement, payment order, seizure): the shown default is fine.
-        await composer.locator(".modal-foot .btn-primary").click();
-        await expect(composer).toBeHidden();
+        await submit(page, composer.locator(".modal-foot .btn-primary"));
       }
       continue;
     }
@@ -109,15 +117,13 @@ test("a human plays every kind of move through the controls", async ({ page }) =
       (await page.getByTestId("action-loan").textContent())?.includes("take")
     ) {
       await page.getByTestId("action-loan").click();
-      await page.getByTestId("take-loan").click();
-      await expect(composer).toBeHidden();
+      await submit(page, page.getByTestId("take-loan"));
       await expect(page.getByTestId("board-0").locator(".loan-card")).toHaveCount(1);
       log("loan");
       continue;
     }
     if (noActions) {
-      await page.getByTestId("end-turn").click();
-      await expect(actions).toBeHidden({ timeout: 10_000 });
+      await submit(page, page.getByTestId("end-turn"));
       continue;
     }
     if (!done.has("build") && (await enabled(page, "action-build"))) {
@@ -223,8 +229,7 @@ test("a human plays every kind of move through the controls", async ({ page }) =
       await confirmAndClose(page);
       continue;
     }
-    await page.getByTestId("end-turn").click();
-    await expect(actions).toBeHidden({ timeout: 10_000 });
+    await submit(page, page.getByTestId("end-turn"));
   }
 
   expect([...done].sort()).toEqual([...ALL].sort());

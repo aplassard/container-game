@@ -156,6 +156,7 @@ function TurnActions({ decision }: { decision: Extract<OpenDecision, { kind: "tu
           disabled={busy}
           onClick={() => void send(decision.id, { kind: "endTurn" })}
           data-testid="end-turn"
+          data-decision={decision.id}
         >
           End turn
         </button>
