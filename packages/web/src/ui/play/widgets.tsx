@@ -115,7 +115,13 @@ export function Confirm({
   /** The less likely of two options: outlined instead of filled. */
   secondary?: boolean;
 }) {
-  const { send, busy } = usePlay();
+  const { send, busy, clearError } = usePlay();
+  const key = built.ok ? JSON.stringify(built.choice) : built.reason;
+  const firstKey = useRef(key);
+  useEffect(() => {
+    // A rejection is about the choice that was sent: clear it once the selection changes.
+    if (key !== firstKey.current) clearError();
+  }, [key, clearError]);
   return (
     <div className="confirm">
       {!built.ok ? <span className="confirm-why">{built.reason}</span> : null}
@@ -326,6 +332,8 @@ export function AmountInput({
 }) {
   const clamp = (n: number) => Math.max(min, Math.min(max, Math.round(n)));
   const id = useId();
+  // What is being typed: committed when it is a number in range, clamped on blur.
+  const [text, setText] = useState<string | null>(null);
   return (
     <div className="amount" data-testid={testId}>
       <div className="amount-row">
@@ -346,8 +354,17 @@ export function AmountInput({
             inputMode="numeric"
             min={min}
             max={max}
-            value={value}
-            onChange={(e) => onChange(clamp(Number(e.currentTarget.value) || 0))}
+            value={text ?? String(value)}
+            onChange={(e) => {
+              const raw = e.currentTarget.value;
+              setText(raw);
+              const n = Number(raw);
+              if (raw !== "" && Number.isInteger(n) && n >= min && n <= max) onChange(n);
+            }}
+            onBlur={() => {
+              if (text !== null) onChange(clamp(Number(text) || 0));
+              setText(null);
+            }}
             data-testid={`${testId}-input`}
           />
         </label>

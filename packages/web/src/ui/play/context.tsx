@@ -25,6 +25,7 @@ export interface Play {
   open(c: Composer): void;
   close(): void;
   clearNotice(): void;
+  clearError(): void;
   /** "Auto-pass my turns": the default is submitted for each of the human's decisions. */
   autoPass: boolean;
   setAutoPass(on: boolean): void;
@@ -45,6 +46,7 @@ export function PlayProvider({ session, children }: { session: GameSession; chil
     if (on) setComposer(null);
   }, []);
 
+  const clearError = useCallback(() => setError(null), []);
   const send = useCallback(
     async (decisionId: number, choice: Choice): Promise<boolean> => {
       setBusy(true);
@@ -60,6 +62,12 @@ export function PlayProvider({ session, children }: { session: GameSession; chil
             return false;
           case "already_resolved":
             setComposer(null);
+            // After a retry this is usually our own first attempt that went through.
+            if (
+              result.resolution.by === "player" &&
+              JSON.stringify(result.resolution.choice) === JSON.stringify(choice)
+            )
+              return true;
             setNotice(
               result.resolution.by === "timeout"
                 ? "Too late: the time for that decision ran out and the default was applied."
@@ -100,11 +108,12 @@ export function PlayProvider({ session, children }: { session: GameSession; chil
         setComposer(null);
       },
       clearNotice: () => setNotice(null),
+      clearError,
       autoPass,
       setAutoPass,
       send,
     }),
-    [busy, error, notice, composer, send, autoPass, setAutoPass],
+    [busy, error, notice, composer, send, autoPass, setAutoPass, clearError],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

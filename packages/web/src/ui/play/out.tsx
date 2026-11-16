@@ -122,6 +122,12 @@ function CardWorth({ counts }: { counts: ColorCounts }) {
   );
 }
 
+/** "A", "A and B", "A, B and C". */
+function listText(names: readonly string[]): string {
+  if (names.length <= 1) return names[0] ?? "";
+  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+}
+
 function SellerComposer({ id, moves }: { id: number; moves: SellerMoves }) {
   const { nameOf } = useGame();
   const { close } = usePlay();
@@ -130,7 +136,7 @@ function SellerComposer({ id, moves }: { id: number; moves: SellerMoves }) {
   );
   const accept = B.sellerAccept(moves, winner);
   const buyout = B.sellerBuyout(moves);
-  const top = moves.finalists.map(nameOf).join(" and ");
+  const top = listText(moves.finalists.map(nameOf));
   return (
     <Modal
       title="Your delivery: sell or keep?"
