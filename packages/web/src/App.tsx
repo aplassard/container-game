@@ -3,6 +3,7 @@ import { type ReactNode, useEffect, useMemo, useState, useSyncExternalStore } fr
 import type { LocalClient } from "./local/local-client.js";
 import type { GameSession } from "./store/session.js";
 import { Animator } from "./ui/Animator.js";
+import { AuctionStage } from "./ui/AuctionStage.js";
 import { Ceremony } from "./ui/Ceremony.js";
 import { GameProvider, makeGameInfo } from "./ui/context.js";
 import { DemoControls } from "./ui/DemoControls.js";
@@ -96,7 +97,9 @@ export function App({ session, demo }: { session: GameSession; demo?: LocalClien
                 <PlayerBoard key={p.id} player={p} size="compact" />
               ))}
             </div>
-            <SeaMap />
+            <SeaMap>
+              <AuctionStage events={state.events} />
+            </SeaMap>
             {mine ? (
               <div className="my-board">
                 <PlayerBoard player={mine} size="full" />

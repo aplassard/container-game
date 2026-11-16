@@ -3,7 +3,7 @@
 // between places by CSS transitions on their position.
 
 import type { BankAuction, Color, ColorCounts, PublicPlayer } from "@container/engine";
-import type { CSSProperties } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import { COLORS, sumCounts, totals } from "../game/counts.js";
 import { lotName, poss } from "../game/describe.js";
 import { Box, BoxPile } from "./Box.js";
@@ -307,7 +307,7 @@ function SailHotspots() {
   );
 }
 
-export function SeaMap() {
+export function SeaMap({ children }: { children?: ReactNode }) {
   const { view } = useGame();
   return (
     <div className="sea-wrap">
@@ -323,6 +323,7 @@ export function SeaMap() {
           <Ship key={p.id} player={p} players={view.players} />
         ))}
         <SailHotspots />
+        {children}
       </div>
     </div>
   );

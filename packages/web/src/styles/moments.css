@@ -348,3 +348,230 @@
     display: none;
   }
 }
+
+/* ---------- delivery auction stage (over the sea map) ---------- */
+.stage {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 8;
+  width: min(62%, 560px);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px 12px;
+  border-radius: 14px;
+  background: linear-gradient(180deg, rgba(16, 40, 62, 0.95), rgba(8, 22, 36, 0.96));
+  border: 1px solid rgba(255, 181, 71, 0.35);
+  box-shadow:
+    0 24px 60px -16px rgba(0, 0, 0, 0.85),
+    0 0 0 1px rgba(0, 0, 0, 0.4);
+  animation: stage-in 0.45s var(--ease);
+}
+@keyframes stage-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -46%) scale(0.97);
+  }
+}
+.stage-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.stage-phase {
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--lamp-soft);
+  color: var(--lamp-hot);
+  font: 700 12px / 1 var(--font-display);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+.stage-hide {
+  margin-left: auto;
+}
+.stage-cargo {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.22);
+}
+.stage-seller {
+  font: 600 13px / 1.2 var(--font-display);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-dim);
+}
+.stage-worth {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--ink-faint);
+}
+.envs {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  justify-content: center;
+  gap: 12px;
+}
+.env {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  width: 92px;
+}
+.env-card {
+  position: relative;
+  width: 84px;
+  height: 56px;
+  perspective: 600px;
+}
+.env-back,
+.env-front {
+  position: absolute;
+  inset: 0;
+  border-radius: 6px;
+  backface-visibility: hidden;
+  transition: transform 0.7s var(--ease);
+}
+.env-back {
+  background: linear-gradient(180deg, #efe3c6, #d9c79f);
+  border: 1px dashed rgba(23, 34, 46, 0.35);
+  opacity: 0.45;
+}
+.env-sealed .env-back,
+.env-open .env-back {
+  opacity: 1;
+  border-style: solid;
+}
+.env-flap {
+  position: absolute;
+  inset: 0 0 45%;
+  background:
+    linear-gradient(160deg, transparent 49%, rgba(23, 34, 46, 0.22) 50%, transparent 51%),
+    linear-gradient(200deg, transparent 49%, rgba(23, 34, 46, 0.22) 50%, transparent 51%);
+}
+.env-seal {
+  position: absolute;
+  left: 50%;
+  top: 46%;
+  width: 16px;
+  height: 16px;
+  margin: -8px 0 0 -8px;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle at 35% 30%,
+    color-mix(in srgb, var(--pc), #fff 35%),
+    var(--pc)
+  );
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.5);
+  transform: scale(0);
+  transition: transform 0.35s var(--ease);
+}
+.env-sealed .env-seal,
+.env-open .env-seal {
+  transform: scale(1);
+}
+.env-front {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  background: #f4ead2;
+  color: #17222e;
+  border-top: 3px solid var(--pc);
+  transform: rotateY(180deg);
+}
+.env-open .env-back {
+  transform: rotateY(-180deg);
+}
+.env-open .env-front {
+  transform: rotateY(0deg);
+}
+.env-amount {
+  font: 800 24px / 1 var(--font-display);
+}
+.env-runoff {
+  font: 700 11px / 1.2 var(--font-display);
+  color: rgba(23, 34, 46, 0.7);
+}
+.env-top .env-front {
+  box-shadow:
+    0 0 0 2px var(--lamp),
+    0 0 18px rgba(255, 181, 71, 0.55);
+}
+.env-name {
+  font: 700 12px / 1 var(--font-display);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--pc);
+}
+.env-state {
+  min-height: 1em;
+  font-size: 11px;
+  color: var(--ink-faint);
+}
+.stage-note,
+.stage-result {
+  position: relative;
+  margin: 0;
+  text-align: center;
+  font-size: 13px;
+  color: var(--ink-dim);
+}
+.stage-result {
+  color: var(--ink);
+  font-size: 14px;
+}
+.stage-result strong {
+  color: var(--lamp-hot);
+}
+.stage-coins {
+  position: absolute;
+  inset: -40px 0 0;
+  pointer-events: none;
+}
+.stage-coin {
+  position: absolute;
+  bottom: 0;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #ffe3a1, #e7a73c 55%, #a86f1d);
+  animation: coin-fly 1.2s var(--ease) both;
+}
+@keyframes coin-fly {
+  from {
+    opacity: 0;
+    transform: translateY(30px) scale(0.6);
+  }
+  40% {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-40px) scale(1);
+  }
+}
+.stage-pill {
+  position: absolute;
+  left: 50%;
+  top: 12px;
+  transform: translateX(-50%);
+  z-index: 8;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 181, 71, 0.45);
+  background: rgba(8, 22, 36, 0.92);
+  color: var(--lamp-hot);
+  font: 600 12px / 1 var(--font-display);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
