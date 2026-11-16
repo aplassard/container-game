@@ -303,7 +303,7 @@ describe("fallback and deadline logic", () => {
     );
     const brain = new TestBrain(async () => ({ status: "done" }));
     loop.attach(brain);
-    await runUntil(loop, () => s.resolutions.has(id));
+    await runUntil(loop, () => loop.records.length >= 1);
     expect(brain.asked).toEqual([]);
     expect(s.resolutions.get(id)).toMatchObject({ by: "player", choice: { kind: "endTurn" } });
     expect(loop.records[0]).toMatchObject({ decisionId: id, by: "fallback", attempts: 0 });
@@ -350,7 +350,7 @@ describe("fallback and deadline logic", () => {
         return { status: "unanswered", reason: "model_error" };
       });
       loop.attach(brain);
-      await runUntil(loop, () => s.resolutions.has(id));
+      await runUntil(loop, () => loop.records.length >= 1);
       // The model was asked, with about deadline - margin = 20 s to think, whatever the skew.
       expect(brain.asked).toEqual([id]);
       expect(timeout).toBeGreaterThan(17_000);
