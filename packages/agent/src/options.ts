@@ -968,7 +968,8 @@ export function buildMenu(view: PlayerView, decision: OwnDecision): Menu {
 
 /** Expands a model's pick, with a helpful reason when it does not name a valid option. */
 export function expandPick(menu: Menu, optionId: unknown, params: unknown): Expansion {
-  const id = typeof optionId === "string" ? optionId.trim() : "";
+  // Small models sometimes wrap the id in quotes or backticks.
+  const id = typeof optionId === "string" ? optionId.trim().replace(/^["'`]+|["'`]+$/g, "") : "";
   let option = menu.options.find((o) => o.id === id);
   let extra: Params = {};
   // "<option>-<colour>" for an option that takes a colour (e.g. buy-P2-blue when only buy-P2 is
