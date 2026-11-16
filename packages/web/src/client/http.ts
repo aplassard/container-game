@@ -140,7 +140,7 @@ export class HttpClient implements GameClient {
         throw error;
       }
     }
-    if (!response) return { status: "error", message: failure };
+    if (!response) return { status: "error", message: failure, unconfirmed: true };
     let body: unknown = null;
     try {
       body = (await response.json()) as unknown;

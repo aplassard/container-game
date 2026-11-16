@@ -146,7 +146,11 @@ export class GameSession {
       this.dispatch({ type: "status", status: "auth", error: "unauthorized" });
       return result;
     }
-    if (result.status === "already_resolved" || result.status === "not_owner") {
+    if (
+      result.status === "already_resolved" ||
+      result.status === "not_owner" ||
+      (result.status === "error" && result.unconfirmed)
+    ) {
       // The decision is gone (resolved by a deadline, or never ours): show the current state.
       const signal = this.controller?.signal ?? new AbortController().signal;
       try {

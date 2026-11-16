@@ -219,3 +219,28 @@ describe("the seizure dialog", () => {
     session.stop();
   });
 });
+
+describe("an unconfirmed choice", () => {
+  it("says it is checking and refreshes the state instead of claiming it was not sent", async () => {
+    const { client, session } = await humanTurn(5);
+    let states = 0;
+    const realState = client.getState.bind(client);
+    client.getState = async () => {
+      states++;
+      return realState();
+    };
+    client.submit = async () => ({
+      status: "error",
+      message: "Cannot reach the game server.",
+      unconfirmed: true,
+    });
+    const before = states;
+    fireEvent.click(screen.getByTestId("action-build"));
+    fireEvent.click(within(screen.getByRole("dialog")).getByTestId("confirm"));
+    await flush(80);
+    expect(screen.getByTestId("composer-error").textContent).toMatch(/could not confirm/);
+    expect(screen.getByTestId("composer-error").textContent).not.toMatch(/was not sent/);
+    expect(states).toBeGreaterThan(before);
+    session.stop();
+  });
+});
