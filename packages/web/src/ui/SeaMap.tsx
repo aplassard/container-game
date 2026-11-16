@@ -236,7 +236,10 @@ function Berths() {
             style={style}
             data-anchor={`berth:${p.id}`}
           >
-            {p.id === me ? "Your harbor" : `${poss(nameOf(p.id))} harbor`}
+            <span className="berth-full">
+              {p.id === me ? "Your harbor" : `${poss(nameOf(p.id))} harbor`}
+            </span>
+            <span className="berth-short">{p.id === me ? "You" : nameOf(p.id)}</span>
           </div>
         );
       })}

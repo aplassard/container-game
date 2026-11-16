@@ -1472,3 +1472,33 @@ fieldset.seg-group {
     opacity: 0.45;
   }
 }
+
+/* Harbor names: just the owner's name when the berths get narrow. */
+.berth-short {
+  display: none;
+}
+@container (max-width: 820px) {
+  .players-5 .berth-full,
+  .players-4 .berth-full {
+    display: none;
+  }
+  .players-5 .berth-short,
+  .players-4 .berth-short {
+    display: inline;
+  }
+}
+@media (max-width: 1100px) {
+  /* Five players on a narrow screen: factory and harbor lots on two rows. */
+  .players-5 .board-compact .districts {
+    grid-template-columns: 1fr;
+    gap: 3px;
+  }
+}
+/* Large screens: everything grows with the window. */
+@media (min-width: 2200px) {
+  .app {
+    zoom: 1.35;
+    height: calc(100vh / 1.35);
+    min-height: 0;
+  }
+}
