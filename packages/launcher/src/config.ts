@@ -76,7 +76,7 @@ export class UsageError extends Error {
 export const USAGE = `Usage: npm start -- [options]
 
 Starts one game of Container: the game server, one process per computer player, and prints the
-link for you (seat 0) to open in your browser.
+link for you to open in your browser.
 
   --players <3|4|5>          players including you (default 3)
   --length <short|standard|extended>

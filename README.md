@@ -17,7 +17,7 @@ npm start                       # builds what is missing, then starts a 3-player
 
 `npm start` builds the packages if their output is missing or older than their sources, starts the
 game server and one process per computer player, and prints a link such as
-`http://127.0.0.1:4173/#token=…`. Open it in your browser: you are seat 1. The link carries your
+`http://127.0.0.1:4173/#token=…`. Open it in your browser to play. The link carries your
 seat's key (in the URL fragment, which never reaches the server's logs), so keep it to yourself.
 Nothing is opened for you unless you pass `--open`.
 

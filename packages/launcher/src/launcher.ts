@@ -210,7 +210,7 @@ async function play(
   if (!human) throw new UsageError("the game has no seats");
   const agents = game.seats.slice(1);
   const nameOf = new Map<string, string>([["server", "server"]]);
-  for (const s of agents) nameOf.set(`agent-${s.seat}`, `${s.name} (seat ${s.seat + 1})`);
+  for (const s of agents) nameOf.set(`agent-${s.seat}`, `${s.name} (agent-${s.seat})`);
 
   let stopping = false;
   const runFile = join(dir, RUN_FILE);
@@ -336,7 +336,7 @@ async function play(
     "",
     "  ┌─ Container ─────────────────────────────────────────────",
     `  │  ${options.resume ? "Resumed" : "New game"}: ${game.config.players} players, ${game.config.length} length`,
-    `  │  You:        ${human.name} (seat 1)`,
+    `  │  You:        ${human.name}`,
     `  │  Opponents:  ${agents.map((s) => s.name).join(", ")}`,
     `  │              ${live ? "played by the language model" : "SCRIPTED STAND-INS (not the language model)"}; ${seconds(game.deadlines.agentMs)} per move`,
     `  │  Data:       ${where}`,
@@ -380,7 +380,7 @@ async function play(
         if (scores) {
           const ranked = [...scores.players].sort((a, b) => b.total - a.total);
           for (const p of ranked) {
-            const name = game.seats[p.player]?.name ?? `seat ${p.player + 1}`;
+            const name = game.seats[p.player]?.name ?? `seat ${p.player}`;
             const crown = scores.winners.includes(p.player) ? "  <- winner" : "";
             io.out(`    ${name.padEnd(16)} ${String(p.total).padStart(4)}${crown}`);
           }

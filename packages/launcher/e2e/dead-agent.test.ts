@@ -41,7 +41,7 @@ it("finishes the game through deadlines when an agent is left down", async () =>
         if (steps !== KILL_AT) return;
         process.kill(pid, "SIGKILL");
         killedAt = Date.now();
-        await launcher.waitFor(/Dockside Dora \(seat 3\) keeps crashing; left down/);
+        await launcher.waitFor(/Dockside Dora \(agent-2\) keeps crashing; left down/);
         await sleep(300);
         expect(launcher.run()?.children["agent-2"]).toBeUndefined();
         expect(alive(pid)).toBe(false);
@@ -50,7 +50,7 @@ it("finishes the game through deadlines when an agent is left down", async () =>
     expect(killedAt).toBeGreaterThan(0);
     expect(result.state.phase).toBe("finished");
     await launcher.waitFor(/game finished/);
-    expect(launcher.out).not.toMatch(/Dockside Dora \(seat 3\) restarted/);
+    expect(launcher.out).not.toMatch(/Dockside Dora \(agent-2\) restarted/);
     expect(await launcher.stop()).toBe(0);
 
     const db = checkGameDb(launcher.dir, game);
@@ -77,7 +77,7 @@ it("finishes the game through deadlines when an agent is left down", async () =>
       db.rows.filter((r) => r.owner === 1 && r.resolved_by === "player").length,
     ).toBeGreaterThan(5);
     console.log(
-      `dead agent: ${db.decisions} decisions; seat 3: ${timedOut.length} timeouts (${[...kinds].join(", ")}), ${byPlayer.length} before the kill; ${Date.now() - killedAt} ms`,
+      `dead agent: ${db.decisions} decisions; seat 2: ${timedOut.length} timeouts (${[...kinds].join(", ")}), ${byPlayer.length} before the kill; ${Date.now() - killedAt} ms`,
     );
   } catch (error) {
     console.log(launcher.out.slice(-4000));

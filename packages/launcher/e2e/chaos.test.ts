@@ -67,7 +67,7 @@ it("survives repeated SIGKILLs of agents and the server", async () => {
     expect(kills.term).toBe(2);
     await launcher.waitFor(/game finished/);
     const serverRestarts = launcher.out.match(/server restarted/g)?.length ?? 0;
-    const agentRestarts = launcher.out.match(/\(seat \d\) restarted/g)?.length ?? 0;
+    const agentRestarts = launcher.out.match(/\(agent-\d\) restarted/g)?.length ?? 0;
     expect(serverRestarts).toBe(2);
     expect(agentRestarts).toBeGreaterThanOrEqual(kills.agent + kills.term - 2);
     expect(launcher.out.match(/stopped \(exit 0\); restarting/g)?.length ?? 0).toBe(2);
