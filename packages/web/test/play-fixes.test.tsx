@@ -198,3 +198,24 @@ describe("sealed envelopes", () => {
     r.unmount();
   });
 });
+
+describe("the seizure dialog", () => {
+  it("lists each set of containers once; the order is a second step", async () => {
+    const { fixtureClient } = await import("../src/local/fixtures.js");
+    const client = fixtureClient("seizure", 0);
+    if (!client) throw new Error("no seizure fixture");
+    client.close();
+    const session = new GameSession(client, { waitMs: 20 });
+    render(<App session={session} demo={client} />);
+    await flush(80);
+    const dialog = screen.getByRole("dialog");
+    const sets = [
+      ...dialog.querySelectorAll<HTMLElement>(
+        '[data-testid^="seizure-"]:not([data-testid^="seizure-order"]):not([data-testid="seizure-confirm"])',
+      ),
+    ].map((b) => b.getAttribute("aria-label"));
+    expect(sets.length).toBeGreaterThan(0);
+    expect(new Set(sets).size).toBe(sets.length);
+    session.stop();
+  });
+});

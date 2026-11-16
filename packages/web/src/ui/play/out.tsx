@@ -320,12 +320,22 @@ const LOCATION_TEXT = {
 function SeizureComposer({ id, moves }: { id: number; moves: SeizureMoves }) {
   const { nameOf } = useGame();
   const { close } = usePlay();
-  const [index, setIndex] = useState(0);
+  // Start on what a missed deadline would take.
+  const [index, setIndex] = useState(() =>
+    Math.max(
+      0,
+      moves.choices.findIndex((c) => JSON.stringify(c) === JSON.stringify(moves.default)),
+    ),
+  );
   const built = B.seizure(moves, index);
   // Options that take the same containers differ only in which Bank lot each one goes to.
   const groups: { key: string; indices: number[] }[] = [];
   moves.choices.forEach((c, i) => {
-    const key = JSON.stringify(c.containers);
+    // The same containers taken in another order are the same set: order is step 2.
+    const key = c.containers
+      .map((it, k) => `${moves.locations[k] ?? ""}:${JSON.stringify(it)}`)
+      .sort()
+      .join("|");
     const g = groups.find((x) => x.key === key);
     if (g) g.indices.push(i);
     else groups.push({ key, indices: [i] });
@@ -357,6 +367,12 @@ function SeizureComposer({ id, moves }: { id: number; moves: SeizureMoves }) {
               className={`choice-card${on ? " choice-on" : ""}`}
               aria-pressed={on}
               data-testid={`seizure-${g.indices[0]}`}
+              aria-label={c.containers
+                .map(
+                  (it, k) => `${it.color} from ${LOCATION_TEXT[moves.locations[k] ?? "factory"]}`,
+                )
+                .sort()
+                .join(", ")}
               onClick={() => setIndex(g.indices[0] ?? 0)}
             >
               {c.containers.map((it, k) => (
