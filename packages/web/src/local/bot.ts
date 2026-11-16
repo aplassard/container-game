@@ -24,7 +24,9 @@ import {
   buildFactory,
   buildWarehouse,
   callBankCash,
+  callBankContainers,
   deliveryBid,
+  emptyTile,
   factoryPurchase,
   harborPurchase,
   produce,
@@ -218,6 +220,34 @@ function turnMove(view: PlayerView, me: PublicPlayer, m: TurnMoves, rng: Rng): C
       return cargoValue(lot.containers, card) / 2 > lot.minBid
         ? callBankCash(m, lot, lot.minBid)
         : null;
+    },
+    () => {
+      // Now and then bid containers on a cash lot that is worth it (shows container bid tiles).
+      if (!m.callBank) return null;
+      const cb = m.callBank;
+      const fits = (l: (typeof cb.lots)[number]) =>
+        l.lotKind === "cash" && l.minBid <= cb.biddable.count && l.cash >= l.minBid;
+      // Outbidding a container bid is likelier than opening one.
+      const contested = cb.lots.find((l) => fits(l) && l.holder !== null && l.holder !== me.id);
+      const lot =
+        contested && rng.chance(45) ? contested : rng.chance(14) ? cb.lots.find(fits) : null;
+      if (lot?.lotKind !== "cash") return null;
+      const tile = emptyTile();
+      let left = Math.min(cb.biddable.count, lot.minBid + rng.int(2));
+      // One container per colour per lot, spreading the bid over colours.
+      for (const d of ["factory", "harbor"] as const) {
+        cb.biddable[d].forEach((counts, i) => {
+          for (const c of COLORS) {
+            const slot = tile[d][i];
+            if (left > 0 && counts[c] > 0 && slot) {
+              slot[c] += 1;
+              left -= 1;
+            }
+          }
+        });
+      }
+      const built = left === 0 ? callBankContainers(m, lot, tile) : null;
+      return built?.ok ? built : null;
     },
     () => {
       // Stale harbor prices: occasionally move everything one lot cheaper.

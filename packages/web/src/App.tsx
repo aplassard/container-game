@@ -1,8 +1,9 @@
 import type { PublicPlayer } from "@container/engine";
-import { type ReactNode, useEffect, useMemo, useSyncExternalStore } from "react";
+import { type ReactNode, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type { LocalClient } from "./local/local-client.js";
 import type { GameSession } from "./store/session.js";
 import { Animator } from "./ui/Animator.js";
+import { Ceremony } from "./ui/Ceremony.js";
 import { GameProvider, makeGameInfo } from "./ui/context.js";
 import { DemoControls } from "./ui/DemoControls.js";
 import { EventLog } from "./ui/EventLog.js";
@@ -44,6 +45,7 @@ export function App({ session, demo }: { session: GameSession; demo?: LocalClien
     () => (state.snapshot ? makeGameInfo(state.snapshot) : null),
     [state.snapshot],
   );
+  const [scoresOpen, setScoresOpen] = useState(true);
 
   if (state.status === "auth") {
     return (
@@ -108,6 +110,20 @@ export function App({ session, demo }: { session: GameSession; demo?: LocalClien
           </aside>
           <Animator batch={state.batch} snapshot={state.snapshot} />
           <ComposerHost />
+          {view.phase === "finished" ? (
+            scoresOpen ? (
+              <Ceremony scores={view.scores} onClose={() => setScoresOpen(false)} />
+            ) : (
+              <button
+                type="button"
+                className="btn btn-primary reopen-scoring"
+                onClick={() => setScoresOpen(true)}
+                data-testid="open-scoring"
+              >
+                Final scores
+              </button>
+            )
+          ) : null}
         </div>
       </PlayProvider>
     </GameProvider>

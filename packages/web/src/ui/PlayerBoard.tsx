@@ -109,6 +109,9 @@ export function PlayerBoard({ player, size }: { player: PublicPlayer; size: "ful
   const active = view.turn.activePlayer === player.id && view.phase === "playing";
   const style = { "--pc": colorOf(player.id) } as CSSProperties;
   const holding = sumCounts(player.holdingArea);
+  // Once the game is over the final scores reveal everyone's cash (pg. 18).
+  const revealed =
+    view.phase === "finished" ? (view.scores.players[player.id]?.cash ?? null) : null;
   return (
     <section
       className={`board board-${size}${active ? " board-active" : ""}${mine ? " board-mine" : ""}`}
@@ -124,9 +127,15 @@ export function PlayerBoard({ player, size }: { player: PublicPlayer; size: "ful
         <span
           className="board-cash"
           data-anchor={`cash:${player.id}`}
-          title={mine ? "Your cash" : "Cash is secret"}
+          title={mine ? "Your cash" : revealed !== null ? "Cash at the end" : "Cash is secret"}
         >
-          {mine ? `$${view.you.cash}` : <span className="cash-hidden">$ ?</span>}
+          {mine ? (
+            `$${view.you.cash}`
+          ) : revealed !== null ? (
+            `$${revealed}`
+          ) : (
+            <span className="cash-hidden">$ ?</span>
+          )}
         </span>
         <span
           className="loans"
