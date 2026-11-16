@@ -62,7 +62,10 @@ it("finishes the game through deadlines when an agent is left down", async () =>
     const timedOut = dead.filter((r) => r.resolved_by === "timeout");
     expect(timedOut.length).toBeGreaterThan(5);
     const kinds = new Set(timedOut.map((r) => r.kind));
+    // This seed gives the dead seat turns, delivery bids and a runoff, so no check below is vacuous.
     expect(kinds.has("turn")).toBe(true);
+    expect(kinds.has("deliveryBid")).toBe(true);
+    expect(kinds.has("runoffBid")).toBe(true);
     for (const r of timedOut) {
       const choice = JSON.parse(r.choice_json) as { kind: string; amount?: number };
       if (r.kind === "turn") expect(choice).toEqual({ kind: "endTurn" });
