@@ -122,7 +122,9 @@ describe("HttpClient", () => {
       TransportError,
     );
     expect(
-      await new HttpClient({ token: "x", fetch: down }).submit(1, { kind: "endTurn" }),
+      await new HttpClient({ token: "x", fetch: down, submitRetryMs: [0, 0] }).submit(1, {
+        kind: "endTurn",
+      }),
     ).toEqual({
       status: "error",
       message: "Cannot reach the game server.",
@@ -131,6 +133,37 @@ describe("HttpClient", () => {
     await expect(
       new HttpClient({ token: "x", fetch: failing }).getEvents(0, 0),
     ).rejects.toBeInstanceOf(TransportError);
+  });
+
+  it("re-sends a decision after a connection reset or a 503 while the server restarts", async () => {
+    let calls = 0;
+    const flaky: typeof fetch = async () => {
+      calls++;
+      if (calls === 1) throw new TypeError("fetch failed: ECONNRESET");
+      if (calls === 2) return json(503, { error: "restarting" });
+      if (calls === 3) throw new TypeError("fetch failed: ECONNREFUSED");
+      return json(200, { status: "accepted", seq: 9 });
+    };
+    const client = new HttpClient({ token: "x", fetch: flaky, submitRetryMs: [0, 0, 0, 0] });
+    expect(await client.submit(4, { kind: "endTurn" })).toEqual({ status: "accepted", seq: 9 });
+    expect(calls).toBe(4);
+  });
+
+  it("turns a refused token and malformed-request answers on submit into results", async () => {
+    const answer =
+      (status: number): typeof fetch =>
+      async () =>
+        json(status, { error: "x" });
+    const submit = (status: number) =>
+      new HttpClient({ token: "t", fetch: answer(status), submitRetryMs: [] }).submit(1, {
+        kind: "endTurn",
+      });
+    expect(await submit(401)).toEqual({ status: "auth" });
+    for (const status of [400, 413, 415, 500]) {
+      const r = await submit(status);
+      expect(r.status).toBe("error");
+      if (r.status === "error") expect(r.message).not.toMatch(/answered/);
+    }
   });
 
   it("prefixes a base URL", async () => {
@@ -160,5 +193,16 @@ describe("seat token from the URL fragment", () => {
     expect(takeToken(window.location, window.history, window.sessionStorage)).toBe("abc123");
     window.sessionStorage.clear();
     expect(takeToken(window.location, window.history, window.sessionStorage)).toBeNull();
+  });
+
+  it("keeps a + in a base64 token and strips an empty token=", () => {
+    window.sessionStorage.clear();
+    window.history.replaceState(null, "", "/#token=ab+c/d%3D");
+    expect(takeToken(window.location, window.history, window.sessionStorage)).toBe("ab+c/d=");
+    expect(window.location.hash).toBe("");
+    window.sessionStorage.clear();
+    window.history.replaceState(null, "", "/#token=&x=1");
+    expect(takeToken(window.location, window.history, window.sessionStorage)).toBeNull();
+    expect(window.location.hash).toBe("#x=1");
   });
 });
