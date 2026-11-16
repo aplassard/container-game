@@ -287,7 +287,7 @@ function SailHotspots() {
       key: `harbor-${h.player}`,
       label: `Sail to ${poss(nameOf(h.player))} harbor`,
       to: { harbor: h.player },
-      at: { x: berthCenter(h.player, n), y: 422 },
+      at: { x: berthCenter(h.player, n), y: 366 },
     });
   }
   return (
