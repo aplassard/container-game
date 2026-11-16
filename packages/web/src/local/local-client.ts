@@ -48,6 +48,8 @@ export interface LocalClientOptions {
   botDeadlineMs?: number;
   /** Injected clock for tests. */
   now?: () => number;
+  /** Start without the bot timer (fixtures step the game themselves, then call `resume`). */
+  paused?: boolean;
 }
 
 type Waiter = () => void;
@@ -64,6 +66,7 @@ export class LocalClient implements GameClient {
   private waiters = new Set<Waiter>();
   private timer: ReturnType<typeof setTimeout> | null = null;
   private closed = false;
+  private paused = false;
   private botDelayMs: number;
   private autoplay: boolean;
   private readonly seats: SeatInfo[];
@@ -90,8 +93,20 @@ export class LocalClient implements GameClient {
       name: p.id === this.human ? "You" : (BOT_NAMES[p.id] ?? `Bot ${p.id}`),
       kind: p.id === this.human ? "human" : "agent",
     }));
+    this.paused = options.paused ?? false;
     this.markOpened();
     this.schedule();
+  }
+
+  /** Starts the bot timer of a client created with `paused`. */
+  resume(): void {
+    this.paused = false;
+    this.reschedule();
+  }
+
+  /** Whether the human seat owes a decision of this kind right now. */
+  humanOwes(kind: string): boolean {
+    return this.state.openDecisions.some((d) => d.player === this.human && d.kind === kind);
   }
 
   /** Whether the human seat is currently auto-played. */
@@ -240,7 +255,7 @@ export class LocalClient implements GameClient {
   }
 
   private schedule(): void {
-    if (this.closed || this.timer || this.state.phase === "finished") return;
+    if (this.closed || this.paused || this.timer || this.state.phase === "finished") return;
     if (!this.nextBotDecision()) return;
     this.timer = setTimeout(() => {
       this.timer = null;

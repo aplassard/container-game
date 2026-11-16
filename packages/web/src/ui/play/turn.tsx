@@ -503,7 +503,11 @@ function SailComposer({ moves, initial }: { moves: TurnMoves; initial?: Dest }) 
             <Summary rows={[["Price", `$${cost}`]]} />
           </>
         ) : (
-          <p className="hint">Nothing to buy there right now.</p>
+          <p className="hint">
+            {s && s.shipSpace === 0
+              ? "Your ship is full: nothing can be loaded there."
+              : "Nothing to buy there right now."}
+          </p>
         )
       ) : null}
     </Shell>

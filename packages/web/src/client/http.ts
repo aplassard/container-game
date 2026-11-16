@@ -21,6 +21,8 @@ export interface HttpClientOptions {
    * Re-sending is safe: a decision that was already resolved answers `already_resolved`.
    */
   submitRetryMs?: readonly number[];
+  /** Gives up on one POST after this long (then retries). */
+  submitTimeoutMs?: number;
 }
 
 /** Plain words for a submission the server could not take (never a game rule: those are 422). */
@@ -55,12 +57,14 @@ export class HttpClient implements GameClient {
   private readonly token: string;
   private readonly fetchImpl: typeof fetch;
   private readonly submitRetryMs: readonly number[];
+  private readonly submitTimeoutMs: number;
 
   constructor(options: HttpClientOptions) {
     this.baseUrl = (options.baseUrl ?? "").replace(/\/$/, "");
     this.token = options.token;
     this.fetchImpl = options.fetch ?? globalThis.fetch.bind(globalThis);
     this.submitRetryMs = options.submitRetryMs ?? [250, 750, 1500, 3000];
+    this.submitTimeoutMs = options.submitTimeoutMs ?? 15_000;
   }
 
   private async request(path: string, init: RequestInit = {}): Promise<Response> {
@@ -115,6 +119,8 @@ export class HttpClient implements GameClient {
       if (attempt > 0) await sleep(this.submitRetryMs[attempt - 1] ?? 0);
       try {
         const r = await this.request(`/api/decisions/${encodeURIComponent(String(decisionId))}`, {
+          // A hung server must not leave "Sending…" forever: time out and retry.
+          signal: AbortSignal.timeout(this.submitTimeoutMs),
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ choice }),
