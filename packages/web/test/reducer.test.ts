@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { EventsPage, SeqEvent, StateSnapshot } from "../src/client/api.js";
 import { LocalClient } from "../src/local/local-client.js";
-import { type Action, initialState, reduce, type UIState } from "../src/store/reducer.js";
+import {
+  type Action,
+  initialState,
+  LOG_LIMIT,
+  reduce,
+  type UIState,
+} from "../src/store/reducer.js";
 
 function ev(seq: number, player = 0): SeqEvent {
   return {
@@ -14,7 +20,7 @@ function ev(seq: number, player = 0): SeqEvent {
 }
 
 function page(events: SeqEvent[], seq?: number): EventsPage {
-  return { events, seq: seq ?? events[events.length - 1]?.seq ?? 0 };
+  return { events, seq: seq ?? events[events.length - 1]?.seq ?? 0, more: false };
 }
 
 async function snapshot(seq = 0, gameId = "g1"): Promise<StateSnapshot> {
@@ -94,6 +100,45 @@ describe("state reducer", () => {
     expect(b.events).toEqual([]);
     expect(b.resync).toBe(true);
     expect(b.snapshot?.gameId).toBe("g2");
+  });
+
+  it("drops duplicates inside one page", () => {
+    const a = run([{ type: "events", after: 0, page: page([ev(3), ev(1), ev(3), ev(1)]) }]);
+    expect(a.events.map((e) => e.seq)).toEqual([1, 3]);
+  });
+
+  it("inserts events from an older page that arrives after a newer one", () => {
+    const a = run([
+      { type: "events", after: 4, page: page([ev(5), ev(6)]) },
+      { type: "events", after: 0, page: page([ev(1), ev(2), ev(5)]) },
+    ]);
+    expect(a.events.map((e) => e.seq)).toEqual([1, 2, 5, 6]);
+    expect(a.eventSeq).toBe(6);
+    // Late history is never animated.
+    expect(a.batch.animate).toBe(false);
+  });
+
+  it("animates live events but not catch-up history", () => {
+    const a = run([{ type: "events", after: 0, page: page([ev(1)]), catchUp: true }]);
+    expect(a.batch.animate).toBe(false);
+    const b = reduce(a, { type: "events", after: 1, page: page([ev(2)]) });
+    expect(b.batch.animate).toBe(true);
+  });
+
+  it("keeps the newest events when the log is trimmed", () => {
+    const many = Array.from({ length: LOG_LIMIT + 5 }, (_, i) => ev(i + 1));
+    const a = run([{ type: "events", after: 0, page: page(many) }]);
+    expect(a.events.length).toBe(LOG_LIMIT);
+    expect(a.events[0]?.seq).toBe(6);
+    expect(a.events[a.events.length - 1]?.seq).toBe(LOG_LIMIT + 5);
+  });
+
+  it("takes a snapshot with the same seq (a decision resolved without new visible events)", async () => {
+    const s5 = await snapshot(5);
+    const a = run([{ type: "snapshot", snapshot: s5 }]);
+    const again = { ...s5, decisions: [] };
+    const b = reduce(a, { type: "snapshot", snapshot: again });
+    expect(b.snapshot).toBe(again);
   });
 
   it("tracks the connection status", () => {

@@ -1,6 +1,8 @@
 // The UI state: the latest authoritative snapshot (`/api/state`) plus the event log folded from
-// the event stream. Pure and idempotent: replaying a page, or receiving an event twice, changes
-// nothing. The view always comes from a snapshot; events drive the log and the animations.
+// the event stream. Pure and idempotent: replaying a page, receiving an event twice, or pages
+// arriving out of order (an older page after a newer one) changes nothing beyond inserting the
+// events not seen yet, by seq. The view always comes from a snapshot; events drive the log and
+// the animations.
 
 import type { EventsPage, SeqEvent, StateSnapshot } from "../client/api.js";
 
@@ -10,6 +12,11 @@ export interface EventBatch {
   /** Increases with every batch that added at least one event. */
   id: number;
   events: SeqEvent[];
+  /**
+   * False for history the user did not watch happen (the initial load, catch-up after a
+   * reconnect or resync, events older than ones already shown): the board just shows the result.
+   */
+  animate: boolean;
 }
 
 export interface UIState {
@@ -30,7 +37,13 @@ export interface UIState {
 
 export type Action =
   | { type: "snapshot"; snapshot: StateSnapshot }
-  | { type: "events"; after: number; page: EventsPage }
+  | {
+      type: "events";
+      after: number;
+      page: EventsPage;
+      /** History being loaded (initial load, resync): log it, do not animate it. */
+      catchUp?: boolean;
+    }
   | { type: "status"; status: ConnectionStatus; error?: string | null }
   | { type: "reset" };
 
@@ -40,7 +53,7 @@ export const initialState: UIState = {
   snapshot: null,
   events: [],
   eventSeq: 0,
-  batch: { id: 0, events: [] },
+  batch: { id: 0, events: [], animate: false },
   resync: false,
   stale: false,
 };
@@ -71,19 +84,28 @@ export function reduce(state: UIState, action: Action): UIState {
         // The server's history is shorter than ours (restart with a fresh log): resync.
         return { ...state, resync: true };
       }
+      const seen = new Set(state.events.map((e) => e.seq));
+      const oldest = state.events[0]?.seq ?? 0;
       const fresh = page.events
-        .filter((e) => e.seq > state.eventSeq)
+        .filter((e) => !seen.has(e.seq) && (state.events.length < LOG_LIMIT || e.seq > oldest))
         .sort((a, b) => a.seq - b.seq)
         .filter((e, i, list) => i === 0 || list[i - 1]?.seq !== e.seq);
       if (fresh.length === 0) return state;
-      const events = [...state.events, ...fresh];
+      const late = (fresh[0]?.seq ?? 0) < state.eventSeq;
+      const events = late
+        ? [...state.events, ...fresh].sort((a, b) => a.seq - b.seq)
+        : [...state.events, ...fresh];
       const trimmed = events.length > LOG_LIMIT ? events.slice(events.length - LOG_LIMIT) : events;
-      const eventSeq = fresh[fresh.length - 1]?.seq ?? state.eventSeq;
+      const eventSeq = Math.max(state.eventSeq, fresh[fresh.length - 1]?.seq ?? 0);
       return {
         ...state,
         events: trimmed,
         eventSeq,
-        batch: { id: state.batch.id + 1, events: fresh },
+        batch: {
+          id: state.batch.id + 1,
+          events: fresh,
+          animate: !action.catchUp && !late,
+        },
         stale: (state.snapshot?.seq ?? 0) < eventSeq,
       };
     }

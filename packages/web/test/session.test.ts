@@ -95,6 +95,32 @@ describe("GameSession", () => {
     session.stop();
   });
 
+  it("doubles the backoff up to the cap and takes a fresh snapshot after an outage", async () => {
+    const inner = new LocalClient({ seed: 4, players: 3, botDelayMs: 0 });
+    inner.close();
+    const flaky = new Flaky(inner);
+    const waits: number[] = [];
+    const session = new GameSession(flaky, {
+      waitMs: 10,
+      backoffMs: 100,
+      maxBackoffMs: 400,
+      sleep: async (ms) => {
+        waits.push(ms);
+      },
+    });
+    session.start();
+    await until(session, (s) => s.status === "live");
+    flaky.calls = [];
+    flaky.failures = 5;
+    await until(session, (s) => s.status === "reconnecting");
+    await until(session, (s) => s.status === "live" && flaky.failures === 0);
+    session.stop();
+    expect(waits.slice(0, 5)).toEqual([100, 200, 400, 400, 400]);
+    // The first successful call after the outage is a snapshot, not more events.
+    const firstOk = flaky.calls[5];
+    expect(firstOk).toBe("state");
+  });
+
   it("resyncs from scratch when the server's history goes backwards", async () => {
     const first = new LocalClient({ seed: 6, players: 3, botDelayMs: 0, autoplayHuman: true });
     first.close();
@@ -134,6 +160,37 @@ describe("GameSession", () => {
     await until(session, (s) => s.status === "live");
     const result = await session.submit(12345, { kind: "endTurn" });
     expect(result.status).toBe("not_owner");
+    session.stop();
+  });
+});
+
+describe("event paging", () => {
+  it("follows `more` until the whole history is folded", async () => {
+    const client = new LocalClient({
+      seed: 3,
+      players: 5,
+      length: "standard",
+      botDelayMs: 0,
+      autoplayHuman: true,
+    });
+    client.close();
+    for (let i = 0; i < 6000 && client.step(); i++);
+    const first = await client.getEvents(0, 0);
+    expect(first.more).toBe(true);
+    expect(first.events.length).toBe(1000);
+    const all: number[] = [];
+    let after = 0;
+    for (;;) {
+      const page = await client.getEvents(after, 0);
+      all.push(...page.events.map((e) => e.seq));
+      after = page.seq;
+      if (!page.more) break;
+    }
+    const session = new GameSession(client, fast);
+    session.start();
+    const s = await until(session, (x) => x.status === "live");
+    expect(s.events.map((e) => e.seq)).toEqual(all.slice(-2000));
+    expect(s.eventSeq).toBe(all[all.length - 1]);
     session.stop();
   });
 });

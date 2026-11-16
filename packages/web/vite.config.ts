@@ -7,9 +7,10 @@ import { defineConfig } from "vite";
 const engineSource = fileURLToPath(new URL("../engine/src/index.ts", import.meta.url));
 
 export default defineConfig({
-  base: "./",
+  // Absolute asset URLs: deep links under the server's SPA fallback must still find /assets.
+  base: "/",
   resolve: { alias: { "@container/engine": engineSource } },
-  build: { target: "es2022", sourcemap: true, chunkSizeWarningLimit: 600 },
+  build: { target: "es2022", sourcemap: false, chunkSizeWarningLimit: 600 },
   server: { port: 5173, strictPort: false },
   test: {
     environment: "jsdom",

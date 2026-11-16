@@ -40,8 +40,8 @@ export function demoSettings(search: string): DemoSettings {
     players: players === 3 || players === 4 || players === 5 ? players : 3,
     length: length === "standard" || length === "extended" ? length : "short",
     speed: speed && speed in SPEEDS ? (speed as Speed) : "normal",
-    // `?play=1` lets the human play the seat; otherwise the demo seat is auto-played.
-    autoplay: params.get("play") !== "1",
+    // The human plays seat 0; `?spectate=1` lets a bot play it too.
+    autoplay: params.get("spectate") === "1",
   };
 }
 

@@ -324,6 +324,9 @@ function selectUnits(
   const take = countsParam(params, "take");
   if (typeof take === "string") return take;
   if (take !== undefined) {
+    if (fixed !== undefined && COLORS.some((c) => c !== fixed && take[c] > 0)) {
+      return `this option buys ${fixed} only; use the option without a colour to take other colours`;
+    }
     const picked: Unit[] = [];
     for (const color of COLORS) {
       const want = take[color];

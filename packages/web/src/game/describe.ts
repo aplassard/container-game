@@ -93,6 +93,14 @@ export function describeEvent(event: GameEvent, nameOf: NameOf, me: PlayerId): L
     major,
   });
   const n = nameOf;
+  /** A name in object position: "you" for the viewer, not "You". */
+  const o = (p: PlayerId) => (p === me ? "you" : nameOf(p));
+  /** Names joined with "and", the viewer first and lower-case elsewhere. */
+  const list = (ps: readonly PlayerId[]) =>
+    [...ps]
+      .sort((a, b) => (a === me ? -1 : b === me ? 1 : 0))
+      .map((p, i) => (i === 0 ? n(p) : o(p)))
+      .join(" and ");
   switch (event.type) {
     case "decisionOpened":
     case "decisionResolved":
@@ -113,7 +121,7 @@ export function describeEvent(event: GameEvent, nameOf: NameOf, me: PlayerId): L
           ])
         : line("build", `${n(event.player)} built a warehouse for $${event.cost}.`, [event.player]);
     case "wagePaid":
-      return line("money", `${n(event.from)} paid $${event.amount} union wage to ${n(event.to)}.`, [
+      return line("money", `${n(event.from)} paid $${event.amount} union wage to ${o(event.to)}.`, [
         event.from,
         event.to,
       ]);
@@ -185,7 +193,7 @@ export function describeEvent(event: GameEvent, nameOf: NameOf, me: PlayerId): L
             },
             { red: 0, yellow: 0, green: 0, blue: 0, white: 0 } as ColorCounts,
           ),
-        )} from ${n(event.player)} (chosen by ${n(event.decidedBy)}).`,
+        )} from ${o(event.player)} (chosen by ${o(event.decidedBy)}).`,
         [event.player, event.decidedBy],
       );
     case "interestForgiven":
@@ -210,12 +218,12 @@ export function describeEvent(event: GameEvent, nameOf: NameOf, me: PlayerId): L
       return event.auction.lotKind === "container"
         ? line(
             "bank",
-            `${n(event.player)} outbid ${n(event.previous.holder)} with $${event.auction.cash} on container lot ${lotName(event.auction.lot)}.`,
+            `${n(event.player)} outbid ${o(event.previous.holder)} with $${event.auction.cash} on container lot ${lotName(event.auction.lot)}.`,
             [event.player, event.previous.holder],
           )
         : line(
             "bank",
-            `${n(event.player)} outbid ${n(event.previous.holder)} with ${tileText(event.auction.containers)} on cash lot ${lotName(event.auction.lot)}.`,
+            `${n(event.player)} outbid ${o(event.previous.holder)} with ${tileText(event.auction.containers)} on cash lot ${lotName(event.auction.lot)}.`,
             [event.player, event.previous.holder],
           );
     case "returnPlaced":
@@ -256,21 +264,16 @@ export function describeEvent(event: GameEvent, nameOf: NameOf, me: PlayerId): L
     case "bidsRevealed":
       return line(
         "auction",
-        `Bids revealed: ${event.bids.map((b) => `${n(b.player)} $${b.amount}`).join(", ")}.`,
+        `Bids revealed: ${event.bids.map((b) => `${o(b.player)} $${b.amount}`).join(", ")}.`,
         event.bids.map((b) => b.player),
         true,
       );
     case "runoffStarted":
-      return line(
-        "auction",
-        `Tie! ${event.players.map(n).join(" and ")} go to a runoff.`,
-        event.players,
-        true,
-      );
+      return line("auction", `Tie! ${list(event.players)} go to a runoff.`, event.players, true);
     case "runoffRevealed":
       return line(
         "auction",
-        `Runoff: ${event.bids.map((b) => `${n(b.player)} +$${b.amount} (total $${b.total})`).join(", ")}.`,
+        `Runoff: ${event.bids.map((b) => `${o(b.player)} +$${b.amount} (total $${b.total})`).join(", ")}.`,
         event.bids.map((b) => b.player),
         true,
       );
@@ -278,7 +281,7 @@ export function describeEvent(event: GameEvent, nameOf: NameOf, me: PlayerId): L
       return event.action === "accept"
         ? line(
             "deliver",
-            `${n(event.seller)} sold ${containers(sumCounts(event.containers))} to ${n(event.winner)} for $${event.price} and got a $${event.subsidy} subsidy.`,
+            `${n(event.seller)} sold ${containers(sumCounts(event.containers))} to ${o(event.winner)} for $${event.price} and got a $${event.subsidy} subsidy.`,
             [event.seller, event.winner],
             true,
           )

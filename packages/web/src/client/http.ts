@@ -16,6 +16,33 @@ export interface HttpClientOptions {
   baseUrl?: string;
   token: string;
   fetch?: typeof fetch;
+  /**
+   * Waits before re-sending a decision after a network error or a 503 (server restarting).
+   * Re-sending is safe: a decision that was already resolved answers `already_resolved`.
+   */
+  submitRetryMs?: readonly number[];
+}
+
+/** Plain words for a submission the server could not take (never a game rule: those are 422). */
+function submitFailure(status: number): string {
+  switch (status) {
+    case 400:
+      return "The server could not read that choice (a bug in this page; reloading may help).";
+    case 404:
+      return "That decision does not exist on this server (reload the page).";
+    case 413:
+      return "That choice was too large for the server.";
+    case 415:
+      return "The server refused the request format (a bug in this page).";
+    case 500:
+      return "The game server hit an internal error.";
+    default:
+      return `The game server answered ${status}.`;
+  }
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -27,11 +54,13 @@ export class HttpClient implements GameClient {
   private readonly baseUrl: string;
   private readonly token: string;
   private readonly fetchImpl: typeof fetch;
+  private readonly submitRetryMs: readonly number[];
 
   constructor(options: HttpClientOptions) {
     this.baseUrl = (options.baseUrl ?? "").replace(/\/$/, "");
     this.token = options.token;
     this.fetchImpl = options.fetch ?? globalThis.fetch.bind(globalThis);
+    this.submitRetryMs = options.submitRetryMs ?? [250, 750, 1500, 3000];
   }
 
   private async request(path: string, init: RequestInit = {}): Promise<Response> {
@@ -75,21 +104,37 @@ export class HttpClient implements GameClient {
     if (!isRecord(body) || !Array.isArray(body.events) || typeof body.seq !== "number") {
       throw new TransportError("Malformed events from the server.");
     }
-    return body as unknown as EventsPage;
+    const page = body as unknown as EventsPage;
+    return { ...page, more: body.more === true };
   }
 
   async submit(decisionId: number, choice: Choice): Promise<SubmitResult> {
-    let response: Response;
-    try {
-      response = await this.request(`/api/decisions/${encodeURIComponent(String(decisionId))}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ choice }),
-      });
-    } catch (error) {
-      if (error instanceof TransportError) return { status: "error", message: error.message };
-      throw error;
+    let response: Response | null = null;
+    let failure = "Cannot reach the game server.";
+    for (let attempt = 0; attempt <= this.submitRetryMs.length; attempt++) {
+      if (attempt > 0) await sleep(this.submitRetryMs[attempt - 1] ?? 0);
+      try {
+        const r = await this.request(`/api/decisions/${encodeURIComponent(String(decisionId))}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ choice }),
+        });
+        if (r.status === 503 || r.status === 502 || r.status === 504) {
+          failure = "The game server is restarting.";
+          continue;
+        }
+        response = r;
+        break;
+      } catch (error) {
+        if (error instanceof TransportError) {
+          failure = error.message;
+          continue;
+        }
+        if (error instanceof AuthError) return { status: "auth" };
+        throw error;
+      }
     }
+    if (!response) return { status: "error", message: failure };
     let body: unknown = null;
     try {
       body = (await response.json()) as unknown;
@@ -108,7 +153,7 @@ export class HttpClient implements GameClient {
       return { status: "rejected", reason };
     }
     if (response.status === 403) return { status: "not_owner" };
-    return { status: "error", message: `The server answered ${response.status}.` };
+    return { status: "error", message: submitFailure(response.status) };
   }
 
   close(): void {}
