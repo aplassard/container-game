@@ -32,6 +32,7 @@ import { agentEnv, serverEnv } from "./env.js";
 import { choosePort, HOST } from "./ports.js";
 import { nodeArgs, spawnChild } from "./process.js";
 import { logOffset, serverReady } from "./ready.js";
+import { FailureStreak } from "./streak.js";
 import {
   DEFAULT_POLICY,
   type SpawnFn,
@@ -65,6 +66,8 @@ const LOCK = "launcher.lock";
 const RUN_FILE = "run.json";
 const HEALTH_TIMEOUT_MS = 60_000;
 const STOP_GRACE_MS = 5_000;
+/** After this long of a server that keeps failing, say so once and stop a line per attempt. */
+const SERVER_QUIET_AFTER_MS = 60_000;
 
 function time(): string {
   return new Date().toTimeString().slice(0, 8);
@@ -212,6 +215,7 @@ async function play(
   for (const s of agents) nameOf.set(`agent-${s.seat}`, `${s.name} (agent-${s.seat})`);
 
   let stopping = false;
+  const serverStreak = new FailureStreak(SERVER_QUIET_AFTER_MS, DEFAULT_POLICY.stableMs);
   const serverLog = join(dir, "server.log");
   /** Where the current server run's lines start in its log. */
   let serverLogOffset = logOffset(serverLog);
@@ -239,7 +243,8 @@ async function play(
   const report = (event: SupervisorEvent): void => {
     const who = nameOf.get(event.name) ?? event.name;
     if (event.type === "spawn") {
-      if (event.start > 1) io.out(`[${time()}] ${who} restarted`);
+      const loud = event.kind !== "server" || serverStreak.started(Date.now());
+      if (event.start > 1 && loud) io.out(`[${time()}] ${who} restarted`);
       return;
     }
     if (stopping || event.status === "stopped") return;
@@ -247,6 +252,18 @@ async function play(
     const log = event.kind === "server" ? "server.log" : `${event.name}.log`;
     switch (event.status) {
       case "waiting":
+        if (event.kind === "server") {
+          const verdict = serverStreak.failed(Date.now());
+          if (verdict === "quiet") break;
+          if (verdict === "announce") {
+            io.out(
+              `[${time()}] !! the server has failed to stay up for over a minute; see ${join(dir, log)}. ` +
+                "The game is safe on disk; the launcher keeps retrying every few seconds without " +
+                "printing each attempt. Ctrl-C to stop, then resume with --resume.",
+            );
+            break;
+          }
+        }
         io.out(
           `[${time()}] ${who} stopped (${how}); restarting in ${seconds(event.restartInMs ?? 0)}`,
         );
