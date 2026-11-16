@@ -27,13 +27,13 @@ it("survives repeated SIGKILLs of agents and the server", async () => {
     const game = launcher.game();
     const human = game.seats[0];
     if (!human) throw new Error("no human");
-    const kills = { agent: 0, server: 0 };
+    const kills = { agent: 0, server: 0, term: 0 };
     let steps = 0;
     let seatTurn = 1;
-    const kill = (name: string): boolean => {
+    const kill = (name: string, signal: NodeJS.Signals = "SIGKILL"): boolean => {
       const pid = launcher.run()?.children[name];
       if (pid === undefined || !alive(pid)) return false;
-      process.kill(pid, "SIGKILL");
+      process.kill(pid, signal);
       return true;
     };
     const onStep = (state: SeatState): void => {
@@ -42,6 +42,10 @@ it("survives repeated SIGKILLs of agents and the server", async () => {
       // The server: twice, early and in the middle of the game.
       if ((steps === 8 && kills.server === 0) || (steps === 30 && kills.server === 1)) {
         if (kill("server")) kills.server += 1;
+      }
+      // A plain `kill` (SIGTERM): the agent exits 0, but the game is not over, so it comes back.
+      if ((steps === 15 || steps === 25) && kill(`agent-${steps === 15 ? 1 : 2}`, "SIGTERM")) {
+        kills.term += 1;
       }
       // An agent every few steps, alternating, a bounded number of times: each restart backs
       // off longer (250 ms, 500 ms, ...), and agents that are always down only ever pass.
@@ -60,11 +64,13 @@ it("survives repeated SIGKILLs of agents and the server", async () => {
     // The kills landed while the game was being played, and the launcher restarted them.
     expect(kills.server).toBe(2);
     expect(kills.agent).toBeGreaterThanOrEqual(6);
+    expect(kills.term).toBe(2);
     await launcher.waitFor(/game finished/);
     const serverRestarts = launcher.out.match(/server restarted/g)?.length ?? 0;
     const agentRestarts = launcher.out.match(/\(seat \d\) restarted/g)?.length ?? 0;
     expect(serverRestarts).toBe(2);
-    expect(agentRestarts).toBeGreaterThanOrEqual(kills.agent - 2);
+    expect(agentRestarts).toBeGreaterThanOrEqual(kills.agent + kills.term - 2);
+    expect(launcher.out.match(/stopped \(exit 0\); restarting/g)?.length ?? 0).toBe(2);
     expect(await launcher.stop()).toBe(0);
 
     const db = checkGameDb(launcher.dir, game);

@@ -222,6 +222,7 @@ async function play(
       report(event);
       writeRunFile();
     },
+    async () => (await seatState(base, human.token))?.phase === "finished",
   );
   const writeRunFile = (): void => {
     const body = { launcher: process.pid, port, children: supervisor.pids() };

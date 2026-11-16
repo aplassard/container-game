@@ -114,6 +114,13 @@ export class Supervisor {
     private readonly clock: Clock = systemClock,
     private readonly policy: RestartPolicy = DEFAULT_POLICY,
     private readonly onEvent: (event: SupervisorEvent) => void = () => {},
+    /**
+     * Asked when an agent exits 0 while the launcher is not stopping: an agent also exits 0 when
+     * someone else SIGTERMs it, so it is done only if the game is over. Resolve false when unsure
+     * (e.g. the server is unreachable): the agent is restarted with the usual backoff, and a
+     * restarted agent of a finished game just exits 0 again.
+     */
+    private readonly gameOver: () => Promise<boolean> = async () => true,
   ) {}
 
   /** Starts a child and supervises it from now on. */
@@ -197,9 +204,23 @@ export class Supervisor {
       return;
     }
     if (info.code === 0 && child.spec.kind === "agent") {
-      report("done");
+      child.status = "waiting";
+      void this.gameOver()
+        .catch(() => false)
+        .then((over) => {
+          if (this.stopping) report("stopped");
+          else if (over) report("done");
+          else this.restartLater(child, report);
+        });
       return;
     }
+    this.restartLater(child, report);
+  }
+
+  private restartLater(
+    child: Child,
+    report: (status: ChildStatus, restartInMs?: number) => void,
+  ): void {
     const now = this.clock.now();
     if (now - child.startedAt >= this.policy.stableMs) child.consecutive = 0;
     child.consecutive += 1;

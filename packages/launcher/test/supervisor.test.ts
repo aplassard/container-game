@@ -69,7 +69,11 @@ class FakeChild implements ChildHandle {
   }
 }
 
-function setup(policy = DEFAULT_POLICY, ignoreTerm = false) {
+function setup(
+  policy = DEFAULT_POLICY,
+  ignoreTerm = false,
+  gameOver: () => Promise<boolean> = async () => true,
+) {
   const clock = new ManualClock();
   const spawned: { spec: ChildSpec; child: FakeChild }[] = [];
   const events: SupervisorEvent[] = [];
@@ -83,6 +87,7 @@ function setup(policy = DEFAULT_POLICY, ignoreTerm = false) {
     clock,
     policy,
     (e) => events.push(e),
+    gameOver,
   );
   const last = (name: string): FakeChild => {
     const found = spawned.filter((s) => s.spec.name === name).at(-1);
@@ -120,6 +125,46 @@ describe("Supervisor", () => {
     expect(t.sup.status("agent-1")).toBe("done");
     expect(t.sup.status("agent-2")).toBe("failed");
     expect(t.sup.pids()).toEqual({});
+  });
+
+  it("restarts an agent that exits 0 (e.g. a stray SIGTERM) while the game is not over", async () => {
+    let over = false;
+    let asked = 0;
+    const t = setup(DEFAULT_POLICY, false, async () => {
+      asked += 1;
+      if (asked === 2) throw new Error("server unreachable");
+      return over;
+    });
+    t.sup.add(t.spec("agent-1", "agent"));
+    t.last("agent-1").exit(0);
+    await flush();
+    expect(t.events.at(-1)).toMatchObject({ status: "waiting", restartInMs: 250, code: 0 });
+    await t.clock.advance(250);
+    expect(t.spawned).toHaveLength(2);
+    // Unsure (the check fails): restarted too, with the next backoff.
+    t.last("agent-1").exit(0);
+    await flush();
+    expect(t.events.at(-1)).toMatchObject({ status: "waiting", restartInMs: 500 });
+    await t.clock.advance(500);
+    expect(t.spawned).toHaveLength(3);
+    // Once the game is over, exit 0 is done: no loop.
+    over = true;
+    t.last("agent-1").exit(0);
+    await t.clock.advance(60_000);
+    expect(t.sup.status("agent-1")).toBe("done");
+    expect(t.spawned).toHaveLength(3);
+    expect(asked).toBe(3);
+  });
+
+  it("an agent that keeps exiting 0 in an unfinished game is left down after maxRestarts", async () => {
+    const t = setup({ ...DEFAULT_POLICY, maxRestarts: 2 }, false, async () => false);
+    t.sup.add(t.spec("agent-1", "agent"));
+    for (let i = 0; i < 3; i++) {
+      t.last("agent-1").exit(0);
+      await t.clock.advance(5_000);
+    }
+    expect(t.sup.status("agent-1")).toBe("gave-up");
+    expect(t.spawned).toHaveLength(3);
   });
 
   it("restarts an agent after exit 1 or a signal, with capped exponential backoff", async () => {
