@@ -28,7 +28,11 @@ export const DEFAULT_PORT = 4173;
 export const DEFAULT_AGENT_DEADLINE_MS = 90_000;
 /** The agent's own default safety margin (CONTAINER_AGENT_MARGIN_MS); see packages/agent. */
 export const AGENT_DEFAULT_MARGIN_MS = 10_000;
-export const MIN_AGENT_DEADLINE_MS = 1_000;
+/**
+ * Below about this, an agent has no time to think: it answers its fallback (a pass, a $0 bid)
+ * every time, and a game of passes never ends.
+ */
+export const MIN_AGENT_DEADLINE_MS = 2_000;
 export const DEFAULT_AGENT_MAX_RESTARTS = 10;
 export const MAX_NAME_LENGTH = 32;
 
@@ -193,8 +197,7 @@ export function parseOptions(argv: readonly string[]): Options {
     port: portRaw === undefined ? DEFAULT_PORT : int(portRaw, "--port", 0, 65_535),
     portFallForward: portRaw === undefined,
     agentDeadlineMs,
-    humanDeadlineMs:
-      humanRaw === undefined ? null : int(humanRaw, "--human-deadline-ms", MIN_AGENT_DEADLINE_MS),
+    humanDeadlineMs: humanRaw === undefined ? null : int(humanRaw, "--human-deadline-ms", 1_000),
     data: data ?? null,
     fakeAgents: values["fake-agents"] === true,
     humanName,

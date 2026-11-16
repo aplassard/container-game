@@ -104,7 +104,7 @@ describe("parseOptions", () => {
     [["--length", "long"], /--length/],
     [["--port", "70000"], /--port/],
     [["--port", "-1"], /invalid arguments|--port/],
-    [["--agent-deadline-ms", "999"], /--agent-deadline-ms/],
+    [["--agent-deadline-ms", "1999"], /--agent-deadline-ms/],
     [["--agent-deadline-ms", "1e5"], /--agent-deadline-ms/],
     [["--human-name", ""], /--human-name/],
     [["--human-name", "x".repeat(33)], /--human-name/],

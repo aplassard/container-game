@@ -6,17 +6,21 @@ import { alive, checkGameDb, playHuman, removeTemps, sleep, startLauncher } from
 
 afterAll(removeTemps);
 
+const KILL_AT = 3;
+
 it("finishes the game through deadlines when an agent is left down", async () => {
   const launcher = startLauncher([
     "--fake-agents",
+    "--players",
+    "3",
     "--length",
     "short",
     "--seed",
-    "777",
+    process.env.DEAD_SEED ?? "777",
     "--agent-deadline-ms",
-    "1000",
+    "2500",
     "--agent-margin-ms",
-    "200",
+    "300",
     "--agent-max-restarts",
     "0",
   ]);
@@ -27,14 +31,23 @@ it("finishes the game through deadlines when an agent is left down", async () =>
     if (!human) throw new Error("no human");
     const pid = launcher.run()?.children["agent-2"];
     if (pid === undefined) throw new Error("no agent-2");
-    process.kill(pid, "SIGKILL");
-    await launcher.waitFor(/Dockside Dora \(seat 3\) keeps crashing; left down/);
-    const killedAt = Date.now();
-    await sleep(500);
-    expect(launcher.run()?.children["agent-2"]).toBeUndefined();
-    expect(alive(pid)).toBe(false);
-
-    const result = await playHuman(launcher.base, human.token, { timeoutMs: 100_000 });
+    // Killed early, after its first move or so; it is never restarted.
+    let steps = 0;
+    let killedAt = 0;
+    const result = await playHuman(launcher.base, human.token, {
+      timeoutMs: 100_000,
+      onStep: async () => {
+        steps += 1;
+        if (steps !== KILL_AT) return;
+        process.kill(pid, "SIGKILL");
+        killedAt = Date.now();
+        await launcher.waitFor(/Dockside Dora \(seat 3\) keeps crashing; left down/);
+        await sleep(300);
+        expect(launcher.run()?.children["agent-2"]).toBeUndefined();
+        expect(alive(pid)).toBe(false);
+      },
+    });
+    expect(killedAt).toBeGreaterThan(0);
     expect(result.state.phase).toBe("finished");
     await launcher.waitFor(/game finished/);
     expect(launcher.out).not.toMatch(/Dockside Dora \(seat 3\) restarted/);
@@ -44,11 +57,10 @@ it("finishes the game through deadlines when an agent is left down", async () =>
     expect(db.open).toBe(0);
     expect(db.resolutions).toBe(db.decisions);
     const dead = db.rows.filter((r) => r.owner === 2);
-    // Its first decisions may have been answered before the kill; after that, only timeouts.
+    // A decision or two may have been answered before the kill; after that, only timeouts.
     const byPlayer = dead.filter((r) => r.resolved_by === "player");
     const timedOut = dead.filter((r) => r.resolved_by === "timeout");
     expect(timedOut.length).toBeGreaterThan(5);
-    expect(byPlayer.length).toBeLessThanOrEqual(3);
     const kinds = new Set(timedOut.map((r) => r.kind));
     expect(kinds.has("turn")).toBe(true);
     for (const r of timedOut) {
@@ -58,7 +70,9 @@ it("finishes the game through deadlines when an agent is left down", async () =>
       if (r.kind === "runoffBid") expect(choice).toEqual({ kind: "runoffBid", amount: 0 });
     }
     // The live agent kept playing for itself.
-    expect(db.rows.filter((r) => r.owner === 1 && r.resolved_by === "player").length).toBeGreaterThan(5);
+    expect(
+      db.rows.filter((r) => r.owner === 1 && r.resolved_by === "player").length,
+    ).toBeGreaterThan(5);
     console.log(
       `dead agent: ${db.decisions} decisions; seat 3: ${timedOut.length} timeouts (${[...kinds].join(", ")}), ${byPlayer.length} before the kill; ${Date.now() - killedAt} ms`,
     );

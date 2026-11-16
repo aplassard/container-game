@@ -2,8 +2,8 @@
 // are SIGKILLed again and again while the scripted human (pacing the game) plays; the launcher
 // restarts them, the game still reaches final scoring, and every decision was resolved once.
 
-import { afterAll, expect, it } from "vitest";
 import type { SeatState } from "@container/server";
+import { afterAll, expect, it } from "vitest";
 import { alive, checkGameDb, playHuman, removeTemps, startLauncher } from "./harness.js";
 
 afterAll(removeTemps);
