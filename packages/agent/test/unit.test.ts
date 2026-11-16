@@ -137,6 +137,35 @@ describe("options layer", () => {
     expect(expandPick(fake, "buy-P3-blue", {})).toMatchObject({ ok: false });
   });
 
+  it("take on a single-colour option must not name other colours", () => {
+    let state = createGame({ players: 3, length: "short", seed: 8 });
+    const play = autoplayer(8);
+    for (let i = 0; i < 3000; i++) {
+      const d = state.openDecisions[0];
+      if (!d) break;
+      const view = viewFor(state, d.player);
+      const own = view.decisions.find((x) => x.id === d.id);
+      if (own) {
+        const menu = buildMenu(view, own);
+        const single = menu.options.find((o) => /^buy-P\d+-[a-z]+$/.test(o.id));
+        if (single) {
+          const color = single.id.split("-")[2] ?? "";
+          const other = ["red", "yellow", "green", "blue", "white"].find((c) => c !== color) ?? "";
+          expect(expandPick(menu, single.id, { take: { [other]: 1 } })).toMatchObject({
+            ok: false,
+            reason: expect.stringContaining(`buys ${color} only`),
+          });
+          const same = expandPick(menu, single.id, { take: { [color]: 1 } });
+          expect(same.ok).toBe(true);
+          if (same.ok) expect(validate(state, d.id, same.choice)).toEqual({ ok: true });
+          return;
+        }
+      }
+      state = resolve(state, d.id, play(state, d)).state;
+    }
+    throw new Error("no single-colour purchase option reached");
+  });
+
   it("intParam parses, clamps and explains", () => {
     expect(intParam({}, "n", 1, 3, 2)).toBe(2);
     expect(intParam({ n: "3" }, "n", 1, 3, 2)).toBe(3);
