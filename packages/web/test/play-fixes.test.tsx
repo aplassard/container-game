@@ -105,22 +105,23 @@ describe("submitting", () => {
   });
 });
 
+function Harness({ seen }: { seen: number[] }) {
+  const [v, setV] = useState(1);
+  return (
+    <AmountInput
+      value={v}
+      min={1}
+      max={34}
+      cash={20}
+      onChange={(n) => {
+        seen.push(n);
+        setV(n);
+      }}
+    />
+  );
+}
+
 describe("the amount field", () => {
-  function Harness({ seen }: { seen: number[] }) {
-    const [v, setV] = useState(1);
-    return (
-      <AmountInput
-        value={v}
-        min={1}
-        max={34}
-        cash={20}
-        onChange={(n) => {
-          seen.push(n);
-          setV(n);
-        }}
-      />
-    );
-  }
   it("accepts typing 12 from an emptied field", () => {
     const seen: number[] = [];
     const r = render(<Harness seen={seen} />);
