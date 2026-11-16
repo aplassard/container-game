@@ -61,10 +61,13 @@ it("plays a short game to final scoring; children see only their own seat", asyn
           "CONTAINER_PLAYER_TOKEN",
           "CONTAINER_SERVER_URL",
           "HOME",
+          "NO_PROXY",
           "PATH",
+          "no_proxy",
         ].sort(),
       );
       expect(env.CONTAINER_PLAYER_TOKEN).toBe(seat.token);
+      expect(env.NO_PROXY).toBe("127.0.0.1,localhost");
       expect(env.CONTAINER_AGENT_DB).toBe(join(launcher.dir, `agent-${seat.seat}.db`));
       const all = `${Object.values(env).join("\n")}\n${cmdlineOf(pid)}`;
       for (const other of game.seats) {

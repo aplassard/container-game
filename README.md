@@ -42,7 +42,12 @@ Options (`npm start -- --help` lists them all):
 **The key.** `OPENROUTER_API_KEY` is passed only to the agent processes (never to the server) and is
 never printed or logged. Without it, or with `--fake-agents`, the opponents are *scripted
 stand-ins* — a simple built-in policy, not the language model — and the launcher says so loudly.
-They need no network and cost nothing; CI and the full-stack tests use them.
+They need no network and cost nothing; CI and the full-stack tests use them. Besides the key, an
+agent gets only its own seat's settings and the proxy / CA variables (`HTTPS_PROXY`, `NO_PROXY`,
+`NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, and `NODE_OPTIONS`, which is passed through as you set it,
+so whatever it loads runs in the agent processes too); `NO_PROXY` always includes `127.0.0.1` and
+`localhost`, so the calls carrying the seat's token never go through a proxy. The launcher is for
+Linux and macOS.
 
 **Costs.** With the default model a computer player spends about $0.00015 per decision, so a whole
 standard game against two of them costs on the order of a few cents.

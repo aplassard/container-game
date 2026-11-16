@@ -8,7 +8,7 @@ const parent: NodeJS.ProcessEnv = {
   LANG: "C.UTF-8",
   HTTPS_PROXY: "http://proxy:1",
   https_proxy: "http://proxy:1",
-  NO_PROXY: "localhost",
+  NO_PROXY: "localhost,.internal",
   NODE_EXTRA_CA_CERTS: "/ca.pem",
   SSL_CERT_FILE: "/ca.pem",
   NODE_OPTIONS: "--use-openssl-ca",
@@ -59,6 +59,7 @@ describe("agent env", () => {
         "SSL_CERT_FILE",
         "TMPDIR",
         "https_proxy",
+        "no_proxy",
       ].sort(),
     );
     expect(env.CONTAINER_PLAYER_TOKEN).toBe(seat.token);
@@ -77,6 +78,21 @@ describe("agent env", () => {
         "OPENROUTER_API_KEY",
       ]).toContain(key);
     }
+  });
+
+  it("always sends the game server's hosts around any proxy", () => {
+    const env = agentEnv(parent, seat);
+    expect(env.NO_PROXY).toBe("localhost,.internal,127.0.0.1");
+    expect(env.no_proxy).toBe("localhost,.internal,127.0.0.1");
+    const bare = agentEnv({ PATH: "/bin", HTTPS_PROXY: "http://p:1" }, { ...seat, live: false });
+    expect(bare.NO_PROXY).toBe("127.0.0.1,localhost");
+    expect(bare.no_proxy).toBe("127.0.0.1,localhost");
+    const both = agentEnv(
+      { no_proxy: " 127.0.0.1 , example.com", NO_PROXY: "other" },
+      { ...seat, live: false },
+    );
+    expect(both.no_proxy).toBe("127.0.0.1,example.com,localhost");
+    expect(both.NO_PROXY).toBe("other,127.0.0.1,localhost");
   });
 
   it("scripted agents get no API key; the margin is passed when set", () => {

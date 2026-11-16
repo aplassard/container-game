@@ -48,10 +48,25 @@ export interface AgentSeatEnv {
   marginMs: number | null;
 }
 
+/** Hosts an agent must always reach directly: the game server is local, and its token never
+ * goes through a proxy. */
+export const LOCAL_HOSTS = ["127.0.0.1", "localhost"] as const;
+
+function withLocal(list: string | undefined): string {
+  const entries = (list ?? "")
+    .split(",")
+    .map((h) => h.trim())
+    .filter((h) => h !== "");
+  for (const host of LOCAL_HOSTS) if (!entries.includes(host)) entries.push(host);
+  return entries.join(",");
+}
+
 export function agentEnv(parent: NodeJS.ProcessEnv, seat: AgentSeatEnv): Env {
   const env: Record<string, string> = {
     ...pick(parent, BASE_KEYS),
     ...pick(parent, NETWORK_KEYS),
+    NO_PROXY: withLocal(parent.NO_PROXY ?? parent.no_proxy),
+    no_proxy: withLocal(parent.no_proxy ?? parent.NO_PROXY),
     CONTAINER_SERVER_URL: seat.serverUrl,
     CONTAINER_PLAYER_TOKEN: seat.token,
     CONTAINER_AGENT_DB: seat.dbPath,
