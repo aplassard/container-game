@@ -584,11 +584,11 @@
   position: absolute;
   left: 0;
   right: 0;
-  top: 40%;
+  top: 3%;
   z-index: 9;
   display: grid;
   place-items: center;
-  height: 15%;
+  height: 13%;
   pointer-events: none;
   background: linear-gradient(
     90deg,
