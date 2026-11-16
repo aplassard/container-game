@@ -190,16 +190,17 @@ function OwedDecision({ decision }: { decision: OpenDecision }) {
 
 /** Opens the composer for each new out-of-turn decision once. */
 function useAutoOpen(decisions: readonly OpenDecision[]): void {
-  const { open, composer } = usePlay();
+  const { open, composer, autoPass } = usePlay();
   const seen = useRef(new Set<number>());
   useEffect(() => {
     for (const d of decisions) {
       if (d.kind === "turn" || seen.current.has(d.id)) continue;
       seen.current.add(d.id);
-      if (!composer) open({ kind: "decision", id: d.id });
+      // With auto-pass on, the default is sent instead of asking.
+      if (!composer && !autoPass) open({ kind: "decision", id: d.id });
       return;
     }
-  }, [decisions, open, composer]);
+  }, [decisions, open, composer, autoPass]);
 }
 
 export function ComposerHost() {

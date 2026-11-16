@@ -10,6 +10,7 @@ import { EventLog } from "./ui/EventLog.js";
 import { NowPanel } from "./ui/NowPanel.js";
 import { PlayerBoard } from "./ui/PlayerBoard.js";
 import { ActionPanel, ComposerHost } from "./ui/play/ActionPanel.js";
+import { AutoPasser, AutoPassToggle } from "./ui/play/AutoPass.js";
 import { PlayProvider } from "./ui/play/context.js";
 import { SeaMap } from "./ui/SeaMap.js";
 import { ConnectionBadge, Logo, TopBar } from "./ui/TopBar.js";
@@ -103,6 +104,11 @@ export function App({ session, demo }: { session: GameSession; demo?: LocalClien
           </main>
           <aside className="rail">
             <YouPanel />
+            {view.phase !== "finished" ? (
+              <div className="rail-tools">
+                <AutoPassToggle />
+              </div>
+            ) : null}
             <ActionPanel>
               <NowPanel />
             </ActionPanel>
@@ -110,6 +116,7 @@ export function App({ session, demo }: { session: GameSession; demo?: LocalClien
           </aside>
           <Animator batch={state.batch} snapshot={state.snapshot} />
           <ComposerHost />
+          <AutoPasser />
           {view.phase === "finished" ? (
             scoresOpen ? (
               <Ceremony scores={view.scores} onClose={() => setScoresOpen(false)} />

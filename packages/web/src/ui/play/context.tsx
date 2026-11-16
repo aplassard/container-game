@@ -25,6 +25,9 @@ export interface Play {
   open(c: Composer): void;
   close(): void;
   clearNotice(): void;
+  /** "Auto-pass my turns": the default is submitted for each of the human's decisions. */
+  autoPass: boolean;
+  setAutoPass(on: boolean): void;
   /** Sends a choice; resolves true when accepted. */
   send(decisionId: number, choice: Choice): Promise<boolean>;
 }
@@ -36,6 +39,11 @@ export function PlayProvider({ session, children }: { session: GameSession; chil
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [composer, setComposer] = useState<Composer | null>(null);
+  const [autoPass, setAutoPassState] = useState(false);
+  const setAutoPass = useCallback((on: boolean) => {
+    setAutoPassState(on);
+    if (on) setComposer(null);
+  }, []);
 
   const send = useCallback(
     async (decisionId: number, choice: Choice): Promise<boolean> => {
@@ -92,9 +100,11 @@ export function PlayProvider({ session, children }: { session: GameSession; chil
         setComposer(null);
       },
       clearNotice: () => setNotice(null),
+      autoPass,
+      setAutoPass,
       send,
     }),
-    [busy, error, notice, composer, send],
+    [busy, error, notice, composer, send, autoPass, setAutoPass],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
