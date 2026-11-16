@@ -9,13 +9,5 @@
       "@container/agent": ["../agent/src/index.ts"]
     }
   },
-  "include": [
-    "src",
-    "test",
-    "e2e",
-    "e2e-browser",
-    "vitest.config.ts",
-    "vitest.fullstack.config.ts",
-    "playwright.config.ts"
-  ]
+  "include": ["src", "test", "e2e", "vitest.config.ts", "vitest.fullstack.config.ts"]
 }
