@@ -72,11 +72,14 @@ function PlayerColumn({
   at,
   winner,
   shared,
+  tiedOnTotal,
 }: {
   score: PlayerScore;
   at: number;
   winner: boolean;
   shared: boolean;
+  /** Another player has the same total: the factory containers break the tie. */
+  tiedOnTotal: boolean;
 }) {
   const { nameOf, colorOf, me } = useGame();
   const reached = (s: Step) => at >= STEPS.indexOf(s);
@@ -172,6 +175,12 @@ function PlayerColumn({
             <Tally value={score.cash} show={reached("cash")} />
           </dd>
         </div>
+        {tiedOnTotal && reached("podium") ? (
+          <div className="score-tie" data-testid={`tie-${score.player}`}>
+            <dt>Tie on total — factory containers left</dt>
+            <dd>{score.factoryContainers}</dd>
+          </div>
+        ) : null}
         <div className="score-total">
           <dt>Total</dt>
           <dd>
@@ -264,9 +273,43 @@ export function Ceremony({
   const reduced = useMemo(() => prefersReducedMotion(), []);
   const shared = scores.winners.length > 1;
   const heading = useRef<HTMLHeadingElement>(null);
-  useEffect(() => heading.current?.focus(), []);
+  const root = useRef<HTMLDivElement>(null);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+  useEffect(() => {
+    heading.current?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeRef.current();
+        return;
+      }
+      const el = root.current;
+      if (e.key !== "Tab" || !el) return;
+      // Keep Tab inside the ceremony.
+      const items = [...el.querySelectorAll<HTMLElement>("button:not([disabled])")];
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (!first || !last) return;
+      const active = document.activeElement;
+      if (e.shiftKey && (active === first || !el.contains(active) || active === heading.current)) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && (active === last || !el.contains(active))) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+  const names = scores.winners.map(nameOf);
+  const listed =
+    names.length <= 1
+      ? (names[0] ?? "")
+      : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
   const winnerText = shared
-    ? `Shared victory: ${scores.winners.map(nameOf).join(" and ")}`
+    ? `Shared victory: ${listed}`
     : scores.winners[0] === me
       ? "You win!"
       : `${nameOf(scores.winners[0] ?? 0)} wins`;
@@ -326,6 +369,7 @@ export function Ceremony({
               at={at}
               winner={scores.winners.includes(s.player)}
               shared={shared}
+              tiedOnTotal={scores.players.some((o) => o.player !== s.player && o.total === s.total)}
             />
           ))}
         </div>

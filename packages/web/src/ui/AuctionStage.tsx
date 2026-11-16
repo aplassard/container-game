@@ -36,6 +36,9 @@ function Envelope({
   const total = (b.bid ?? 0) + (b.runoffBid ?? 0);
   return (
     <li
+      aria-label={`${mine ? "You" : nameOf(b.player)}: ${
+        open ? `bid $${total}` : b.hasBid || ownBid?.bid != null ? "sealed bid" : "no bid seen yet"
+      }`}
       className={`env${open ? " env-open" : b.hasBid || ownBid?.bid != null ? " env-sealed" : ""}${top ? " env-top" : ""}`}
       style={style}
       data-testid={`stage-envelope-${b.player}`}
@@ -46,7 +49,7 @@ function Envelope({
           <span className="env-seal" />
         </div>
         <div className="env-front">
-          <span className="env-amount">${b.bid ?? 0}</span>
+          {open ? <span className="env-amount">${b.bid}</span> : null}
           {b.inRunoff ? (
             <span className="env-runoff">
               {b.runoffBid !== null ? `+$${b.runoffBid} = $${total}` : "+ runoff"}
@@ -64,7 +67,7 @@ function Envelope({
             ? `yours: $${ownBid.bid}`
             : b.hasBid
               ? "sealed"
-              : "sealed bidding"}
+              : "no bid seen yet"}
       </span>
     </li>
   );

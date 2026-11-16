@@ -690,3 +690,9 @@
     zoom: 1.6;
   }
 }
+
+.score-lines .score-tie,
+.score-lines .score-tie dd {
+  color: var(--lamp-hot);
+  font-size: 12px;
+}

@@ -162,3 +162,39 @@ describe("POST timeout", () => {
     expect(calls).toBe(2);
   });
 });
+
+describe("sealed envelopes", () => {
+  it("never carry an amount before the reveal", async () => {
+    const { AuctionStage } = await import("../src/ui/AuctionStage.js");
+    const { GameProvider, makeGameInfo } = await import("../src/ui/context.js");
+    const { emptyCounts } = await import("../src/game/counts.js");
+    const client = new LocalClient({ seed: 3, players: 3, botDelayMs: 0 });
+    client.close();
+    const s = await client.getState();
+    s.view.delivery = {
+      seller: 1,
+      phase: "bidding",
+      cargo: { ...emptyCounts(), red: 1 },
+      bidders: [0, 2].map((p) => ({
+        player: p,
+        hasBid: p === 2,
+        bid: null,
+        inRunoff: false,
+        hasRunoffBid: false,
+        runoffBid: null,
+      })),
+      runoffBidders: [],
+      finalists: [],
+    };
+    const r = render(
+      <GameProvider value={makeGameInfo(s)}>
+        <AuctionStage events={[]} />
+      </GameProvider>,
+    );
+    const env2 = r.getByTestId("stage-envelope-2");
+    expect(env2.textContent).not.toMatch(/\$0/);
+    expect(env2.getAttribute("aria-label")).toMatch(/sealed bid/);
+    expect(r.getByTestId("stage-envelope-0").getAttribute("aria-label")).toMatch(/no bid seen yet/);
+    r.unmount();
+  });
+});
