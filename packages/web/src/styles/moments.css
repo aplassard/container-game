@@ -443,7 +443,18 @@
 .env-back {
   background: linear-gradient(180deg, #efe3c6, #d9c79f);
   border: 1px dashed rgba(23, 34, 46, 0.35);
-  opacity: 0.45;
+  opacity: 0.78;
+  animation: env-wait 1.8s ease-in-out infinite;
+}
+/* Not sealed yet: the envelope waits, gently, instead of looking like an empty slot. */
+@keyframes env-wait {
+  50% {
+    opacity: 0.55;
+  }
+}
+.env-sealed .env-back,
+.env-open .env-back {
+  animation: none;
 }
 .env-sealed .env-back,
 .env-open .env-back {
