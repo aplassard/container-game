@@ -32,6 +32,8 @@ describe("choice builders", () => {
             // The auto-pass default is always buildable and legal too.
             const auto = defaultFor(d);
             if (!auto.ok) throw new Error(`${d.kind}: no auto-pass choice: ${auto.reason}`);
+            // Auto-pass sends exactly what a missed deadline would apply.
+            if (d.kind !== "turn") expect(auto.choice).toEqual(d.moves.default);
             const built = [...sampleChoices(view, d, rng), auto];
             let okCount = 0;
             for (const b of built) {

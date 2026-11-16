@@ -522,32 +522,11 @@ export function bankLotOf(
 }
 
 /**
- * What "auto-pass" submits for one of the viewer's own decisions: the same choices a missed
- * deadline would apply (R-PROTO-8) as far as the moves show them — end the turn, bid nothing,
- * accept the sale (a tie goes to the first finalist listed), leave returned containers where
- * they were, pay the Bank in the listed order, and take the first listed seizure option.
+ * What "auto-pass" submits for one of the viewer's own decisions: exactly the choice a missed
+ * deadline would apply, which the server sends with the moves (`moves.default`, R-PROTO-8); for a
+ * turn, ending it.
  */
 export function defaultFor(decision: OwnDecision): Built {
-  switch (decision.kind) {
-    case "turn":
-      return endTurn();
-    case "deliveryBid":
-      return deliveryBid(decision.moves, 0);
-    case "runoffBid":
-      return runoffBid(decision.moves, 0);
-    case "sellerDecision": {
-      const m = decision.moves;
-      return sellerAccept(m, m.accept.winnerRequired ? (m.accept.winners[0] ?? null) : null);
-    }
-    case "returnPlacement":
-      return returnPlacement(
-        decision.moves,
-        unitsOf(decision.moves.returned.factory, true),
-        unitsOf(decision.moves.returned.harbor, true),
-      );
-    case "bankPlacement":
-      return bankPlacement(decision.moves, decision.moves.default.paymentOrder);
-    case "seizure":
-      return seizure(decision.moves, 0);
-  }
+  if (decision.kind === "turn") return endTurn();
+  return ok(decision.moves.default);
 }

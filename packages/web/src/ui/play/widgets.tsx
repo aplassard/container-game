@@ -47,7 +47,7 @@ export function Modal({
         ...el.querySelectorAll<HTMLElement>(
           "button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex='-1'])",
         ),
-      ].filter((x) => x.offsetParent !== null || x === document.activeElement);
+      ];
       const firstItem = items[0];
       const lastItem = items[items.length - 1];
       if (!firstItem || !lastItem) return;
