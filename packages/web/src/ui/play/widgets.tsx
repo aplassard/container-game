@@ -28,19 +28,41 @@ export function Modal({
   const id = useId();
   const ref = useRef<HTMLDivElement>(null);
   const { error } = usePlay();
+  // The latest onClose, so the effect below runs once per dialog (focus is set on open only).
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
   useEffect(() => {
     const el = ref.current;
     const first = el?.querySelector<HTMLElement>("[data-autofocus], button:not([disabled]), input");
     first?.focus();
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && onClose) {
+      if (e.key === "Escape" && closeRef.current) {
         e.preventDefault();
-        onClose();
+        closeRef.current();
+        return;
+      }
+      if (e.key !== "Tab" || !el) return;
+      // Keep Tab inside the dialog.
+      const items = [
+        ...el.querySelectorAll<HTMLElement>(
+          "button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex='-1'])",
+        ),
+      ].filter((x) => x.offsetParent !== null || x === document.activeElement);
+      const firstItem = items[0];
+      const lastItem = items[items.length - 1];
+      if (!firstItem || !lastItem) return;
+      const active = document.activeElement;
+      if (e.shiftKey && (active === firstItem || !el.contains(active))) {
+        e.preventDefault();
+        lastItem.focus();
+      } else if (!e.shiftKey && (active === lastItem || !el.contains(active))) {
+        e.preventDefault();
+        firstItem.focus();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, []);
   return (
     <div className="modal-scrim">
       <div
@@ -93,7 +115,13 @@ export function Confirm({
   /** The less likely of two options: outlined instead of filled. */
   secondary?: boolean;
 }) {
-  const { send, busy } = usePlay();
+  const { send, busy, clearError } = usePlay();
+  const key = built.ok ? JSON.stringify(built.choice) : built.reason;
+  const firstKey = useRef(key);
+  useEffect(() => {
+    // A rejection is about the choice that was sent: clear it once the selection changes.
+    if (key !== firstKey.current) clearError();
+  }, [key, clearError]);
   return (
     <div className="confirm">
       {!built.ok ? <span className="confirm-why">{built.reason}</span> : null}
@@ -137,22 +165,34 @@ export function ArrangeLots({
   onChange,
   label,
   testId = "arrange",
+  freshTag = "new",
 }: {
   units: readonly Unit[];
   prices: readonly number[];
   onChange: (units: Unit[]) => void;
   label: string;
   testId?: string;
+  /** The little tag on the containers this choice places ("new", "back", …). */
+  freshTag?: string;
 }) {
   const [selected, setSelected] = useState<number | null>(null);
+  const root = useRef<HTMLDivElement>(null);
+  const refocus = useRef<number | null>(null);
   const move = (i: number, lot: number) => {
     const next = units.map((u, k) =>
       k === i ? { ...u, lot: Math.max(0, Math.min(prices.length - 1, lot)) } : u,
     );
     onChange(next);
   };
+  // A container moved with the arrow keys is drawn in another lot: keep the focus on it.
+  useEffect(() => {
+    if (refocus.current === null) return;
+    const i = refocus.current;
+    refocus.current = null;
+    root.current?.querySelector<HTMLElement>(`[data-unit="${i}"]`)?.focus();
+  });
   return (
-    <div className="arrange" data-testid={testId}>
+    <div className="arrange" data-testid={testId} ref={root}>
       <div className="arrange-label">{label}</div>
       <div
         className="arrange-lots"
@@ -186,13 +226,17 @@ export function ArrangeLots({
                     aria-pressed={selected === i}
                     aria-label={`${u.color} container${u.fresh ? " (new)" : ""} at $${price}; arrow keys move it`}
                     data-testid={`${testId}-unit-${i}`}
+                    data-tag={u.fresh ? freshTag : undefined}
+                    data-unit={i}
                     onClick={() => setSelected(selected === i ? null : i)}
                     onKeyDown={(e) => {
                       if (e.key === "ArrowLeft") {
                         e.preventDefault();
+                        refocus.current = i;
                         move(i, u.lot - 1);
                       } else if (e.key === "ArrowRight") {
                         e.preventDefault();
+                        refocus.current = i;
                         move(i, u.lot + 1);
                       }
                     }}
@@ -288,6 +332,8 @@ export function AmountInput({
 }) {
   const clamp = (n: number) => Math.max(min, Math.min(max, Math.round(n)));
   const id = useId();
+  // What is being typed: committed when it is a number in range, clamped on blur.
+  const [text, setText] = useState<string | null>(null);
   return (
     <div className="amount" data-testid={testId}>
       <div className="amount-row">
@@ -308,8 +354,17 @@ export function AmountInput({
             inputMode="numeric"
             min={min}
             max={max}
-            value={value}
-            onChange={(e) => onChange(clamp(Number(e.currentTarget.value) || 0))}
+            value={text ?? String(value)}
+            onChange={(e) => {
+              const raw = e.currentTarget.value;
+              setText(raw);
+              const n = Number(raw);
+              if (raw !== "" && Number.isInteger(n) && n >= min && n <= max) onChange(n);
+            }}
+            onBlur={() => {
+              if (text !== null) onChange(clamp(Number(text) || 0));
+              setText(null);
+            }}
             data-testid={`${testId}-input`}
           />
         </label>

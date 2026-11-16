@@ -3,7 +3,17 @@ import { describe, expect, it } from "vitest";
 import { describeEvent } from "../src/game/describe.js";
 import { LocalClient } from "../src/local/local-client.js";
 import { flightsFor } from "../src/ui/flights.js";
-import { berthCenter, shipPoint } from "../src/ui/geometry.js";
+import {
+  berthCenter,
+  harborSlot,
+  MAP_H,
+  MAP_W,
+  overlaps,
+  type Rect,
+  shipSlot,
+  slotAt,
+  slotRect,
+} from "../src/ui/geometry.js";
 
 const names = ["You", "Marlow", "Odessa", "Kestrel", "Bramble"];
 const nameOf = (p: number) => names[p] ?? "?";
@@ -90,17 +100,63 @@ describe("sea map geometry", () => {
       client.close();
       for (let i = 0; i < 300 && client.step(); i++) {
         const { view } = await client.getState();
-        const points = view.players.map((p) => shipPoint(view.players, p.id));
-        for (let a = 0; a < points.length; a++) {
-          for (let b = a + 1; b < points.length; b++) {
-            const pa = points[a];
-            const pb = points[b];
-            if (!pa || !pb) continue;
-            expect(Math.hypot(pa.x - pb.x, pa.y - pb.y)).toBeGreaterThan(35);
+        const rects = view.players.map((p) => slotRect(shipSlot(view.players, p.id)));
+        for (let a = 0; a < rects.length; a++) {
+          for (let b = a + 1; b < rects.length; b++) {
+            const ra = rects[a];
+            const rb = rects[b];
+            if (!ra || !rb) continue;
+            expect(overlaps(ra, rb)).toBe(false);
           }
         }
       }
     }
     expect(berthCenter(0, 3)).toBeLessThan(berthCenter(2, 3));
+  });
+});
+
+describe("ship slots", () => {
+  it("never overlap between different places, for 3, 4 and 5 players", () => {
+    for (const n of [3, 4, 5]) {
+      const places: { name: string; rect: Rect }[] = [];
+      for (let i = 0; i < n; i++) {
+        places.push({ name: "ocean", rect: slotRect(slotAt("ocean", 0, i)) });
+        places.push({ name: "island", rect: slotRect(slotAt("island", i, i)) });
+        places.push({ name: "bank", rect: slotRect(slotAt("bank", i, i)) });
+      }
+      for (let h = 0; h < n; h++) {
+        // At most n - 1 ships can visit a harbor (its owner never sails to it).
+        for (let count = 1; count < n; count++) {
+          for (let idx = 0; idx < count; idx++) {
+            places.push({ name: `harbor-${h}`, rect: slotRect(harborSlot(h, idx, count, n)) });
+          }
+        }
+      }
+      for (const a of places) {
+        // Inside the map.
+        expect(a.rect.x0).toBeGreaterThanOrEqual(0);
+        expect(a.rect.x1).toBeLessThanOrEqual(MAP_W);
+        expect(a.rect.y1).toBeLessThanOrEqual(MAP_H);
+        for (const b of places) {
+          if (a.name !== b.name && overlaps(a.rect, b.rect)) {
+            throw new Error(`${n} players: ${a.name} overlaps ${b.name}`);
+          }
+        }
+      }
+      // The same place never stacks two ships on one spot either.
+      for (let i = 0; i < n; i++) {
+        for (let j = i + 1; j < n; j++) {
+          expect(overlaps(slotRect(slotAt("island", i, i)), slotRect(slotAt("island", j, j)))).toBe(
+            false,
+          );
+          expect(overlaps(slotRect(slotAt("bank", i, i)), slotRect(slotAt("bank", j, j)))).toBe(
+            false,
+          );
+          expect(overlaps(slotRect(slotAt("ocean", 0, i)), slotRect(slotAt("ocean", 0, j)))).toBe(
+            false,
+          );
+        }
+      }
+    }
   });
 });

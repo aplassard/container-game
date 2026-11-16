@@ -102,4 +102,58 @@ describe("playing through the controls", () => {
     expect(screen.getByTestId("notice").textContent).toMatch(/Too late/);
     session.stop();
   });
+
+  it("disables the confirm button while a choice is being sent", async () => {
+    const { client, session } = await humanTurn(5);
+    let release: () => void = () => {};
+    const real = client.submit.bind(client);
+    client.submit = (id, choice) =>
+      new Promise((resolve) => {
+        release = () => void real(id, choice).then(resolve);
+      });
+    fireEvent.click(screen.getByTestId("action-build"));
+    const confirm = within(screen.getByRole("dialog")).getByTestId("confirm") as HTMLButtonElement;
+    fireEvent.click(confirm);
+    await flush();
+    expect(confirm.disabled).toBe(true);
+    expect((screen.getByTestId("end-turn") as HTMLButtonElement).disabled).toBe(true);
+    release();
+    await flush(80);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    session.stop();
+  });
+
+  it("keeps the dialog open with the message when sending fails", async () => {
+    const { client, session } = await humanTurn(5);
+    client.submit = async () => ({ status: "error", message: "The game server is restarting." });
+    fireEvent.click(screen.getByTestId("action-build"));
+    fireEvent.click(within(screen.getByRole("dialog")).getByTestId("confirm"));
+    await flush();
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(screen.getByTestId("composer-error").textContent).toMatch(/restarting/);
+    session.stop();
+  });
+
+  it("closes the dialog when the decision was already resolved by a timeout", async () => {
+    const { client, session } = await humanTurn(5);
+    client.submit = async () => ({
+      status: "already_resolved",
+      resolution: { choice: { kind: "endTurn" }, by: "timeout" },
+    });
+    fireEvent.click(screen.getByTestId("action-build"));
+    fireEvent.click(within(screen.getByRole("dialog")).getByTestId("confirm"));
+    await flush();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByTestId("notice").textContent).toMatch(/Too late/);
+    session.stop();
+  });
+
+  it("stops and says so when the seat link is refused while sending", async () => {
+    const { client, session } = await humanTurn(5);
+    client.submit = async () => ({ status: "auth" });
+    fireEvent.click(screen.getByTestId("end-turn"));
+    await flush();
+    expect(session.getState().status).toBe("auth");
+    expect(screen.getByText(/not valid/)).toBeTruthy();
+  });
 });

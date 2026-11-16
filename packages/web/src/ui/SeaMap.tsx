@@ -3,12 +3,23 @@
 // between places by CSS transitions on their position.
 
 import type { BankAuction, Color, ColorCounts, PublicPlayer } from "@container/engine";
-import type { CSSProperties } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import { COLORS, sumCounts, totals } from "../game/counts.js";
 import { lotName, poss } from "../game/describe.js";
 import { Box, BoxPile } from "./Box.js";
 import { useGame } from "./context.js";
-import { berthCenter, MAP_H, MAP_W, pct, QUAY, shipPoint } from "./geometry.js";
+import {
+  BANK_MOORING_CENTER,
+  berthCenter,
+  ISLAND_DOCK_CENTER,
+  MAP_H,
+  MAP_W,
+  OCEAN_CENTER,
+  OCEAN_LABEL,
+  pct,
+  QUAY,
+  shipSlot,
+} from "./geometry.js";
 import { keys } from "./keys.js";
 import { useMaybePlay } from "./play/context.js";
 import { SeaBackdrop } from "./SeaBackdrop.js";
@@ -17,15 +28,20 @@ const SLOT_KEYS = keys(5, "slot");
 
 function Ship({ player, players }: { player: PublicPlayer; players: readonly PublicPlayer[] }) {
   const { nameOf, colorOf, me, view } = useGame();
-  const point = shipPoint(players, player.id);
+  const slot = shipSlot(players, player.id);
   const cargo: Color[] = [];
   for (const c of COLORS) for (let i = 0; i < player.ship.cargo[c]; i++) cargo.push(c);
   const active = view.turn.activePlayer === player.id;
-  const style = { ...pct(point), "--pc": colorOf(player.id) } as CSSProperties;
+  const style = {
+    ...pct(slot),
+    "--pc": colorOf(player.id),
+    "--s": String(slot.scale),
+  } as CSSProperties;
   const name = nameOf(player.id);
+  const docked = player.ship.location !== "ocean";
   return (
     <div
-      className={`ship${active ? " ship-active" : ""}${player.id === me ? " ship-mine" : ""}`}
+      className={`ship${active ? " ship-active" : ""}${player.id === me ? " ship-mine" : ""}${docked ? " ship-docked" : ""}`}
       style={style}
       data-anchor={`ship:${player.id}`}
       data-testid={`ship-${player.id}`}
@@ -37,6 +53,10 @@ function Ship({ player, players }: { player: PublicPlayer; players: readonly Pub
       role="img"
       aria-label={`${poss(name)} ship${cargo.length ? ` carrying ${cargo.length}` : ", empty"}`}
     >
+      <svg className="ship-wake" viewBox="0 0 120 40" aria-hidden="true">
+        <path className="wake-v" d="M118 20 L10 4 M118 20 L10 36" />
+        <path className="wake-foam" d="M118 14 Q70 10 0 20 Q70 30 118 26 Z" />
+      </svg>
       <div className="ship-deck">
         <span className="ship-bridge" aria-hidden="true" />
         {SLOT_KEYS.map((key, i) => {
@@ -48,14 +68,16 @@ function Ship({ player, players }: { player: PublicPlayer; players: readonly Pub
           );
         })}
       </div>
-      <svg className="ship-hull" viewBox="0 0 120 22" aria-hidden="true">
-        <path d="M0 1.5 H111 Q121 1.5 119 8 L111 21 H8 Z" fill="var(--pc)" />
-        <path d="M0 1.5 H111 Q121 1.5 119 8 L118.5 9 H1.2 Z" fill="#fff" opacity="0.18" />
-        <path d="M4.5 15 H115 L111 21 H8 Z" fill="#0a1622" opacity="0.45" />
-        <path d="M0 1.5 H111" stroke="#fff" strokeOpacity="0.45" strokeWidth="1" />
-      </svg>
-      <div className="ship-name">{name}</div>
-      <div className="ship-wake" aria-hidden="true" />
+      <div className="ship-hull">
+        <svg viewBox="0 0 132 26" preserveAspectRatio="none" aria-hidden="true">
+          <path d="M0 2 H118 Q131 2 131 9 L119 25 H7 L0 2 Z" fill="var(--pc)" />
+          <path d="M0 2 H118 Q131 2 131 9 L130 10 H1.6 Z" fill="#fff" opacity="0.22" />
+          <path d="M3 17 H125 L119 25 H7 Z" fill="#06111c" opacity="0.5" />
+          <path d="M0 2 H118" stroke="#fff" strokeOpacity="0.5" strokeWidth="1" />
+          <path className="bow-wave" d="M124 22 Q130 20 133 23" />
+        </svg>
+        <span className="ship-name">{name}</span>
+      </div>
     </div>
   );
 }
@@ -120,7 +142,7 @@ function BidTile({ auction }: { auction: BankAuction }) {
       ) : (
         <BoxPile
           counts={totals([...auction.containers.factory, ...auction.containers.harbor])}
-          max={4}
+          max={2}
           label="container bid"
         />
       )}
@@ -241,28 +263,28 @@ function SailHotspots() {
       key: "ocean",
       label: "Sail to the open sea",
       to: "ocean",
-      at: { x: 640, y: 236 },
+      at: OCEAN_CENTER,
     });
   if (s.island)
     spots.push({
       key: "island",
       label: "Sail to Container Island",
       to: "island",
-      at: { x: 456, y: 330 },
+      at: ISLAND_DOCK_CENTER,
     });
   if (s.bank)
     spots.push({
       key: "bank",
       label: "Sail to the Off-Shore Bank",
       to: "bank",
-      at: { x: 870, y: 322 },
+      at: BANK_MOORING_CENTER,
     });
   for (const h of s.harbors) {
     spots.push({
       key: `harbor-${h.player}`,
       label: `Sail to ${poss(nameOf(h.player))} harbor`,
       to: { harbor: h.player },
-      at: { x: berthCenter(h.player, n), y: 436 },
+      at: { x: berthCenter(h.player, n), y: 422 },
     });
   }
   return (
@@ -285,7 +307,7 @@ function SailHotspots() {
   );
 }
 
-export function SeaMap() {
+export function SeaMap({ children }: { children?: ReactNode }) {
   const { view } = useGame();
   return (
     <div className="sea-wrap">
@@ -294,13 +316,14 @@ export function SeaMap() {
         <ScoringPlots />
         <Bank />
         <Berths />
-        <div className="map-title sea-title" style={pct({ x: 632, y: 112 })}>
+        <div className="map-title sea-title" style={pct(OCEAN_LABEL)}>
           Open sea
         </div>
         {view.players.map((p: PublicPlayer) => (
           <Ship key={p.id} player={p} players={view.players} />
         ))}
         <SailHotspots />
+        {children}
       </div>
     </div>
   );

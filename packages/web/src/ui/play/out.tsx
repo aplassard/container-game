@@ -122,6 +122,12 @@ function CardWorth({ counts }: { counts: ColorCounts }) {
   );
 }
 
+/** "A", "A and B", "A, B and C". */
+function listText(names: readonly string[]): string {
+  if (names.length <= 1) return names[0] ?? "";
+  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+}
+
 function SellerComposer({ id, moves }: { id: number; moves: SellerMoves }) {
   const { nameOf } = useGame();
   const { close } = usePlay();
@@ -130,7 +136,7 @@ function SellerComposer({ id, moves }: { id: number; moves: SellerMoves }) {
   );
   const accept = B.sellerAccept(moves, winner);
   const buyout = B.sellerBuyout(moves);
-  const top = moves.finalists.map(nameOf).join(" and ");
+  const top = listText(moves.finalists.map(nameOf));
   return (
     <Modal
       title="Your delivery: sell or keep?"
@@ -225,6 +231,7 @@ function ReturnComposer({ id, moves }: { id: number; moves: ReturnPlacementMoves
     >
       {factory.length > 0 ? (
         <ArrangeLots
+          freshTag="back"
           units={factory}
           prices={FACTORY_LOT_PRICES}
           onChange={setFactory}
@@ -234,6 +241,7 @@ function ReturnComposer({ id, moves }: { id: number; moves: ReturnPlacementMoves
       ) : null}
       {harbor.length > 0 ? (
         <ArrangeLots
+          freshTag="back"
           units={harbor}
           prices={HARBOR_LOT_PRICES}
           onChange={setHarbor}
@@ -314,6 +322,15 @@ function SeizureComposer({ id, moves }: { id: number; moves: SeizureMoves }) {
   const { close } = usePlay();
   const [index, setIndex] = useState(0);
   const built = B.seizure(moves, index);
+  // Options that take the same containers differ only in which Bank lot each one goes to.
+  const groups: { key: string; indices: number[] }[] = [];
+  moves.choices.forEach((c, i) => {
+    const key = JSON.stringify(c.containers);
+    const g = groups.find((x) => x.key === key);
+    if (g) g.indices.push(i);
+    else groups.push({ key, indices: [i] });
+  });
+  const current = groups.find((g) => g.indices.includes(index));
   return (
     <Modal
       title={`The Bank seizes from ${nameOf(moves.defaulter)}`}
@@ -327,35 +344,72 @@ function SeizureComposer({ id, moves }: { id: number; moves: SeizureMoves }) {
         </>
       }
     >
+      <div className="arrange-label">What the Bank takes</div>
       <div className="choice-grid">
-        {moves.choices.map((c, i) => (
-          <button
-            // biome-ignore lint/suspicious/noArrayIndexKey: the engine's option order
-            key={i}
-            type="button"
-            className={`choice-card${i === index ? " choice-on" : ""}`}
-            aria-pressed={i === index}
-            data-testid={`seizure-${i}`}
-            onClick={() => setIndex(i)}
-          >
-            {c.containers.map((s, k) => (
-              <span
-                // biome-ignore lint/suspicious/noArrayIndexKey: positional
-                key={k}
-                className="seize-item"
-              >
-                <Box color={s.color} size={14} />
-                <span className="choice-meta">
-                  {LOCATION_TEXT[moves.locations[k] ?? "factory"]}
-                  {s.lot !== null && s.lot !== undefined
-                    ? ` $${(moves.locations[k] === "harbor" ? HARBOR_LOT_PRICES : FACTORY_LOT_PRICES)[s.lot]}`
-                    : ""}
+        {groups.map((g) => {
+          const c = moves.choices[g.indices[0] ?? 0];
+          if (!c) return null;
+          const on = g.indices.includes(index);
+          return (
+            <button
+              key={g.key}
+              type="button"
+              className={`choice-card${on ? " choice-on" : ""}`}
+              aria-pressed={on}
+              data-testid={`seizure-${g.indices[0]}`}
+              onClick={() => setIndex(g.indices[0] ?? 0)}
+            >
+              {c.containers.map((it, k) => (
+                <span
+                  // biome-ignore lint/suspicious/noArrayIndexKey: positional
+                  key={k}
+                  className="seize-item"
+                >
+                  <Box color={it.color} size={14} />
+                  <span className="choice-meta">
+                    {LOCATION_TEXT[moves.locations[k] ?? "factory"]}
+                    {it.lot !== null && it.lot !== undefined
+                      ? ` $${(moves.locations[k] === "harbor" ? HARBOR_LOT_PRICES : FACTORY_LOT_PRICES)[it.lot]}`
+                      : ""}
+                  </span>
                 </span>
-              </span>
-            ))}
-          </button>
-        ))}
+              ))}
+            </button>
+          );
+        })}
       </div>
+      {current && current.indices.length > 1 ? (
+        <>
+          <div className="arrange-label">The order they go into the Bank's container lots</div>
+          <div className="choice-grid">
+            {current.indices.map((i) => {
+              const c = moves.choices[i];
+              if (!c) return null;
+              return (
+                <button
+                  key={i}
+                  type="button"
+                  className={`choice-card${i === index ? " choice-on" : ""}`}
+                  aria-pressed={i === index}
+                  data-testid={`seizure-order-${i}`}
+                  onClick={() => setIndex(i)}
+                >
+                  {c.paymentOrder.map((color, k) => (
+                    <span
+                      // biome-ignore lint/suspicious/noArrayIndexKey: positional
+                      key={k}
+                      className="seize-item"
+                    >
+                      <span className="choice-meta">{k + 1}.</span>
+                      <Box color={color} size={14} />
+                    </span>
+                  ))}
+                </button>
+              );
+            })}
+          </div>
+        </>
+      ) : null}
     </Modal>
   );
 }

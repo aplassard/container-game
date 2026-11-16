@@ -5,6 +5,7 @@ import type { GameLength, PlayerCount } from "@container/engine";
 import type { GameClient } from "./client/api.js";
 import { HttpClient } from "./client/http.js";
 import { takeToken } from "./client/token.js";
+import { fixtureClient, isFixture } from "./local/fixtures.js";
 import { LocalClient } from "./local/local-client.js";
 
 export const SPEEDS = { slow: 1400, normal: 650, fast: 180, turbo: 25 } as const;
@@ -50,6 +51,11 @@ export function boot(win: Window, dev: boolean): Boot {
   const token = takeToken(win.location, win.history, safeSession(win));
   if (params.get("demo") === "1" || (dev && !token)) {
     const settings = demoSettings(win.location.search);
+    const fixture = params.get("fixture");
+    if (isFixture(fixture)) {
+      const client = fixtureClient(fixture, SPEEDS[settings.speed]);
+      if (client) return { kind: "demo", client, settings };
+    }
     const client = new LocalClient({
       seed: settings.seed,
       players: settings.players,

@@ -1,0 +1,48 @@
+// "Auto-pass my turns": while on, each of the human's open decisions gets the default choice
+// (end the turn, bid nothing, accept the sale, …) after a short pause, so a game can be run to
+// its end. A visible, ordinary player choice: the same defaults a missed deadline would apply.
+
+import { useEffect, useRef } from "react";
+import { defaultFor } from "../../game/choices.js";
+import { useGame } from "../context.js";
+import { usePlay } from "./context.js";
+
+const PAUSE_MS = 350;
+
+export function AutoPasser() {
+  const { snapshot, view } = useGame();
+  const { autoPass, busy, send } = usePlay();
+  const next = snapshot.decisions[0] ?? null;
+  // The latest decision and sender, read when the timer fires (the effect is keyed by the id).
+  const latest = useRef({ next, send });
+  latest.current = { next, send };
+  const id = next?.id ?? null;
+  const finished = view.phase === "finished";
+  useEffect(() => {
+    if (!autoPass || busy || id === null || finished) return;
+    const t = setTimeout(() => {
+      const d = latest.current.next;
+      if (!d || d.id !== id) return;
+      const built = defaultFor(d);
+      if (built.ok) void latest.current.send(d.id, built.choice);
+    }, PAUSE_MS);
+    return () => clearTimeout(t);
+  }, [autoPass, busy, id, finished]);
+  return null;
+}
+
+export function AutoPassToggle() {
+  const { autoPass, setAutoPass } = usePlay();
+  return (
+    <label className="toggle autopass" title="Submit the default for each of your decisions">
+      <input
+        type="checkbox"
+        checked={autoPass}
+        onChange={(e) => setAutoPass(e.target.checked)}
+        data-testid="auto-pass"
+      />
+      <span className="toggle-track" aria-hidden="true" />
+      <span>Auto-pass my turns</span>
+    </label>
+  );
+}

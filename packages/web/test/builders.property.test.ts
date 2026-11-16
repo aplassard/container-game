@@ -4,6 +4,7 @@
 
 import type { Choice } from "@container/engine";
 import { describe, expect, it } from "vitest";
+import { defaultFor } from "../src/game/choices.js";
 import { LocalClient } from "../src/local/local-client.js";
 import { Rng } from "../src/local/rng.js";
 import { sampleChoices } from "./sampler.js";
@@ -28,7 +29,10 @@ describe("choice builders", () => {
         for (let seat = 0; seat < players; seat++) {
           const view = client.viewOf(seat);
           for (const d of view.decisions) {
-            const built = sampleChoices(view, d, rng);
+            // The auto-pass default is always buildable and legal too.
+            const auto = defaultFor(d);
+            if (!auto.ok) throw new Error(`${d.kind}: no auto-pass choice: ${auto.reason}`);
+            const built = [...sampleChoices(view, d, rng), auto];
             let okCount = 0;
             for (const b of built) {
               if (!b.ok) continue;

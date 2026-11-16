@@ -7,6 +7,7 @@ import "@fontsource/barlow-condensed/latin-700.css";
 import "./styles/tokens.css";
 import "./styles/app.css";
 import "./styles/play.css";
+import "./styles/moments.css";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App, Splash } from "./App.js";

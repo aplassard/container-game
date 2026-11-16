@@ -1,17 +1,22 @@
 import type { PublicPlayer } from "@container/engine";
-import { type ReactNode, useEffect, useMemo, useSyncExternalStore } from "react";
+import { type ReactNode, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type { LocalClient } from "./local/local-client.js";
 import type { GameSession } from "./store/session.js";
 import { Animator } from "./ui/Animator.js";
+import { AuctionStage } from "./ui/AuctionStage.js";
+import { Ceremony } from "./ui/Ceremony.js";
 import { GameProvider, makeGameInfo } from "./ui/context.js";
 import { DemoControls } from "./ui/DemoControls.js";
 import { EventLog } from "./ui/EventLog.js";
+import { HowToPlay } from "./ui/HowToPlay.js";
 import { NowPanel } from "./ui/NowPanel.js";
 import { PlayerBoard } from "./ui/PlayerBoard.js";
 import { ActionPanel, ComposerHost } from "./ui/play/ActionPanel.js";
+import { AutoPasser, AutoPassToggle } from "./ui/play/AutoPass.js";
 import { PlayProvider } from "./ui/play/context.js";
 import { SeaMap } from "./ui/SeaMap.js";
 import { ConnectionBadge, Logo, TopBar } from "./ui/TopBar.js";
+import { TurnBanner } from "./ui/TurnBanner.js";
 import { YouPanel } from "./ui/YouPanel.js";
 
 export function Splash({ title, children }: { title: string; children?: ReactNode }) {
@@ -44,6 +49,8 @@ export function App({ session, demo }: { session: GameSession; demo?: LocalClien
     () => (state.snapshot ? makeGameInfo(state.snapshot) : null),
     [state.snapshot],
   );
+  const [scoresOpen, setScoresOpen] = useState(true);
+  const [scoresSeen, setScoresSeen] = useState(false);
 
   if (state.status === "auth") {
     return (
@@ -92,7 +99,10 @@ export function App({ session, demo }: { session: GameSession; demo?: LocalClien
                 <PlayerBoard key={p.id} player={p} size="compact" />
               ))}
             </div>
-            <SeaMap />
+            <SeaMap>
+              <AuctionStage events={state.events} />
+              <TurnBanner />
+            </SeaMap>
             {mine ? (
               <div className="my-board">
                 <PlayerBoard player={mine} size="full" />
@@ -101,6 +111,12 @@ export function App({ session, demo }: { session: GameSession; demo?: LocalClien
           </main>
           <aside className="rail">
             <YouPanel />
+            {view.phase !== "finished" ? (
+              <div className="rail-tools">
+                <AutoPassToggle />
+                <HowToPlay />
+              </div>
+            ) : null}
             <ActionPanel>
               <NowPanel />
             </ActionPanel>
@@ -108,6 +124,28 @@ export function App({ session, demo }: { session: GameSession; demo?: LocalClien
           </aside>
           <Animator batch={state.batch} snapshot={state.snapshot} />
           <ComposerHost />
+          <AutoPasser />
+          {view.phase === "finished" ? (
+            scoresOpen ? (
+              <Ceremony
+                scores={view.scores}
+                instant={scoresSeen}
+                onClose={() => {
+                  setScoresOpen(false);
+                  setScoresSeen(true);
+                }}
+              />
+            ) : (
+              <button
+                type="button"
+                className="btn btn-primary reopen-scoring"
+                onClick={() => setScoresOpen(true)}
+                data-testid="open-scoring"
+              >
+                Final scores
+              </button>
+            )
+          ) : null}
         </div>
       </PlayProvider>
     </GameProvider>
