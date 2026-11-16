@@ -31,6 +31,7 @@ import {
 import { agentEnv, serverEnv } from "./env.js";
 import { choosePort, HOST } from "./ports.js";
 import { nodeArgs, spawnChild } from "./process.js";
+import { logOffset, serverReady } from "./ready.js";
 import {
   DEFAULT_POLICY,
   type SpawnFn,
@@ -101,16 +102,6 @@ function takeLock(dir: string): () => void {
     }
   }
   throw new UsageError(`cannot lock ${dir}`);
-}
-
-async function healthy(base: string): Promise<boolean> {
-  try {
-    const res = await fetch(`${base}/api/health`, { signal: AbortSignal.timeout(2_000) });
-    await res.body?.cancel();
-    return res.ok;
-  } catch {
-    return false;
-  }
 }
 
 interface ScoreLine {
@@ -221,12 +212,16 @@ async function play(
   for (const s of agents) nameOf.set(`agent-${s.seat}`, `${s.name} (agent-${s.seat})`);
 
   let stopping = false;
+  const serverLog = join(dir, "server.log");
+  /** Where the current server run's lines start in its log. */
+  let serverLogOffset = logOffset(serverLog);
   const runFile = join(dir, RUN_FILE);
   const supervisor: Supervisor = new Supervisor(
     deps.spawn ?? spawnChild,
     systemClock,
     { ...DEFAULT_POLICY, maxRestarts: options.agentMaxRestarts },
     (event) => {
+      if (event.type === "spawn" && event.kind === "server") serverLogOffset = logOffset(serverLog);
       report(event);
       writeRunFile();
     },
@@ -291,7 +286,7 @@ async function play(
       paths.web,
     ]),
     env: serverEnv(io.env),
-    logPath: join(dir, "server.log"),
+    logPath: serverLog,
   });
 
   let stopReason: string | null = null;
@@ -309,7 +304,15 @@ async function play(
 
   // Wait for the server (it replays the database when resuming).
   const healthDeadline = Date.now() + HEALTH_TIMEOUT_MS;
-  while (!(await healthy(base))) {
+  const ready = (): Promise<boolean> =>
+    serverReady({
+      base,
+      port,
+      logPath: serverLog,
+      offset: serverLogOffset,
+      running: () => supervisor.status("server") === "running",
+    });
+  while (!(await ready())) {
     if (stopReason !== null) return shutdown(0);
     if (supervisor.status("server") === "failed") return shutdown(1);
     if (Date.now() > healthDeadline) {
