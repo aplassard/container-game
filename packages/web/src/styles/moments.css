@@ -49,6 +49,7 @@
 
 .score-cols {
   display: grid;
+  font-variant-numeric: tabular-nums;
   gap: 14px;
 }
 .score-col {
@@ -236,9 +237,6 @@
 .score-lines .score-total dd {
   font-size: 30px;
   color: var(--lamp-hot);
-}
-.tally {
-  font-variant-numeric: tabular-nums;
 }
 
 /* podium */

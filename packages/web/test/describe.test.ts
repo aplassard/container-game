@@ -10,7 +10,7 @@ import {
   MAP_W,
   overlaps,
   type Rect,
-  shipPoint,
+  shipSlot,
   slotAt,
   slotRect,
 } from "../src/ui/geometry.js";
@@ -100,13 +100,13 @@ describe("sea map geometry", () => {
       client.close();
       for (let i = 0; i < 300 && client.step(); i++) {
         const { view } = await client.getState();
-        const points = view.players.map((p) => shipPoint(view.players, p.id));
-        for (let a = 0; a < points.length; a++) {
-          for (let b = a + 1; b < points.length; b++) {
-            const pa = points[a];
-            const pb = points[b];
-            if (!pa || !pb) continue;
-            expect(Math.hypot(pa.x - pb.x, pa.y - pb.y)).toBeGreaterThan(35);
+        const rects = view.players.map((p) => slotRect(shipSlot(view.players, p.id)));
+        for (let a = 0; a < rects.length; a++) {
+          for (let b = a + 1; b < rects.length; b++) {
+            const ra = rects[a];
+            const rb = rects[b];
+            if (!ra || !rb) continue;
+            expect(overlaps(ra, rb)).toBe(false);
           }
         }
       }

@@ -62,8 +62,13 @@ export function domMismatches(root: ParentNode, view: PlayerView, me: number): s
     const plot = parsePile(pileOf(q(`[data-testid="plot-${p.id}"]`)) ?? "empty");
     if (!same(plot, counts(p.scoringArea))) problems.push(`p${p.id} island plot`);
     const cash = board.querySelector(".board-cash")?.textContent ?? "";
-    if (p.id === me ? cash !== `$${view.you.cash}` : !cash.includes("?"))
-      problems.push(`p${p.id} cash ${cash}`);
+    const expected =
+      p.id === me
+        ? `$${view.you.cash}`
+        : view.phase === "finished"
+          ? `$${view.scores.players[p.id]?.cash}`
+          : "$ ?";
+    if (cash !== expected) problems.push(`p${p.id} cash ${cash}`);
   }
   return problems;
 }
