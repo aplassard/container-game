@@ -137,12 +137,15 @@ export function ArrangeLots({
   onChange,
   label,
   testId = "arrange",
+  freshTag = "new",
 }: {
   units: readonly Unit[];
   prices: readonly number[];
   onChange: (units: Unit[]) => void;
   label: string;
   testId?: string;
+  /** The little tag on the containers this choice places ("new", "back", …). */
+  freshTag?: string;
 }) {
   const [selected, setSelected] = useState<number | null>(null);
   const move = (i: number, lot: number) => {
@@ -186,6 +189,7 @@ export function ArrangeLots({
                     aria-pressed={selected === i}
                     aria-label={`${u.color} container${u.fresh ? " (new)" : ""} at $${price}; arrow keys move it`}
                     data-testid={`${testId}-unit-${i}`}
+                    data-tag={u.fresh ? freshTag : undefined}
                     onClick={() => setSelected(selected === i ? null : i)}
                     onKeyDown={(e) => {
                       if (e.key === "ArrowLeft") {
