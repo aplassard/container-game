@@ -42,9 +42,9 @@ const STEP_MS: Record<Step, number> = {
   podium: 0,
 };
 
-function useReveal(): { at: number; showAll: () => void } {
+function useReveal(instant: boolean): { at: number; showAll: () => void } {
   const reduced = useMemo(() => prefersReducedMotion(), []);
-  const [at, setAt] = useState(reduced ? STEPS.length - 1 : 0);
+  const [at, setAt] = useState(reduced || instant ? STEPS.length - 1 : 0);
   useEffect(() => {
     if (at >= STEPS.length - 1) return;
     const step = STEPS[at] ?? "podium";
@@ -248,9 +248,18 @@ function Podium({ scores }: { scores: Scores }) {
   );
 }
 
-export function Ceremony({ scores, onClose }: { scores: Scores; onClose: () => void }) {
+export function Ceremony({
+  scores,
+  onClose,
+  instant = false,
+}: {
+  scores: Scores;
+  onClose: () => void;
+  /** Show the end result at once (the ceremony was already watched). */
+  instant?: boolean;
+}) {
   const { nameOf, me } = useGame();
-  const { at, showAll } = useReveal();
+  const { at, showAll } = useReveal(instant);
   const done = at >= STEPS.length - 1;
   const reduced = useMemo(() => prefersReducedMotion(), []);
   const shared = scores.winners.length > 1;
@@ -269,7 +278,7 @@ export function Ceremony({ scores, onClose }: { scores: Scores; onClose: () => v
       aria-labelledby="ceremony-title"
       data-testid="final-scoring"
     >
-      {done && !reduced ? <Confetti /> : null}
+      {done && !reduced && !instant ? <Confetti /> : null}
       <div className="ceremony-inner">
         <header className="ceremony-head">
           <div>

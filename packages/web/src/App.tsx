@@ -47,6 +47,7 @@ export function App({ session, demo }: { session: GameSession; demo?: LocalClien
     [state.snapshot],
   );
   const [scoresOpen, setScoresOpen] = useState(true);
+  const [scoresSeen, setScoresSeen] = useState(false);
 
   if (state.status === "auth") {
     return (
@@ -119,7 +120,14 @@ export function App({ session, demo }: { session: GameSession; demo?: LocalClien
           <AutoPasser />
           {view.phase === "finished" ? (
             scoresOpen ? (
-              <Ceremony scores={view.scores} onClose={() => setScoresOpen(false)} />
+              <Ceremony
+                scores={view.scores}
+                instant={scoresSeen}
+                onClose={() => {
+                  setScoresOpen(false);
+                  setScoresSeen(true);
+                }}
+              />
             ) : (
               <button
                 type="button"
