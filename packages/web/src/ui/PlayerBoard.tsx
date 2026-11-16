@@ -55,6 +55,7 @@ function Lot({
   anchor,
   size,
   testId,
+  max,
 }: {
   price: number;
   counts: ColorCounts;
@@ -62,13 +63,15 @@ function Lot({
   anchor: string;
   size: number;
   testId: string;
+  /** Collapse to "×n" badges beyond this many boxes. */
+  max: number;
 }) {
   const empty = sumCounts(counts) === 0 && reserve === 0;
   return (
     <div className={`lot${empty ? " lot-empty" : ""}`} data-anchor={anchor} data-testid={testId}>
       <span className="lot-price">${price}</span>
       <span className="lot-content">
-        <BoxPile counts={counts} size={size} max={6} label={`$${price} lot`} />
+        <BoxPile counts={counts} size={size} max={max} label={`$${price} lot`} />
         {keys(reserve, "r").map((key) => (
           <span
             key={key}
@@ -101,7 +104,9 @@ export function PlayerBoard({ player, size }: { player: PublicPlayer; size: "ful
   const mine = player.id === me;
   const name = nameOf(player.id);
   const kind = seats.find((s) => s.seat === player.id)?.kind ?? "agent";
-  const unit = size === "full" ? 15 : 10;
+  const unit = size === "full" ? 15 : 9;
+  // Compact boards collapse piles into "×n" badges early so lots never overflow.
+  const pileMax = size === "full" ? 6 : 2;
   const factoryUsed =
     sumLots(player.factoryLots) + player.reserveTokens.factory.reduce((a, b) => a + b, 0);
   const harborUsed =
@@ -124,6 +129,12 @@ export function PlayerBoard({ player, size }: { player: PublicPlayer; size: "ful
         <span className="board-name">{name}</span>
         {mine ? null : <span className="board-kind">{kind === "human" ? "human" : "AI"}</span>}
         <span className="board-spacer" />
+        {size === "compact" && holding > 0 ? (
+          <span className="board-holding" title="Containers waiting at the Off-Shore Bank">
+            holding
+            <BoxPile counts={player.holdingArea} size={unit} max={2} label="holding area" />
+          </span>
+        ) : null}
         <span
           className="board-cash"
           data-anchor={`cash:${player.id}`}
@@ -183,6 +194,7 @@ export function PlayerBoard({ player, size }: { player: PublicPlayer; size: "ful
                 reserve={player.reserveTokens.factory[i] ?? 0}
                 anchor={`factory:${player.id}:${i}`}
                 size={unit}
+                max={pileMax}
                 testId={`factory-lot-${player.id}-${i}`}
               />
             ))}
@@ -218,6 +230,7 @@ export function PlayerBoard({ player, size }: { player: PublicPlayer; size: "ful
                 reserve={player.reserveTokens.harbor[i] ?? 0}
                 anchor={`harbor:${player.id}:${i}`}
                 size={unit}
+                max={pileMax}
                 testId={`harbor-lot-${player.id}-${i}`}
               />
             ))}
@@ -229,7 +242,12 @@ export function PlayerBoard({ player, size }: { player: PublicPlayer; size: "ful
           </div>
           <div className="holding" title="Containers waiting at the Off-Shore Bank">
             {holding > 0 ? (
-              <BoxPile counts={player.holdingArea} size={unit} max={6} label="holding area" />
+              <BoxPile
+                counts={player.holdingArea}
+                size={unit}
+                max={size === "full" ? 6 : 2}
+                label="holding area"
+              />
             ) : (
               <span className="muted">empty</span>
             )}

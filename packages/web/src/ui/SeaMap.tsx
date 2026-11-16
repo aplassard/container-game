@@ -142,7 +142,7 @@ function BidTile({ auction }: { auction: BankAuction }) {
       ) : (
         <BoxPile
           counts={totals([...auction.containers.factory, ...auction.containers.harbor])}
-          max={4}
+          max={2}
           label="container bid"
         />
       )}
