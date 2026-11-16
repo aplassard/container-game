@@ -3,7 +3,17 @@ import { describe, expect, it } from "vitest";
 import { describeEvent } from "../src/game/describe.js";
 import { LocalClient } from "../src/local/local-client.js";
 import { flightsFor } from "../src/ui/flights.js";
-import { berthCenter, shipPoint } from "../src/ui/geometry.js";
+import {
+  berthCenter,
+  harborSlot,
+  MAP_H,
+  MAP_W,
+  overlaps,
+  type Rect,
+  shipPoint,
+  slotAt,
+  slotRect,
+} from "../src/ui/geometry.js";
 
 const names = ["You", "Marlow", "Odessa", "Kestrel", "Bramble"];
 const nameOf = (p: number) => names[p] ?? "?";
@@ -102,5 +112,51 @@ describe("sea map geometry", () => {
       }
     }
     expect(berthCenter(0, 3)).toBeLessThan(berthCenter(2, 3));
+  });
+});
+
+describe("ship slots", () => {
+  it("never overlap between different places, for 3, 4 and 5 players", () => {
+    for (const n of [3, 4, 5]) {
+      const places: { name: string; rect: Rect }[] = [];
+      for (let i = 0; i < n; i++) {
+        places.push({ name: "ocean", rect: slotRect(slotAt("ocean", 0, i)) });
+        places.push({ name: "island", rect: slotRect(slotAt("island", i, i)) });
+        places.push({ name: "bank", rect: slotRect(slotAt("bank", i, i)) });
+      }
+      for (let h = 0; h < n; h++) {
+        // At most n - 1 ships can visit a harbor (its owner never sails to it).
+        for (let count = 1; count < n; count++) {
+          for (let idx = 0; idx < count; idx++) {
+            places.push({ name: `harbor-${h}`, rect: slotRect(harborSlot(h, idx, count, n)) });
+          }
+        }
+      }
+      for (const a of places) {
+        // Inside the map.
+        expect(a.rect.x0).toBeGreaterThanOrEqual(0);
+        expect(a.rect.x1).toBeLessThanOrEqual(MAP_W);
+        expect(a.rect.y1).toBeLessThanOrEqual(MAP_H);
+        for (const b of places) {
+          if (a.name !== b.name && overlaps(a.rect, b.rect)) {
+            throw new Error(`${n} players: ${a.name} overlaps ${b.name}`);
+          }
+        }
+      }
+      // The same place never stacks two ships on one spot either.
+      for (let i = 0; i < n; i++) {
+        for (let j = i + 1; j < n; j++) {
+          expect(overlaps(slotRect(slotAt("island", i, i)), slotRect(slotAt("island", j, j)))).toBe(
+            false,
+          );
+          expect(overlaps(slotRect(slotAt("bank", i, i)), slotRect(slotAt("bank", j, j)))).toBe(
+            false,
+          );
+          expect(overlaps(slotRect(slotAt("ocean", 0, i)), slotRect(slotAt("ocean", 0, j)))).toBe(
+            false,
+          );
+        }
+      }
+    }
   });
 });
