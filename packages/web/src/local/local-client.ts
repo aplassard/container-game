@@ -13,7 +13,9 @@ import {
   type GameState,
   type PlayerCount,
   type PlayerId,
+  type PlayerView,
   resolve,
+  type Validation,
   validate,
   viewFor,
 } from "@container/engine";
@@ -23,6 +25,7 @@ import type {
   OpenDecision,
   SeatInfo,
   SeqEvent,
+  ServedView,
   StateSnapshot,
   SubmitResult,
 } from "../client/api.js";
@@ -48,6 +51,9 @@ export interface LocalClientOptions {
 }
 
 type Waiter = () => void;
+
+/** Events per page, as the server serves them. */
+export const PAGE_LIMIT = 1000;
 
 export class LocalClient implements GameClient {
   readonly mode = "demo" as const;
@@ -144,13 +150,18 @@ export class LocalClient implements GameClient {
       ...d,
       deadline: null,
     }));
+    // Like the server: bot (agent) decisions carry the time at which they would time out.
+    const served: ServedView = {
+      ...view,
+      waitingFor: view.waitingFor.map((w) => ({ ...w, deadline: this.deadlineOf(w.id) })),
+    };
     const snapshot: StateSnapshot = {
       gameId: `demo-${this.state.config.seed}`,
       you: this.human,
       seats: this.seats.map((s) => ({ ...s })),
       seq: this.highWater(),
       phase: this.state.phase,
-      view,
+      view: served,
       decisions,
     };
     if (view.phase === "finished") snapshot.scores = view.scores;
@@ -165,8 +176,12 @@ export class LocalClient implements GameClient {
 
   async getEvents(after: number, waitMs: number, signal?: AbortSignal): Promise<EventsPage> {
     const page = (): EventsPage => {
-      const events = this.visible().filter((e) => e.seq > after);
-      return { events: structuredClone(events), seq: this.highWater() };
+      // Pages of at most PAGE_LIMIT events, like the server.
+      const all = this.visible().filter((e) => e.seq > after);
+      const events = all.slice(0, PAGE_LIMIT);
+      const more = all.length > events.length;
+      const seq = more ? (events[events.length - 1]?.seq ?? after) : this.highWater();
+      return { events: structuredClone(events), seq, more };
     };
     const first = page();
     if (first.events.length > 0 || waitMs <= 0) return first;
@@ -243,6 +258,25 @@ export class LocalClient implements GameClient {
     if (!own) throw new Error(`no moves for decision ${decision.id}`);
     this.apply(decision, botChoice(view, own, this.rng));
     return true;
+  }
+
+  /**
+   * Test hooks (demo client only): any seat's view, and whether a choice would be accepted, without
+   * applying it.
+   */
+  viewOf(seat: PlayerId): PlayerView {
+    return viewFor(this.state, seat);
+  }
+
+  check(decisionId: number, choice: Choice): Validation {
+    return validate(this.state, decisionId, choice);
+  }
+
+  /** Resolves any seat's open decision (tests only); throws if illegal. */
+  force(decisionId: number, choice: Choice): void {
+    const decision = this.state.openDecisions.find((d) => d.id === decisionId);
+    if (!decision) throw new Error(`decision ${decisionId} is not open`);
+    this.apply(decision, choice);
   }
 
   close(): void {

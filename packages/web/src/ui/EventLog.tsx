@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { useMemo } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { SeqEvent } from "../client/api.js";
 import { describeEvent, type LogIcon } from "../game/describe.js";
 import { useGame } from "./context.js";
@@ -27,6 +27,47 @@ export function LogIconView({ icon }: { icon: LogIcon }) {
   );
 }
 
+/** At most one announcement every few seconds: the newest (up to three) lines since the last. */
+function useThrottledAnnouncement(
+  newest: number,
+  lines: readonly { seq: number; line: { text: string } }[],
+): string {
+  const [text, setText] = useState("");
+  const lastSeq = useRef(newest);
+  const lastAt = useRef(0);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const latest = useRef(lines);
+  latest.current = lines;
+  useEffect(() => {
+    if (newest <= lastSeq.current || timer.current) return;
+    const flush = () => {
+      timer.current = null;
+      const fresh = latest.current.filter((l) => l.seq > lastSeq.current);
+      if (fresh.length === 0) return;
+      lastSeq.current = fresh[0]?.seq ?? lastSeq.current;
+      lastAt.current = Date.now();
+      setText(
+        fresh
+          .slice(0, 3)
+          .map((l) => l.line.text)
+          .reverse()
+          .join(" "),
+      );
+    };
+    const wait = Math.max(0, lastAt.current + ANNOUNCE_EVERY_MS - Date.now());
+    timer.current = setTimeout(flush, wait);
+  }, [newest]);
+  useEffect(
+    () => () => {
+      if (timer.current) clearTimeout(timer.current);
+    },
+    [],
+  );
+  return text;
+}
+
+const ANNOUNCE_EVERY_MS = 4000;
+
 export function EventLog({ events }: { events: readonly SeqEvent[] }) {
   const { nameOf, me } = useGame();
   const lines = useMemo(() => {
@@ -39,10 +80,16 @@ export function EventLog({ events }: { events: readonly SeqEvent[] }) {
     }
     return out;
   }, [events, nameOf, me]);
+  const announcement = useThrottledAnnouncement(lines[0]?.seq ?? 0, lines);
   return (
     <section className="panel log-panel" aria-label="Game log">
       <h2 className="panel-title">Harbor log</h2>
-      <ol className="log" data-testid="event-log" aria-live="polite">
+      {/* The list itself is not a live region (in a fast game it changes many times a second);
+          a throttled summary of the newest lines is announced instead. */}
+      <p className="sr-only" role="status" aria-live="polite" data-testid="log-announcer">
+        {announcement}
+      </p>
+      <ol className="log" data-testid="event-log" aria-label="Game events, newest first">
         {lines.map(({ seq, line }) => (
           <li
             key={seq}
@@ -52,7 +99,7 @@ export function EventLog({ events }: { events: readonly SeqEvent[] }) {
             <span>{line.text}</span>
           </li>
         ))}
-        {lines.length === 0 ? <li className="log-line muted">Nothing has happened yet.</li> : null}
+        {lines.length === 0 ? <li className="log-empty muted">Nothing has happened yet.</li> : null}
       </ol>
     </section>
   );

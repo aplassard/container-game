@@ -20,6 +20,15 @@ export interface SeatInfo {
   kind: SeatKind;
 }
 
+/**
+ * Someone else's open decision as served. `deadline` is optional: the server sends it (ISO time)
+ * for agent seats whose decisions time out; it is absent or null when there is none.
+ */
+export type WaitingDecision = PlayerView["waitingFor"][number] & { deadline?: string | null };
+
+/** The redacted view as served: the engine's `PlayerView`, with optional deadlines on `waitingFor`. */
+export type ServedView = PlayerView & { waitingFor: WaitingDecision[] };
+
 /** One of the caller's own open decisions, with its legal moves and optional deadline. */
 export type OpenDecision = OwnDecision & { deadline: string | null };
 
@@ -31,7 +40,7 @@ export interface StateSnapshot {
   /** The caller's event high-water mark when the snapshot was taken. */
   seq: number;
   phase: GamePhase;
-  view: PlayerView;
+  view: ServedView;
   decisions: OpenDecision[];
   scores?: Scores;
 }
@@ -44,6 +53,11 @@ export interface EventsPage {
   events: SeqEvent[];
   /** The caller's high-water mark (never the global count). */
   seq: number;
+  /**
+   * More events are waiting (pages hold at most 1000): call again from `seq` at once, with
+   * `waitMs=0` (a catch-up page never long-polls).
+   */
+  more: boolean;
 }
 
 /** `POST /api/decisions/:id`, normalised. */
@@ -55,6 +69,8 @@ export type SubmitResult =
     }
   | { status: "rejected"; reason: string }
   | { status: "not_owner" }
+  /** The seat token was refused (401): the session stops and the page says so. */
+  | { status: "auth" }
   | { status: "error"; message: string };
 
 export interface GameClient {

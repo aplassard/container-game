@@ -3,6 +3,9 @@ import { describe, expect, it } from "vitest";
 import { App, opponentsInOrder } from "../src/App.js";
 import { LocalClient } from "../src/local/local-client.js";
 import { GameSession } from "../src/store/session.js";
+import { GameProvider, makeGameInfo } from "../src/ui/context.js";
+import { PlayerStatus } from "../src/ui/PlayerStatus.js";
+import { domMismatches } from "./dom-check.js";
 
 async function flush(ms = 30): Promise<void> {
   await act(async () => {
@@ -39,6 +42,28 @@ describe("spectator rendering", () => {
     session.stop();
   });
 
+  it("shows exactly what the view holds, for 3, 4 and 5 players over a game", async () => {
+    for (const players of [3, 4, 5] as const) {
+      const client = new LocalClient({
+        seed: 30 + players,
+        players,
+        botDelayMs: 0,
+        autoplayHuman: true,
+      });
+      client.close();
+      for (const steps of [40, 120]) {
+        for (let i = 0; i < steps; i++) client.step();
+        const session = new GameSession(client, { waitMs: 10 });
+        const r = render(<App session={session} demo={client} />);
+        await flush();
+        const s = await client.getState();
+        expect(domMismatches(r.container, s.view, s.you)).toEqual([]);
+        session.stop();
+        r.unmount();
+      }
+    }
+  });
+
   it("follows the game as the bots play", async () => {
     const client = new LocalClient({ seed: 8, players: 3, botDelayMs: 0, autoplayHuman: true });
     const session = new GameSession(client, { waitMs: 20 });
@@ -54,5 +79,38 @@ describe("spectator rendering", () => {
   it("orders opponents clockwise from the viewer", () => {
     const players = [0, 1, 2, 3, 4].map((id) => ({ id }) as never);
     expect(opponentsInOrder(players, 2).map((p: { id: number }) => p.id)).toEqual([3, 4, 0, 1]);
+  });
+});
+
+describe("agent deadlines", () => {
+  it("draws the thinking ring only when the server sent a deadline", async () => {
+    const client = new LocalClient({ seed: 3, players: 3, botDelayMs: 0, autoplayHuman: true });
+    client.close();
+    let snap = await client.getState();
+    for (let i = 0; i < 200 && snap.view.waitingFor.length === 0; i++) {
+      client.step();
+      snap = await client.getState();
+    }
+    const waiting = snap.view.waitingFor[0];
+    if (!waiting) throw new Error("no bot decision open");
+    const withDeadline = structuredClone(snap);
+    const without = structuredClone(snap);
+    for (const w of without.view.waitingFor) w.deadline = null;
+    const first = withDeadline.view.waitingFor[0];
+    if (first) first.deadline = new Date(Date.now() + 45_000).toISOString();
+    const a = render(
+      <GameProvider value={makeGameInfo(without)}>
+        <PlayerStatus player={waiting.player} />
+      </GameProvider>,
+    );
+    expect(a.queryByTestId("deadline-ring")).toBeNull();
+    a.unmount();
+    const b = render(
+      <GameProvider value={makeGameInfo(withDeadline)}>
+        <PlayerStatus player={waiting.player} />
+      </GameProvider>,
+    );
+    expect(b.getByTestId("deadline-ring").textContent).toMatch(/4[45]s/);
+    b.unmount();
   });
 });

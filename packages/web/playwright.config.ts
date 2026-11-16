@@ -21,7 +21,9 @@ export default defineConfig({
   webServer: {
     command: `npm run build && npx vite preview --host 127.0.0.1 --port ${port} --strictPort`,
     url: `http://127.0.0.1:${port}/`,
-    reuseExistingServer: !process.env.CI,
+    // Never reuse a server: another checkout's preview on the same port would be tested silently.
+    // With --strictPort a busy port fails loudly; pick another with E2E_PORT.
+    reuseExistingServer: false,
     timeout: 120_000,
   },
 });

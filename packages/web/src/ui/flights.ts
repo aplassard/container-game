@@ -96,5 +96,6 @@ export function flightsFor(events: readonly GameEvent[]): Flight[] {
         break;
     }
   }
-  return out.slice(0, MAX_FLIGHTS);
+  // The newest flights: those are what just happened.
+  return out.slice(-MAX_FLIGHTS);
 }
