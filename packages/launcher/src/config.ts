@@ -1,0 +1,395 @@
+// Command-line parsing, the game file, and the game's data directory.
+//
+// The data directory holds everything one game needs to be resumed: `game.json` (mode 0600: it
+// holds the seed and every seat's token), the server's `game.db`, one `agent-<seat>.db` per agent
+// seat, and the per-process logs. The directory is 0700. Nothing here ever prints the seed or a
+// token: error messages name fields, never values.
+
+import { randomBytes } from "node:crypto";
+import {
+  chmodSync,
+  closeSync,
+  constants,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  writeSync,
+} from "node:fs";
+import { join, resolve } from "node:path";
+import { parseArgs } from "node:util";
+
+export const LENGTHS = ["short", "standard", "extended"] as const;
+export type Length = (typeof LENGTHS)[number];
+
+export const DEFAULT_PORT = 4173;
+export const DEFAULT_AGENT_DEADLINE_MS = 90_000;
+/** The agent's own default safety margin (CONTAINER_AGENT_MARGIN_MS); see packages/agent. */
+export const AGENT_DEFAULT_MARGIN_MS = 10_000;
+/**
+ * Below about this, an agent has no time to think: it answers its fallback (a pass, a $0 bid)
+ * every time, and a game of passes never ends.
+ */
+export const MIN_AGENT_DEADLINE_MS = 2_000;
+export const DEFAULT_AGENT_MAX_RESTARTS = 10;
+export const MAX_NAME_LENGTH = 32;
+
+/** Fixed, port-themed names for the agent seats (seat 1 gets the first). */
+export const AGENT_NAMES: readonly string[] = [
+  "Captain Crane",
+  "Dockside Dora",
+  "Tugboat Tess",
+  "Quay Quentin",
+];
+
+export interface Options {
+  help: boolean;
+  /** null: start a new game; else the data directory of the game to resume. */
+  resume: string | null;
+  players: 3 | 4 | 5;
+  length: Length;
+  /** null: a fresh random seed. */
+  seed: number | null;
+  /** 0: let the system pick a free port. */
+  port: number;
+  /** false when --port was given: then a busy port is an error, not a reason to move on. */
+  portFallForward: boolean;
+  agentDeadlineMs: number;
+  humanDeadlineMs: number | null;
+  /** null: `.container-game/<timestamp>` under the current directory. */
+  data: string | null;
+  fakeAgents: boolean;
+  humanName: string;
+  open: boolean;
+  /** Passed to the agents as CONTAINER_AGENT_MARGIN_MS; null: the agent's default. */
+  agentMarginMs: number | null;
+  /** Restarts an agent may use within a minute before the launcher gives up on it. */
+  agentMaxRestarts: number;
+}
+
+export class UsageError extends Error {
+  override readonly name = "UsageError";
+}
+
+export const USAGE = `Usage: npm start -- [options]
+
+Starts one game of Container: the game server, one process per computer player, and prints the
+link for you to open in your browser.
+
+  --players <3|4|5>          players including you (default 3)
+  --length <short|standard|extended>
+                             game length (default standard)
+  --human-name <name>        your name at the table (default "You")
+  --fake-agents              scripted stand-ins instead of the language model (no API key needed;
+                             also used automatically when OPENROUTER_API_KEY is not set)
+  --port <n>                 port to serve on (default ${DEFAULT_PORT}, moving on to the next free
+                             one if it is busy; 0 lets the system pick)
+  --data <dir>               where the game is stored (default .container-game/<timestamp>)
+  --resume <dir>             continue the game stored in <dir>
+  --open                     also open the link in your default browser
+  --help                     this text
+
+Advanced:
+  --seed <int>               deal a specific game (never printed)
+  --agent-deadline-ms <n>    time each computer player has per decision (default ${DEFAULT_AGENT_DEADLINE_MS})
+  --human-deadline-ms <n>    give yourself a deadline too (default: none)
+  --agent-margin-ms <n>      how long before its deadline an agent falls back to the default move
+                             (default: the agent's own, scaled down for short deadlines)
+  --agent-max-restarts <n>   crashes per minute after which an agent is left down (default ${DEFAULT_AGENT_MAX_RESTARTS})
+
+Environment: OPENROUTER_API_KEY (the computer players' model key; never printed or logged).
+Stop with Ctrl-C; the game can be resumed with --resume.`;
+
+function int(value: string, flag: string, min: number, max = Number.MAX_SAFE_INTEGER): number {
+  if (!/^\d+$/.test(value)) throw new UsageError(`${flag} must be a whole number`);
+  const n = Number(value);
+  if (!Number.isSafeInteger(n) || n < min || n > max) {
+    throw new UsageError(`${flag} must be between ${min} and ${max}`);
+  }
+  return n;
+}
+
+/** Parses the launcher's argv. Throws UsageError (whose message never quotes a seed). */
+export function parseOptions(argv: readonly string[]): Options {
+  let values: Record<string, string | boolean | undefined>;
+  try {
+    ({ values } = parseArgs({
+      args: [...argv],
+      strict: true,
+      allowPositionals: false,
+      options: {
+        help: { type: "boolean", short: "h" },
+        resume: { type: "string" },
+        players: { type: "string" },
+        length: { type: "string" },
+        seed: { type: "string" },
+        port: { type: "string" },
+        "agent-deadline-ms": { type: "string" },
+        "human-deadline-ms": { type: "string" },
+        data: { type: "string" },
+        "fake-agents": { type: "boolean" },
+        "human-name": { type: "string" },
+        open: { type: "boolean" },
+        "agent-margin-ms": { type: "string" },
+        "agent-max-restarts": { type: "string" },
+      },
+    }));
+  } catch (error) {
+    // parseArgs quotes the offending argument; it may be a mistyped seed, so say less.
+    const code = (error as { code?: string }).code;
+    throw new UsageError(
+      code === "ERR_PARSE_ARGS_UNKNOWN_OPTION"
+        ? "unknown option (see --help)"
+        : "invalid arguments (see --help)",
+    );
+  }
+  const str = (k: string): string | undefined => {
+    const v = values[k];
+    return typeof v === "string" ? v : undefined;
+  };
+  const resume = str("resume") ?? null;
+  if (resume !== null) {
+    for (const k of [
+      "players",
+      "length",
+      "seed",
+      "agent-deadline-ms",
+      "human-deadline-ms",
+      "data",
+      "human-name",
+    ]) {
+      if (values[k] !== undefined) {
+        throw new UsageError(`--${k} cannot be combined with --resume: the game already has one`);
+      }
+    }
+    if (resume === "") throw new UsageError("--resume needs a directory");
+  }
+  const playersRaw = str("players") ?? "3";
+  if (!["3", "4", "5"].includes(playersRaw)) throw new UsageError("--players must be 3, 4 or 5");
+  const length = str("length") ?? "standard";
+  if (!(LENGTHS as readonly string[]).includes(length)) {
+    throw new UsageError("--length must be short, standard or extended");
+  }
+  const seedRaw = str("seed");
+  const portRaw = str("port");
+  const humanName = (str("human-name") ?? "You").trim();
+  if (humanName === "" || humanName.length > MAX_NAME_LENGTH || /\p{Cc}/u.test(humanName)) {
+    throw new UsageError(`--human-name must be 1-${MAX_NAME_LENGTH} printable characters`);
+  }
+  if (AGENT_NAMES.includes(humanName)) {
+    throw new UsageError("--human-name is already one of the computer players' names");
+  }
+  const agentDeadlineMs = str("agent-deadline-ms")
+    ? int(str("agent-deadline-ms") ?? "", "--agent-deadline-ms", MIN_AGENT_DEADLINE_MS)
+    : DEFAULT_AGENT_DEADLINE_MS;
+  const humanRaw = str("human-deadline-ms");
+  const marginRaw = str("agent-margin-ms");
+  const data = str("data");
+  if (data === "") throw new UsageError("--data needs a directory");
+  return {
+    help: values.help === true,
+    resume,
+    players: Number(playersRaw) as 3 | 4 | 5,
+    length: length as Length,
+    seed: seedRaw === undefined ? null : int(seedRaw, "--seed", 0),
+    port: portRaw === undefined ? DEFAULT_PORT : int(portRaw, "--port", 0, 65_535),
+    portFallForward: portRaw === undefined,
+    agentDeadlineMs,
+    humanDeadlineMs: humanRaw === undefined ? null : int(humanRaw, "--human-deadline-ms", 1_000),
+    data: data ?? null,
+    fakeAgents: values["fake-agents"] === true,
+    humanName,
+    open: values.open === true,
+    agentMarginMs: marginRaw === undefined ? null : int(marginRaw, "--agent-margin-ms", 0),
+    agentMaxRestarts:
+      str("agent-max-restarts") === undefined
+        ? DEFAULT_AGENT_MAX_RESTARTS
+        : int(str("agent-max-restarts") ?? "", "--agent-max-restarts", 0, 1_000_000),
+  };
+}
+
+/**
+ * The safety margin to give the agents for a deadline. An agent answers with its fallback once
+ * less than its margin is left, so a margin at or above the deadline would make every agent pass
+ * at once (and a game of passes never ends). Explicit nonsense is refused; the agent's default is
+ * scaled down for short deadlines.
+ */
+export function agentMargin(
+  deadlineMs: number,
+  requested: number | null,
+): { marginMs: number | null; adjusted: boolean } {
+  if (requested !== null) {
+    if (requested >= deadlineMs) {
+      throw new UsageError(
+        "--agent-margin-ms must be smaller than the agent deadline, or every agent move is a pass",
+      );
+    }
+    return { marginMs: requested, adjusted: false };
+  }
+  if (deadlineMs >= 2 * AGENT_DEFAULT_MARGIN_MS) return { marginMs: null, adjusted: false };
+  return { marginMs: Math.floor(deadlineMs / 4), adjusted: true };
+}
+
+export interface SeatEntry {
+  seat: number;
+  name: string;
+  kind: "human" | "agent";
+  token: string;
+}
+
+/** The game file the server reads (docs/API.md). */
+export interface GameFile {
+  config: { players: 3 | 4 | 5; length: Length; seed: number };
+  seats: SeatEntry[];
+  deadlines: { agentMs: number; humanMs: number | null };
+}
+
+export type RandomBytes = (n: number) => Buffer;
+
+/** A random seed: 48 bits, a safe integer. */
+export function randomSeed(random: RandomBytes = randomBytes): number {
+  return random(6).readUIntBE(0, 6);
+}
+
+/** A fresh game: the human in seat 0, agents in the rest, 32-byte random hex tokens. */
+export function createGameFile(options: Options, random: RandomBytes = randomBytes): GameFile {
+  const tokens = new Set<string>();
+  const seats: SeatEntry[] = [];
+  for (let seat = 0; seat < options.players; seat++) {
+    let token = random(32).toString("hex");
+    while (tokens.has(token)) token = random(32).toString("hex");
+    tokens.add(token);
+    seats.push(
+      seat === 0
+        ? { seat, name: options.humanName, kind: "human", token }
+        : { seat, name: AGENT_NAMES[seat - 1] ?? `Agent ${seat}`, kind: "agent", token },
+    );
+  }
+  return {
+    config: {
+      players: options.players,
+      length: options.length,
+      seed: options.seed ?? randomSeed(random),
+    },
+    seats,
+    deadlines: { agentMs: options.agentDeadlineMs, humanMs: options.humanDeadlineMs },
+  };
+}
+
+export const GAME_FILE = "game.json";
+export const GAME_DB = "game.db";
+export const agentDbName = (seat: number): string => `agent-${seat}.db`;
+
+/** `.container-game/<UTC timestamp>` under `cwd`, made unique with a suffix if needed. */
+export function defaultDataDir(cwd: string, now: Date): string {
+  const stamp = now
+    .toISOString()
+    .replace(/\.\d+Z$/, "Z")
+    .replace(/:/g, "-");
+  const base = join(cwd, ".container-game", stamp);
+  let dir = base;
+  for (let i = 2; existsSync(dir); i++) dir = `${base}-${i}`;
+  return dir;
+}
+
+/**
+ * Creates the data directory (0700) and writes the game file (0600, created exclusively, never
+ * overwriting). Refuses a directory that already has files in it.
+ */
+export function writeNewGame(dir: string, game: GameFile): string {
+  const path = resolve(dir);
+  mkdirSync(path, { recursive: true, mode: 0o700 });
+  if (readdirSync(path).length > 0) {
+    throw new UsageError(
+      `${path} is not empty; pick another --data directory, or --resume to continue its game`,
+    );
+  }
+  chmodSync(path, 0o700);
+  const fd = openSync(
+    join(path, GAME_FILE),
+    constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL,
+    0o600,
+  );
+  try {
+    writeSync(fd, `${JSON.stringify(game, null, 2)}\n`);
+  } finally {
+    closeSync(fd);
+  }
+  return path;
+}
+
+/** Reads a game file back and checks its shape; messages name fields, never values. */
+export function parseGameFile(text: string): GameFile {
+  let o: unknown;
+  try {
+    o = JSON.parse(text);
+  } catch {
+    throw new UsageError("the game file is not valid JSON");
+  }
+  const g = o as Partial<GameFile> | null;
+  const bad = (what: string): never => {
+    throw new UsageError(`the game file has an invalid ${what}`);
+  };
+  if (typeof g !== "object" || g === null) return bad("structure");
+  const c = g.config;
+  if (typeof c !== "object" || c === null) return bad("config");
+  if (![3, 4, 5].includes(c.players)) bad("config.players");
+  if (!(LENGTHS as readonly string[]).includes(c.length)) bad("config.length");
+  if (!Number.isSafeInteger(c.seed)) bad("config.seed");
+  const d = g.deadlines;
+  if (typeof d !== "object" || d === null) return bad("deadlines");
+  if (!Number.isSafeInteger(d.agentMs) || d.agentMs < 1) bad("deadlines.agentMs");
+  if (d.humanMs !== null && (!Number.isSafeInteger(d.humanMs) || d.humanMs < 1)) {
+    bad("deadlines.humanMs");
+  }
+  if (!Array.isArray(g.seats) || g.seats.length !== c.players) return bad("seats");
+  const tokens = new Set<string>();
+  g.seats.forEach((s, i) => {
+    if (
+      typeof s !== "object" ||
+      s === null ||
+      s.seat !== i ||
+      typeof s.name !== "string" ||
+      s.kind !== (i === 0 ? "human" : "agent") ||
+      typeof s.token !== "string" ||
+      s.token.length < 16 ||
+      tokens.has(s.token)
+    ) {
+      bad(`seats[${i}]`);
+    }
+    tokens.add(s.token);
+  });
+  return g as GameFile;
+}
+
+/** Opens a stored game for --resume: the directory, its game file and its database must exist. */
+export function loadGame(dir: string): { dir: string; game: GameFile } {
+  const path = resolve(dir);
+  let st: ReturnType<typeof statSync>;
+  try {
+    st = statSync(path);
+  } catch {
+    throw new UsageError(`cannot resume: ${path} does not exist`);
+  }
+  if (!st.isDirectory()) throw new UsageError(`cannot resume: ${path} is not a directory`);
+  let text: string;
+  try {
+    text = readFileSync(join(path, GAME_FILE), "utf8");
+  } catch {
+    throw new UsageError(`cannot resume: ${path} has no readable ${GAME_FILE}`);
+  }
+  let game: GameFile;
+  try {
+    game = parseGameFile(text);
+  } catch (error) {
+    throw new UsageError(`cannot resume: ${(error as Error).message}`);
+  }
+  if (!existsSync(join(path, GAME_DB))) {
+    throw new UsageError(`cannot resume: ${path} has no ${GAME_DB} (the game never started)`);
+  }
+  chmodSync(path, 0o700);
+  chmodSync(join(path, GAME_FILE), 0o600);
+  return { dir: path, game };
+}

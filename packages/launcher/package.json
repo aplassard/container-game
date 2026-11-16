@@ -1,0 +1,27 @@
+{
+  "name": "@container/launcher",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "bin": {
+    "container-game": "./dist/main.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "fullstack": "vitest run --config vitest.fullstack.config.ts"
+  },
+  "devDependencies": {
+    "@container/agent": "0.0.0",
+    "@container/engine": "0.0.0",
+    "@container/server": "0.0.0",
+    "@types/node": "22.19.21"
+  }
+}

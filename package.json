@@ -14,7 +14,10 @@
     "lint": "biome check .",
     "format": "biome format --write .",
     "test": "npm test --workspaces --if-present",
-    "model-check": "scripts/tlc.sh"
+    "model-check": "scripts/tlc.sh",
+    "prestart": "node packages/launcher/scripts/ensure-built.mjs",
+    "start": "node packages/launcher/dist/main.js",
+    "test:fullstack": "npm run fullstack -w @container/launcher"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.6",
