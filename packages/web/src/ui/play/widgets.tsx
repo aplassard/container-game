@@ -28,19 +28,41 @@ export function Modal({
   const id = useId();
   const ref = useRef<HTMLDivElement>(null);
   const { error } = usePlay();
+  // The latest onClose, so the effect below runs once per dialog (focus is set on open only).
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
   useEffect(() => {
     const el = ref.current;
     const first = el?.querySelector<HTMLElement>("[data-autofocus], button:not([disabled]), input");
     first?.focus();
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && onClose) {
+      if (e.key === "Escape" && closeRef.current) {
         e.preventDefault();
-        onClose();
+        closeRef.current();
+        return;
+      }
+      if (e.key !== "Tab" || !el) return;
+      // Keep Tab inside the dialog.
+      const items = [
+        ...el.querySelectorAll<HTMLElement>(
+          "button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex='-1'])",
+        ),
+      ].filter((x) => x.offsetParent !== null || x === document.activeElement);
+      const firstItem = items[0];
+      const lastItem = items[items.length - 1];
+      if (!firstItem || !lastItem) return;
+      const active = document.activeElement;
+      if (e.shiftKey && (active === firstItem || !el.contains(active))) {
+        e.preventDefault();
+        lastItem.focus();
+      } else if (!e.shiftKey && (active === lastItem || !el.contains(active))) {
+        e.preventDefault();
+        firstItem.focus();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, []);
   return (
     <div className="modal-scrim">
       <div
@@ -148,14 +170,23 @@ export function ArrangeLots({
   freshTag?: string;
 }) {
   const [selected, setSelected] = useState<number | null>(null);
+  const root = useRef<HTMLDivElement>(null);
+  const refocus = useRef<number | null>(null);
   const move = (i: number, lot: number) => {
     const next = units.map((u, k) =>
       k === i ? { ...u, lot: Math.max(0, Math.min(prices.length - 1, lot)) } : u,
     );
     onChange(next);
   };
+  // A container moved with the arrow keys is drawn in another lot: keep the focus on it.
+  useEffect(() => {
+    if (refocus.current === null) return;
+    const i = refocus.current;
+    refocus.current = null;
+    root.current?.querySelector<HTMLElement>(`[data-unit="${i}"]`)?.focus();
+  });
   return (
-    <div className="arrange" data-testid={testId}>
+    <div className="arrange" data-testid={testId} ref={root}>
       <div className="arrange-label">{label}</div>
       <div
         className="arrange-lots"
@@ -190,13 +221,16 @@ export function ArrangeLots({
                     aria-label={`${u.color} container${u.fresh ? " (new)" : ""} at $${price}; arrow keys move it`}
                     data-testid={`${testId}-unit-${i}`}
                     data-tag={u.fresh ? freshTag : undefined}
+                    data-unit={i}
                     onClick={() => setSelected(selected === i ? null : i)}
                     onKeyDown={(e) => {
                       if (e.key === "ArrowLeft") {
                         e.preventDefault();
+                        refocus.current = i;
                         move(i, u.lot - 1);
                       } else if (e.key === "ArrowRight") {
                         e.preventDefault();
+                        refocus.current = i;
                         move(i, u.lot + 1);
                       }
                     }}
