@@ -8,6 +8,7 @@ import { Ceremony } from "./ui/Ceremony.js";
 import { GameProvider, makeGameInfo } from "./ui/context.js";
 import { DemoControls } from "./ui/DemoControls.js";
 import { EventLog } from "./ui/EventLog.js";
+import { HowToPlay } from "./ui/HowToPlay.js";
 import { NowPanel } from "./ui/NowPanel.js";
 import { PlayerBoard } from "./ui/PlayerBoard.js";
 import { ActionPanel, ComposerHost } from "./ui/play/ActionPanel.js";
@@ -113,6 +114,7 @@ export function App({ session, demo }: { session: GameSession; demo?: LocalClien
             {view.phase !== "finished" ? (
               <div className="rail-tools">
                 <AutoPassToggle />
+                <HowToPlay />
               </div>
             ) : null}
             <ActionPanel>

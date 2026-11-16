@@ -621,3 +621,60 @@
     transform: translateX(30%) skewX(-12deg);
   }
 }
+
+/* ---------- how-to-play drawer ---------- */
+.drawer-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 49;
+  background: rgba(2, 8, 14, 0.5);
+}
+.drawer {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 50;
+  width: min(420px, 92vw);
+  overflow: auto;
+  padding: 18px 22px;
+  background: var(--panel-solid);
+  border-left: 1px solid var(--line-strong);
+  box-shadow: -20px 0 60px rgba(0, 0, 0, 0.6);
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--ink-dim);
+  animation: drawer-in 0.3s var(--ease);
+}
+.drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.drawer h2 {
+  margin: 0;
+  font: 700 22px / 1 var(--font-display);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink);
+}
+.drawer h3 {
+  margin: 16px 0 4px;
+  font: 700 14px / 1 var(--font-display);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--lamp-hot);
+}
+.drawer b {
+  color: var(--ink);
+}
+.drawer ul {
+  padding-left: 18px;
+  margin: 6px 0;
+}
+@keyframes drawer-in {
+  from {
+    transform: translateX(40px);
+    opacity: 0;
+  }
+}
