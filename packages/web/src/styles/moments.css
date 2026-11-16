@@ -678,3 +678,15 @@
     opacity: 0;
   }
 }
+
+/* Large screens: the ceremony grows with the window. */
+@media (min-width: 1900px) {
+  .ceremony-inner {
+    zoom: 1.3;
+  }
+}
+@media (min-width: 2400px) {
+  .ceremony-inner {
+    zoom: 1.6;
+  }
+}
