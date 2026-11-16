@@ -71,3 +71,21 @@ jobs:
       - run: npx playwright install --with-deps chromium
         working-directory: packages/web
       - run: npm run e2e -w packages/web
+
+  # The whole stack as real processes through the launcher (packages/launcher/e2e): a game to
+  # final scoring, SIGKILL chaos, an agent left down, stop and resume. Scripted agents, no network.
+  fullstack:
+    name: Full-stack e2e (launcher)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - run: npm ci
+      - run: npm run build
+      - run: npm run test:fullstack

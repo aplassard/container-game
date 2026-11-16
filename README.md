@@ -5,11 +5,69 @@ A digital version of the board game *Container* (2024 edition): one human in
 a browser plays against 2–4 LLM agents. Formal specs come first; the game
 code arrives in later pull requests, starting with the rules engine.
 
+## Play
+
+You need Node.js 22.19+ on the 22 line, 24, or 26 and later. From a fresh clone:
+
+```sh
+npm ci
+export OPENROUTER_API_KEY=...   # the computer players' model key (optional, see below)
+npm start                       # builds what is missing, then starts a 3-player game
+```
+
+`npm start` builds the packages if their output is missing or older than their sources, starts the
+game server and one process per computer player, and prints a link such as
+`http://127.0.0.1:4173/#token=…`. Open it in your browser: you are seat 1. The link carries your
+seat's key (in the URL fragment, which never reaches the server's logs), so keep it to yourself.
+Nothing is opened for you unless you pass `--open`.
+
+Options (`npm start -- --help` lists them all):
+
+| Flag | Default | |
+|---|---|---|
+| `--players 3\|4\|5` | 3 | players including you |
+| `--length short\|standard\|extended` | standard | game length |
+| `--human-name <name>` | You | your name at the table |
+| `--fake-agents` | off | scripted stand-ins instead of the language model |
+| `--port <n>` | 4173 | moves on to the next free port if busy; `0` picks any |
+| `--data <dir>` | `.container-game/<timestamp>` | where the game is stored |
+| `--resume <dir>` | | continue a stored game |
+| `--open` | off | open the link in your default browser |
+| `--seed <int>` | random | deal a specific game (never printed or logged) |
+| `--agent-deadline-ms <n>` | 90000 | time a computer player has per decision (at least 2000) |
+| `--human-deadline-ms <n>` | none | give yourself a deadline too |
+| `--agent-margin-ms <n>` | the agent's | how early an agent falls back before its deadline |
+| `--agent-max-restarts <n>` | 10 | crashes per minute after which an agent is left down |
+
+**The key.** `OPENROUTER_API_KEY` is passed only to the agent processes (never to the server) and is
+never printed or logged. Without it, or with `--fake-agents`, the opponents are *scripted
+stand-ins* — a simple built-in policy, not the language model — and the launcher says so loudly.
+They need no network and cost nothing; CI and the full-stack tests use them.
+
+**Costs.** With the default model a computer player spends about $0.00015 per decision, so a whole
+standard game against two of them costs on the order of a few cents.
+
+**Data.** Each game gets its own directory (mode 0700; `.container-game/` is git-ignored): the game
+file `game.json` (mode 0600: it holds the seed and every seat's key), the server's `game.db`, one
+`agent-<seat>.db` per computer player, and the logs `server.log` and `agent-<seat>.log`. The
+launcher's own output is one line per notable event (a restart, a crash loop, the game's end).
+
+**Stopping and resuming.** Ctrl-C stops every process cleanly. `npm start -- --resume <dir>`
+continues the game where it stopped (the launcher prints the exact command). When the game ends the
+final scores are printed and the server stays up so you can look at the board; Ctrl-C to quit.
+
+**Crashes.** Every process is supervised: a crashed agent or server is restarted (with backoff
+from 250 ms up to 5 s) on the same database, and the server applies each decision at most once, so
+a restart never duplicates a move. If an agent stays down, the server's deadlines play for it: a
+missed turn is a pass and a missed bid is $0. If the launcher itself dies, its children stop too.
+
 ## Development
 
 Needs Node.js 22.19+ on the 22 line, 24, or 26 and later. The workspace is in `packages/`: the rules
 engine (`packages/engine`) and the game server (`packages/server`, SQLite via the built-in
-`node:sqlite`; its HTTP API is described in [`docs/API.md`](docs/API.md)).
+`node:sqlite`; its HTTP API is described in [`docs/API.md`](docs/API.md)), the agent
+(`packages/agent`), the web UI (`packages/web`) and the launcher behind `npm start`
+(`packages/launcher`).
 
 ```sh
 npm ci              # install the pinned dependencies
@@ -19,6 +77,15 @@ npm run build       # emit packages/*/dist (other packages import the engine fro
 npm test            # vitest unit and property tests
 FC_NUM_RUNS=1000 FC_SEED=1 npm test -w packages/engine -- full-games   # more random full games
 ```
+
+## Test
+
+| What | Command | Notes |
+|---|---|---|
+| Unit and property tests | `npm test` | every package; no network, no processes beyond test servers |
+| Web e2e | `npm run e2e -w packages/web` | Playwright, the UI in demo mode; `npx playwright install chromium` once (after `npm ci`), or set `PW_CHROMIUM_EXECUTABLE` |
+| Full-stack e2e | `npm run build && npm run test:fullstack` | the real launcher, server and agent processes (scripted stand-ins): a whole game, SIGKILL chaos of agents and the server, an agent left down, stop and resume. About a minute |
+| Live smoke (spends money) | `node packages/agent/scripts/live-smoke.mjs --decisions 30 --budget 0.05` | one seat played by the real model; needs `OPENROUTER_API_KEY`; see `packages/agent/README.md` |
 
 ## Model checking
 
