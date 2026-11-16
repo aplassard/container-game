@@ -290,10 +290,11 @@ describe("fallback and deadline logic", () => {
     return run;
   }
 
-  it("with less time left than the margin, the agent submits the default without asking the model", async () => {
-    const s = await stubFor({ deadlineMs: 5_000 }); // margin 10 s
+  it("a deadline already past: the agent submits the default without asking the model", async () => {
+    const s = await stubFor({ deadlineMs: 2_500 });
     const owner = s.state.openDecisions[0]?.player ?? 0;
     const id = s.state.openDecisions[0]?.id ?? 0;
+    await new Promise((r) => setTimeout(r, 1_600)); // under 1 s left, after the Date-header slack
     const loop = new AgentLoop(
       createHttpApi({ baseUrl: s.url, token: s.tokens[owner] ?? "" }),
       silentLogger,
@@ -305,6 +306,31 @@ describe("fallback and deadline logic", () => {
     expect(brain.asked).toEqual([]);
     expect(s.resolutions.get(id)).toMatchObject({ by: "player", choice: { kind: "endTurn" } });
     expect(loop.records[0]).toMatchObject({ decisionId: id, by: "fallback", attempts: 0 });
+  });
+
+  it("a deadline shorter than twice the margin: the margin shrinks to half the time left (warned once)", async () => {
+    const s = await stubFor({ deadlineMs: 4_000 }); // margin 10 s
+    const owner = s.state.openDecisions[0]?.player ?? 0;
+    const id = s.state.openDecisions[0]?.id ?? 0;
+    const lines: string[] = [];
+    const loop = new AgentLoop(
+      createHttpApi({ baseUrl: s.url, token: s.tokens[owner] ?? "" }),
+      createLogger({ level: "warn", name: "t", secrets: [], write: (l) => lines.push(l) }),
+      { ...DEFAULT_SETTINGS, maxAttempts: 1 },
+    );
+    const timeouts: number[] = [];
+    const brain = new TestBrain(async (_d, t) => {
+      timeouts.push(t);
+      return { status: "unanswered", reason: "model_error" };
+    });
+    loop.attach(brain);
+    await runUntil(loop, () => loop.records.length >= 2);
+    expect(brain.asked[0]).toBe(id);
+    // About half of the ~3-4 s left (the Date header has 1 s resolution).
+    expect(timeouts[0]).toBeGreaterThan(1_000);
+    expect(timeouts[0]).toBeLessThan(2_100);
+    expect(loop.records[0]).toMatchObject({ decisionId: id, by: "fallback", attempts: 1 });
+    expect(lines.filter((l) => l.includes("safety margin"))).toHaveLength(1);
   });
 
   for (const skew of [120_000, -120_000]) {

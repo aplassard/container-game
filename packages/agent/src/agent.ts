@@ -107,6 +107,7 @@ export class AgentLoop {
   private readonly perDecision = new Map<number, DecisionState>();
   private readonly gaveUp = new Set<number>();
   private handled = 0;
+  private marginWarned = false;
   readonly records: DecisionRecord[] = [];
 
   constructor(
@@ -364,8 +365,20 @@ export class AgentLoop {
     const ds = this.decisionState(decision.id);
     // All on the monotonic clock from here on.
     const left = this.msUntil(decision.deadline, st);
-    const fallbackAt =
-      left === null ? start + this.settings.noDeadlineMs : start + left - this.settings.marginMs;
+    // The margin never takes more than half the time left: with deadlines shorter than the
+    // configured margin the model still gets half of the time instead of none.
+    let margin = this.settings.marginMs;
+    if (left !== null && left > 0 && margin > left / 2) {
+      margin = left / 2;
+      if (!this.marginWarned) {
+        this.marginWarned = true;
+        this.log.warn("deadline shorter than twice the safety margin; using half the time left", {
+          marginMs: this.settings.marginMs,
+          leftMs: Math.round(left),
+        });
+      }
+    }
+    const fallbackAt = left === null ? start + this.settings.noDeadlineMs : start + left - margin;
     const record = (by: ResolvedBy, attempts: number): void => {
       const r: DecisionRecord = {
         decisionId: decision.id,
@@ -386,7 +399,7 @@ export class AgentLoop {
     if (only) {
       const expanded = only.expand({});
       const choice = expanded.ok ? expanded.choice : menu.fallback;
-      await this.post(decision.id, choice, signal, fallbackAt + this.settings.marginMs);
+      await this.post(decision.id, choice, signal, fallbackAt + margin);
       ds.option = only.id;
       record("direct", 0);
       return;
@@ -394,7 +407,8 @@ export class AgentLoop {
 
     let attempts = 0;
     let note: string | undefined;
-    if (this.brain && fallbackAt > this.mono()) {
+    // Less than a second to think is not worth a model call: submit the default at once.
+    if (this.brain && fallbackAt - this.mono() >= 1_000) {
       for (let attempt = 1; attempt <= this.settings.maxAttempts; attempt++) {
         if (this.mono() >= fallbackAt) break;
         attempts = attempt;
@@ -452,12 +466,7 @@ export class AgentLoop {
     // Fall back to the decision's default (what the server's timeout would apply), then stop the
     // decision's run in the background: an abort waits for the model call to wind down, and the
     // deadline must not wait for that. The next decision has its own conversation.
-    const result = await this.post(
-      decision.id,
-      menu.fallback,
-      signal,
-      fallbackAt + this.settings.marginMs,
-    );
+    const result = await this.post(decision.id, menu.fallback, signal, fallbackAt + margin);
     this.brain?.abortDecision(decision.id).catch((error: unknown) => {
       this.log.warn("abort failed", { decision: decision.id, error });
     });
