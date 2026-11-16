@@ -578,3 +578,46 @@
 .stage-done {
   pointer-events: none;
 }
+
+/* ---------- turn banner ---------- */
+.turn-banner {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 40%;
+  z-index: 9;
+  display: grid;
+  place-items: center;
+  height: 15%;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in srgb, var(--pc), transparent 55%) 30%,
+    color-mix(in srgb, var(--pc), transparent 55%) 70%,
+    transparent
+  );
+  animation: banner-sweep 1.5s var(--ease) both;
+}
+.turn-banner span {
+  font: 800 max(20px, 3.4cqw) / 1 var(--font-display);
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: #fff;
+  text-shadow: 0 2px 18px rgba(0, 0, 0, 0.6);
+}
+@keyframes banner-sweep {
+  0% {
+    opacity: 0;
+    transform: translateX(-30%) skewX(-12deg);
+  }
+  25%,
+  70% {
+    opacity: 1;
+    transform: translateX(0) skewX(-12deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(30%) skewX(-12deg);
+  }
+}

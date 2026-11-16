@@ -15,6 +15,7 @@ import { AutoPasser, AutoPassToggle } from "./ui/play/AutoPass.js";
 import { PlayProvider } from "./ui/play/context.js";
 import { SeaMap } from "./ui/SeaMap.js";
 import { ConnectionBadge, Logo, TopBar } from "./ui/TopBar.js";
+import { TurnBanner } from "./ui/TurnBanner.js";
 import { YouPanel } from "./ui/YouPanel.js";
 
 export function Splash({ title, children }: { title: string; children?: ReactNode }) {
@@ -99,6 +100,7 @@ export function App({ session, demo }: { session: GameSession; demo?: LocalClien
             </div>
             <SeaMap>
               <AuctionStage events={state.events} />
+              <TurnBanner />
             </SeaMap>
             {mine ? (
               <div className="my-board">
