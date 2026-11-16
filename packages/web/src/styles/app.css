@@ -1439,3 +1439,30 @@ fieldset.seg-group {
     display: none;
   }
 }
+
+/* light on the water */
+.glint {
+  opacity: 0.08;
+  animation: twinkle 4.2s ease-in-out infinite;
+}
+@keyframes twinkle {
+  50% {
+    opacity: 0.38;
+  }
+}
+.sea-ripples-far {
+  animation: drift-far 30s linear infinite;
+}
+@keyframes drift-far {
+  to {
+    transform: translateX(-90px);
+  }
+}
+.surf {
+  animation: surf 5s ease-in-out infinite alternate;
+}
+@keyframes surf {
+  to {
+    opacity: 0.45;
+  }
+}
