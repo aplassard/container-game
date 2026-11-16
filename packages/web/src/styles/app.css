@@ -1417,3 +1417,25 @@ fieldset.seg-group {
   padding: 4px 2px;
   font-size: 12.5px;
 }
+
+/* Narrow desktops: the top bar keeps one line down to 1024 px. */
+@media (max-width: 1240px) {
+  .demo-controls .toggle-text,
+  .supply-label {
+    display: none;
+  }
+  .demo-controls .toggle {
+    gap: 0;
+  }
+  .seg-btn {
+    padding-inline: 7px;
+  }
+  .topbar {
+    gap: 12px;
+  }
+}
+@media (max-width: 1100px) {
+  .topbar .wordmark {
+    display: none;
+  }
+}

@@ -41,7 +41,7 @@ export function DemoControls({ client }: { client: LocalClient }) {
           data-testid="autoplay-toggle"
         />
         <span className="toggle-track" aria-hidden="true" />
-        Auto-play my seat
+        <span className="toggle-text">Auto-play my seat</span>
       </label>
     </div>
   );
