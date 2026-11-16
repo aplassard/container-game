@@ -175,6 +175,14 @@ export async function run(options: Options, deps: RunDeps): Promise<number> {
     }
   }
 
+  // The port first: a busy port is the user's to fix, and must not leave a game directory behind.
+  let port: number;
+  try {
+    port = await choosePort(options.port, options.portFallForward);
+  } catch (error) {
+    throw new UsageError((error as Error).message);
+  }
+
   // The game.
   let dir: string;
   let game: GameFile;
@@ -187,7 +195,7 @@ export async function run(options: Options, deps: RunDeps): Promise<number> {
   const { marginMs, adjusted } = agentMargin(game.deadlines.agentMs, options.agentMarginMs);
   const releaseLock = takeLock(dir);
   try {
-    return await play(options, deps, paths, dir, game, marginMs, adjusted);
+    return await play(options, deps, paths, dir, game, port, marginMs, adjusted);
   } finally {
     releaseLock();
   }
@@ -199,12 +207,12 @@ async function play(
   paths: Paths,
   dir: string,
   game: GameFile,
+  port: number,
   marginMs: number | null,
   marginAdjusted: boolean,
 ): Promise<number> {
   const { io } = deps;
   const live = !options.fakeAgents && Boolean(io.env.OPENROUTER_API_KEY);
-  const port = await choosePort(options.port, options.portFallForward);
   const base = `http://${HOST}:${port}`;
   const human = game.seats[0];
   if (!human) throw new UsageError("the game has no seats");

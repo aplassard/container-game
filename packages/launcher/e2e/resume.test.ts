@@ -2,10 +2,23 @@
 // (same id, seq not reset) to the end. A launcher that is SIGKILLed leaves no children behind,
 // and its game can be resumed too. One launcher per game directory.
 
-import { readdirSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { existsSync, readdirSync } from "node:fs";
+import { createServer } from "node:net";
+import { join } from "node:path";
 import type { SeatState } from "@container/server";
 import { afterAll, expect, it } from "vitest";
-import { alive, checkGameDb, playHuman, removeTemps, startLauncher, waitGone } from "./harness.js";
+import {
+  alive,
+  checkGameDb,
+  MAIN,
+  playHuman,
+  ROOT,
+  removeTemps,
+  startLauncher,
+  tempDir,
+  waitGone,
+} from "./harness.js";
 
 afterAll(removeTemps);
 
@@ -88,4 +101,33 @@ it("refuses to resume a directory that holds no game", async () => {
   const launcher = startLauncher([], { dir: "/nonexistent/container-game", resume: true });
   expect(await launcher.exited()).toBe(2);
   expect(launcher.out).toMatch(/cannot resume: .* does not exist/);
+});
+
+it("a busy --port is a usage error that leaves no game directory behind", async () => {
+  const blocker = createServer();
+  await new Promise<void>((r) => blocker.listen({ port: 0, host: "127.0.0.1" }, r));
+  const address = blocker.address();
+  const port = typeof address === "object" && address ? address.port : 0;
+  try {
+    const dir = join(tempDir(), "game");
+    const proc = spawn(
+      process.execPath,
+      [MAIN, "--fake-agents", "--data", dir, "--port", String(port)],
+      {
+        cwd: ROOT,
+        env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "" },
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
+    let out = "";
+    proc.stderr.setEncoding("utf8").on("data", (d: string) => {
+      out += d;
+    });
+    const code = await new Promise<number | null>((r) => proc.once("exit", (c) => r(c)));
+    expect(code).toBe(2);
+    expect(out).toMatch(/port \d+ is in use/);
+    expect(existsSync(dir)).toBe(false);
+  } finally {
+    blocker.close();
+  }
 });
