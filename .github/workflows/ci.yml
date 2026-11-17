@@ -97,15 +97,20 @@ jobs:
 
       - run: npm ci
       - run: npm run build
-      - run: npm run test:fullstack
+      - id: fullstack
+        run: npm run test:fullstack
+      # The browser test (and the browser it needs) runs even when the full-stack step failed.
       - name: Cache the Playwright browser
+        if: success() || steps.fullstack.outcome == 'failure'
         uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
-      - run: npx playwright install --with-deps chromium
+      - if: success() || steps.fullstack.outcome == 'failure'
+        run: npx playwright install --with-deps chromium
         working-directory: packages/launcher
-      - run: npm run test:browser
+      - if: success() || steps.fullstack.outcome == 'failure'
+        run: npm run test:browser
       - name: Keep the failed games' directories and logs
         if: failure()
         uses: actions/upload-artifact@v4
