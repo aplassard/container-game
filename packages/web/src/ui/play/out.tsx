@@ -341,6 +341,16 @@ function SeizureComposer({ id, moves }: { id: number; moves: SeizureMoves }) {
     else groups.push({ key, indices: [i] });
   });
   const current = groups.find((g) => g.indices.includes(index));
+  // Within the set, choices with the same payment order put each container in the same Bank lot:
+  // offer each order once, standing for the selected choice when it is that order.
+  const orderKey = (i: number) => (moves.choices[i]?.paymentOrder ?? []).join(",");
+  const orders: number[] = [];
+  for (const i of current?.indices ?? []) {
+    const k = orderKey(i);
+    const at = orders.findIndex((o) => orderKey(o) === k);
+    if (at < 0) orders.push(i);
+    else if (i === index) orders[at] = i;
+  }
   return (
     <Modal
       title={`The Bank seizes from ${nameOf(moves.defaulter)}`}
@@ -394,11 +404,11 @@ function SeizureComposer({ id, moves }: { id: number; moves: SeizureMoves }) {
           );
         })}
       </div>
-      {current && current.indices.length > 1 ? (
+      {orders.length > 1 ? (
         <>
           <div className="arrange-label">The order they go into the Bank's container lots</div>
           <div className="choice-grid">
-            {current.indices.map((i) => {
+            {orders.map((i) => {
               const c = moves.choices[i];
               if (!c) return null;
               return (

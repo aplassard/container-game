@@ -211,13 +211,39 @@ describe("the seizure dialog", () => {
     render(<App session={session} demo={client} />);
     await flush(80);
     const dialog = screen.getByRole("dialog");
-    const sets = [
+    const setButtons = [
       ...dialog.querySelectorAll<HTMLElement>(
         '[data-testid^="seizure-"]:not([data-testid^="seizure-order"]):not([data-testid="seizure-confirm"])',
       ),
-    ].map((b) => b.getAttribute("aria-label"));
+    ];
+    const sets = setButtons.map((b) => b.getAttribute("aria-label"));
+    const setIds = setButtons.map((b) => b.dataset.testid ?? "");
     expect(sets.length).toBeGreaterThan(0);
     expect(new Set(sets).size).toBe(sets.length);
+    // Step 2 offers each payment order once, starting on the engine default.
+    const state = await client.getState();
+    const d = state.decisions.find((x) => x.kind === "seizure");
+    if (d?.kind !== "seizure") throw new Error("no seizure decision");
+    const defaultIndex = d.moves.choices.findIndex(
+      (c) => JSON.stringify(c) === JSON.stringify(d.moves.default),
+    );
+    const orderButtons = () => [
+      ...dialog.querySelectorAll<HTMLElement>('[data-testid^="seizure-order-"]'),
+    ];
+    const pressed = orderButtons().find((b) => b.getAttribute("aria-pressed") === "true");
+    if (orderButtons().length > 0)
+      expect(pressed?.dataset.testid).toBe(`seizure-order-${defaultIndex}`);
+    let withOrders = 0;
+    for (const id of setIds) {
+      fireEvent.click(within(dialog).getByTestId(id));
+      const orders = orderButtons().map((b) => {
+        const i = Number(b.dataset.testid?.slice("seizure-order-".length));
+        return d.moves.choices[i]?.paymentOrder.join(",");
+      });
+      if (orders.length > 0) withOrders += 1;
+      expect(new Set(orders).size, id).toBe(orders.length);
+    }
+    expect(withOrders).toBeGreaterThan(0);
     session.stop();
   });
 });
