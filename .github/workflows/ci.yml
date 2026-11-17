@@ -85,8 +85,6 @@ jobs:
     name: Full-stack e2e (launcher)
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    env:
-      CONTAINER_E2E_DIR: ${{ runner.temp }}/container-e2e
     steps:
       - uses: actions/checkout@v4
 
@@ -97,20 +95,25 @@ jobs:
 
       - run: npm ci
       - run: npm run build
+      # CONTAINER_E2E_DIR is set per step: the runner context is not available in a job's env.
       - id: fullstack
         run: npm run test:fullstack
+        env:
+          CONTAINER_E2E_DIR: ${{ runner.temp }}/container-e2e
       # The browser test (and the browser it needs) runs even when the full-stack step failed.
       - name: Cache the Playwright browser
-        if: success() || steps.fullstack.outcome == 'failure'
+        if: ${{ !cancelled() && (success() || steps.fullstack.outcome == 'failure') }}
         uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
-      - if: success() || steps.fullstack.outcome == 'failure'
+      - if: ${{ !cancelled() && (success() || steps.fullstack.outcome == 'failure') }}
         run: npx playwright install --with-deps chromium
         working-directory: packages/launcher
-      - if: success() || steps.fullstack.outcome == 'failure'
+      - if: ${{ !cancelled() && (success() || steps.fullstack.outcome == 'failure') }}
         run: npm run test:browser
+        env:
+          CONTAINER_E2E_DIR: ${{ runner.temp }}/container-e2e
       - name: Keep the failed games' directories and logs
         if: failure()
         uses: actions/upload-artifact@v4
