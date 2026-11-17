@@ -53,6 +53,18 @@ export async function healthy(base: string): Promise<boolean> {
   }
 }
 
+/**
+ * Calls `call` (which sends a seat token) only while `ready()` says our own server is up in this
+ * run; otherwise resolves null without sending anything. After a server restart, nothing is sent
+ * until the new run has logged that it listens.
+ */
+export async function ifReady<T>(
+  ready: () => Promise<boolean>,
+  call: () => Promise<T>,
+): Promise<T | null> {
+  return (await ready()) ? call() : null;
+}
+
 /** Our server process is running, has logged listening on `port` in this run, and answers. */
 export async function serverReady(check: {
   base: string;
