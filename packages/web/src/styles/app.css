@@ -90,6 +90,14 @@ a {
   gap: 10px;
   padding: 10px 14px 12px 4px;
   min-height: 0;
+  /* The log shrinks first; if the rest still does not fit, the rail scrolls, never the page. */
+  overflow-y: auto;
+  /* Holds absolutely placed descendants (the screen-reader-only live text) inside the rail. */
+  position: relative;
+  scrollbar-width: thin;
+}
+.rail > :not(.log-panel) {
+  flex-shrink: 0;
 }
 .panel {
   background: var(--panel);
@@ -1258,8 +1266,10 @@ a {
   color: var(--ink);
 }
 .log-panel {
-  flex: 1 1 auto;
-  min-height: 140px;
+  /* The flexible part of the rail: it takes what is left and shrinks, so the page never scrolls. */
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: auto;
   display: flex;
   flex-direction: column;
   padding-bottom: 6px;
