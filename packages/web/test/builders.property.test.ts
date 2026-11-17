@@ -73,6 +73,36 @@ describe("choice builders", () => {
     );
   });
 
+  it("auto-pass a tied seller decision with the engine's own default", () => {
+    // Every bid is $1 and every runoff bid $0, so the seller decides between tied finalists.
+    let tied = 0;
+    for (const seed of [11, 12, 13, 14, 15]) {
+      const client = new LocalClient({ seed, players: 4, botDelayMs: 0, autoplayHuman: true });
+      client.close();
+      for (let step = 0; step < 3000 && !client.finished && tied < 3; step++) {
+        let forced = false;
+        for (let seat = 0; seat < 4 && !forced; seat++) {
+          for (const d of client.viewOf(seat).decisions) {
+            if (d.kind === "deliveryBid" || d.kind === "runoffBid") {
+              const amount = d.kind === "deliveryBid" && d.moves.cash >= 1 ? 1 : 0;
+              client.force(d.id, { kind: d.kind, amount });
+              forced = true;
+              break;
+            }
+            if (d.kind === "sellerDecision" && d.moves.finalists.length > 1) {
+              tied += 1;
+              const auto = defaultFor(d);
+              expect(auto.ok).toBe(true);
+              expect(auto.ok && auto.choice).toEqual(d.moves.default);
+            }
+          }
+        }
+        if (!forced && !client.step()) break;
+      }
+    }
+    expect(tied, "tied seller decisions met").toBeGreaterThan(0);
+  });
+
   it("let a builder-only player finish whole games at every player count and length", () => {
     for (const length of ["short", "standard", "extended"] as const) {
       for (const players of [3, 4, 5] as const) {

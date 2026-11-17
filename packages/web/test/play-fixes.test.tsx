@@ -1,6 +1,7 @@
 // Tests for the PR #13 follow-ups: each fails when its fix is reverted.
 
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { describe, expect, it } from "vitest";
 import { App } from "../src/App.js";
@@ -122,14 +123,15 @@ function Harness({ seen }: { seen: number[] }) {
 }
 
 describe("the amount field", () => {
-  it("accepts typing 12 from an emptied field", () => {
+  it("accepts typing 12 from an emptied field", async () => {
     const seen: number[] = [];
     const r = render(<Harness seen={seen} />);
     const input = r.getByTestId("amount-input") as HTMLInputElement;
-    fireEvent.change(input, { target: { value: "" } });
-    fireEvent.change(input, { target: { value: "1" } });
-    fireEvent.change(input, { target: { value: "12" } });
-    fireEvent.blur(input);
+    const user = userEvent.setup();
+    await user.clear(input);
+    expect(input.value).toBe("");
+    await user.type(input, "12");
+    await user.tab();
     expect(seen[seen.length - 1]).toBe(12);
     expect(input.value).toBe("12");
   });

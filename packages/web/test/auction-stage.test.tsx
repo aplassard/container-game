@@ -65,6 +65,56 @@ describe("the settled auction on stage", () => {
     expect(lastSettledAuction(open)).toBeNull();
   });
 
+  it("keeps the runoff bids in the lingering result", () => {
+    const cargo = { ...emptyCounts(), red: 1 };
+    const events = [
+      ev({
+        type: "deliveryStarted",
+        seller: 1,
+        cargo,
+        bidders: [2, 0],
+        visibility: all,
+      } as GameEvent),
+      ev({
+        type: "bidsRevealed",
+        seller: 1,
+        bids: [
+          { player: 2, amount: 5 },
+          { player: 0, amount: 5 },
+        ],
+        visibility: all,
+      } as GameEvent),
+      ev({ type: "runoffStarted", seller: 1, players: [2, 0], visibility: all } as GameEvent),
+      ev({
+        type: "runoffRevealed",
+        seller: 1,
+        bids: [
+          { player: 2, amount: 1, total: 6 },
+          { player: 0, amount: 3, total: 8 },
+        ],
+        visibility: all,
+      } as GameEvent),
+      ev({
+        type: "deliverySettled",
+        action: "accept",
+        seller: 1,
+        winner: 0,
+        price: 8,
+        subsidy: 8,
+        containers: cargo,
+        to: 0,
+        refunds: [],
+        visibility: all,
+      } as GameEvent),
+    ];
+    const s = lastSettledAuction(events);
+    expect(s?.view.runoffBidders).toEqual([2, 0]);
+    expect(s?.view.bidders).toEqual([
+      { player: 2, hasBid: true, bid: 5, inRunoff: true, hasRunoffBid: true, runoffBid: 1 },
+      { player: 0, hasBid: true, bid: 5, inRunoff: true, hasRunoffBid: true, runoffBid: 3 },
+    ]);
+  });
+
   it("never mixes the auction it last drew with a newer result", async () => {
     const client = new LocalClient({ seed: 3, players: 3, botDelayMs: 0 });
     client.close();
