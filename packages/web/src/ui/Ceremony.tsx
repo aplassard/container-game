@@ -315,6 +315,7 @@ export function Ceremony({
       : `${nameOf(scores.winners[0] ?? 0)} wins`;
   return (
     <div
+      ref={root}
       className="ceremony"
       role="dialog"
       aria-modal="true"
