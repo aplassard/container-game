@@ -8,6 +8,27 @@ import { COLORS } from "../../game/counts.js";
 import { Box } from "../Box.js";
 import { usePlay } from "./context.js";
 
+/**
+ * The controls Tab can reach inside `root`, in document order: not disabled, not hidden (the
+ * `hidden` attribute, `aria-hidden`, `inert`, or `display: none` / `visibility: hidden`). Uses only
+ * attributes and computed styles, not layout, so it works the same in jsdom.
+ */
+export function tabbables(root: HTMLElement): HTMLElement[] {
+  const all = root.querySelectorAll<HTMLElement>(
+    "button, input, select, textarea, a[href], [tabindex]:not([tabindex='-1'])",
+  );
+  return [...all].filter((el) => {
+    if ((el as HTMLButtonElement).disabled || el.tabIndex < 0) return false;
+    if (el.closest("[hidden], [aria-hidden='true'], [inert]")) return false;
+    if (typeof getComputedStyle !== "function") return true;
+    if (getComputedStyle(el).visibility === "hidden") return false;
+    for (let n: HTMLElement | null = el; n && n !== root.parentElement; n = n.parentElement) {
+      if (getComputedStyle(n).display === "none") return false;
+    }
+    return true;
+  });
+}
+
 export function Modal({
   title,
   subtitle,
@@ -43,11 +64,7 @@ export function Modal({
       }
       if (e.key !== "Tab" || !el) return;
       // Keep Tab inside the dialog.
-      const items = [
-        ...el.querySelectorAll<HTMLElement>(
-          "button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex='-1'])",
-        ),
-      ];
+      const items = tabbables(el);
       const firstItem = items[0];
       const lastItem = items[items.length - 1];
       if (!firstItem || !lastItem) return;

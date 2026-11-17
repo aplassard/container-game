@@ -102,6 +102,21 @@ describe("submitting", () => {
     expect(document.activeElement).toBe(first);
     fireEvent.keyDown(first as HTMLElement, { key: "Tab", shiftKey: true });
     expect(document.activeElement).toBe(last);
+    // Controls Tab cannot reach are skipped: a disabled button (even one with a tabindex) and
+    // hidden ones at the end of the dialog.
+    const extra = document.createElement("div");
+    extra.innerHTML =
+      '<button type="button" tabindex="0" disabled>off</button>' +
+      '<button type="button" hidden>hidden</button>' +
+      '<button type="button" style="display: none">none</button>' +
+      '<span aria-hidden="true"><button type="button">aria</button></span>';
+    dialog.append(extra);
+    last?.focus();
+    fireEvent.keyDown(last as HTMLElement, { key: "Tab" });
+    expect(document.activeElement).toBe(first);
+    fireEvent.keyDown(first as HTMLElement, { key: "Tab", shiftKey: true });
+    expect(document.activeElement).toBe(last);
+    extra.remove();
     session.stop();
   });
 });
