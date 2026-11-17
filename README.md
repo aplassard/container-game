@@ -2,8 +2,8 @@
 Let's play container
 
 A digital version of the board game *Container* (2024 edition): one human in
-a browser plays against 2–4 LLM agents. Formal specs come first; the game
-code arrives in later pull requests, starting with the rules engine.
+a browser plays against 2–4 LLM agents, each in its own process. `npm start` runs a game; the rules
+engine, the server protocol and the auctions are specified in TLA+ and model-checked.
 
 ## Play
 
@@ -20,6 +20,12 @@ game server and one process per computer player, and prints a link such as
 `http://127.0.0.1:4173/#token=…`. Open it in your browser to play. The link carries your
 seat's key (in the URL fragment, which never reaches the server's logs), so keep it to yourself.
 Nothing is opened for you unless you pass `--open`.
+
+In the browser you play your turns and answer bids and auctions through the action panel and its
+dialogs. The **Auto-pass my turns** switch submits the default for each of your decisions (a pass,
+a $0 bid) if you only want to watch. When the game ends the cards are revealed in the **final
+scoring** ceremony: each player's cash, island, leftovers and loans, and the winner. The launcher
+prints the same ranking in the terminal.
 
 Options (`npm start -- --help` lists them all):
 
@@ -49,12 +55,14 @@ so whatever it loads runs in the agent processes too); `NO_PROXY` always include
 `localhost`, so the calls carrying the seat's token never go through a proxy. The launcher is for
 Linux and macOS.
 
-**Costs.** With the default model a computer player spends about $0.00015 per decision, so a whole
-standard game against two of them costs on the order of a few cents.
+**Costs.** With the default model a computer player spends about $0.00015 per decision. A short game
+has on the order of a hundred agent decisions and a standard one a few hundred, so a whole game
+against two of them costs a few cents (estimate; the agents log their usage and cost in their logs).
 
 **Data.** Each game gets its own directory (mode 0700; `.container-game/` is git-ignored): the game
 file `game.json` (mode 0600: it holds the seed and every seat's key), the server's `game.db`, one
-`agent-<seat>.db` per computer player, and the logs `server.log` and `agent-<seat>.log`. The
+`agent-<seat>.db` per computer player, and the logs `server.log` and `agent-<seat>.log` (JSON
+lines; look there when the terminal reports a crash). The
 launcher's own output is one line per notable event (a restart, a crash loop, the game's end).
 
 **Stopping and resuming.** Ctrl-C stops every process cleanly. `npm start -- --resume <dir>`
@@ -89,7 +97,9 @@ FC_NUM_RUNS=1000 FC_SEED=1 npm test -w packages/engine -- full-games   # more ra
 |---|---|---|
 | Unit and property tests | `npm test` | every package; no network, no processes beyond test servers |
 | Web e2e | `npm run e2e -w packages/web` | Playwright, the UI in demo mode; `npx playwright install chromium` once (after `npm ci`), or set `PW_CHROMIUM_EXECUTABLE` |
-| Full-stack e2e | `npm run build && npm run test:fullstack` | the real launcher, server and agent processes (scripted stand-ins): a whole game, SIGKILL chaos of agents and the server, an agent left down, stop and resume. About a minute |
+| Full-stack e2e | `npm run build && npm run test:fullstack` | the real launcher, server and agent processes (scripted stand-ins): a whole game, SIGKILL chaos of agents and the server, an agent left down, stop and resume. About a minute. A failing test keeps its game directory and logs and prints the path (`CONTAINER_E2E_DIR` sets where) |
+| Full-stack in the browser | `npm run build && npm run test:browser` | Playwright: `npm start`'s link opened in Chromium, a few moves through the real controls, auto-pass to the final scoring ceremony, whose totals must match the server and the launcher. `npx playwright install chromium` once (run it in `packages/launcher`), or set `PW_CHROMIUM_EXECUTABLE`. About 30 s |
+| Model checking | `npm run model-check` | TLC on every spec; see below |
 | Live smoke (spends money) | `node packages/agent/scripts/live-smoke.mjs --decisions 30 --budget 0.05` | one seat played by the real model; needs `OPENROUTER_API_KEY`; see `packages/agent/README.md` |
 
 ## Model checking
@@ -98,7 +108,7 @@ The protocol and the auction rules are specified in TLA+ under
 [`specs/`](specs/README.md) and checked with TLC:
 
 ```sh
-scripts/tlc.sh                                   # needs Java 17+; downloads the pinned TLC jar
+npm run model-check                              # = scripts/tlc.sh; needs Java 17+; downloads the pinned TLC jar
 TLA_JAR=/path/to/tla2tools.jar scripts/tlc.sh    # or use an existing jar
 ```
 
