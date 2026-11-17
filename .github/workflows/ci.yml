@@ -78,11 +78,15 @@ jobs:
       - run: npm run e2e -w packages/web
 
   # The whole stack as real processes through the launcher (packages/launcher/e2e): a game to
-  # final scoring, SIGKILL chaos, an agent left down, stop and resume. Scripted agents, no network.
+  # final scoring, SIGKILL chaos, an agent left down, stop and resume; then a real browser plays a
+  # game from the launcher's link to the final scoring ceremony (packages/launcher/e2e-browser).
+  # Scripted agents, no network. A failing test keeps its game directory and logs: uploaded below.
   fullstack:
     name: Full-stack e2e (launcher)
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
+    env:
+      CONTAINER_E2E_DIR: ${{ runner.temp }}/container-e2e
     steps:
       - uses: actions/checkout@v4
 
@@ -94,3 +98,19 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm run test:fullstack
+      - name: Cache the Playwright browser
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+      - run: npx playwright install --with-deps chromium
+        working-directory: packages/launcher
+      - run: npm run test:browser
+      - name: Keep the failed games' directories and logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fullstack-games
+          path: ${{ runner.temp }}/container-e2e
+          if-no-files-found: ignore
+          retention-days: 7
