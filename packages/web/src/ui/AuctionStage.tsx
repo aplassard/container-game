@@ -3,14 +3,13 @@
 // decision, and the result — with subsidy coins when the cargo is sold. It lingers a few seconds
 // after the settlement so the outcome can be read, and can be tucked away to see the map.
 
-import type { DeliveryBidderView, DeliveryView, GameEvent } from "@container/engine";
+import type { DeliveryBidderView, DeliveryView } from "@container/engine";
 import { type CSSProperties, useEffect, useMemo, useRef, useState } from "react";
 import type { SeqEvent } from "../client/api.js";
+import { lastSettledAuction } from "../game/auction.js";
 import { cardValue, sumCounts } from "../game/counts.js";
 import { BoxPile } from "./Box.js";
 import { useGame } from "./context.js";
-
-type Settled = Extract<GameEvent, { type: "deliverySettled" }>;
 
 const LINGER_MS = 5000;
 
@@ -37,6 +36,9 @@ function Envelope({
   const total = (b.bid ?? 0) + (b.runoffBid ?? 0);
   return (
     <li
+      aria-label={`${mine ? "You" : nameOf(b.player)}: ${
+        open ? `bid $${total}` : b.hasBid || ownBid?.bid != null ? "sealed bid" : "no bid seen yet"
+      }`}
       className={`env${open ? " env-open" : b.hasBid || ownBid?.bid != null ? " env-sealed" : ""}${top ? " env-top" : ""}`}
       style={style}
       data-testid={`stage-envelope-${b.player}`}
@@ -47,7 +49,7 @@ function Envelope({
           <span className="env-seal" />
         </div>
         <div className="env-front">
-          <span className="env-amount">${b.bid ?? 0}</span>
+          {open ? <span className="env-amount">${b.bid}</span> : null}
           {b.inRunoff ? (
             <span className="env-runoff">
               {b.runoffBid !== null ? `+$${b.runoffBid} = $${total}` : "+ runoff"}
@@ -65,7 +67,7 @@ function Envelope({
             ? `yours: $${ownBid.bid}`
             : b.hasBid
               ? "sealed"
-              : "sealed bidding"}
+              : "no bid seen yet"}
       </span>
     </li>
   );
@@ -89,18 +91,8 @@ function Coins({ n }: { n: number }) {
 export function AuctionStage({ events }: { events: readonly SeqEvent[] }) {
   const { view, me, nameOf } = useGame();
   const live = view.delivery;
-  // Keep the last auction on stage briefly after it is settled.
-  const last = useRef<DeliveryView | null>(null);
-  if (live) last.current = live;
-  const settled = useMemo((): (Settled & { seq: number }) | null => {
-    for (let i = events.length - 1; i >= 0; i--) {
-      const e = events[i];
-      if (!e) continue;
-      if (e.type === "deliverySettled") return e as Settled & { seq: number };
-      if (e.type === "deliveryStarted") return null;
-    }
-    return null;
-  }, [events]);
+  // After an auction is settled it lingers, drawn only from that auction's own events.
+  const settled = useMemo(() => lastSettledAuction(events), [events]);
   const [lingerSeq, setLingerSeq] = useState<number | null>(null);
   const [hidden, setHidden] = useState(false);
   const seenSettled = useRef<number | null>(settled?.seq ?? null);
@@ -115,7 +107,8 @@ export function AuctionStage({ events }: { events: readonly SeqEvent[] }) {
     if (live) setHidden(false);
   }, [live]);
 
-  const d = live ?? (lingerSeq !== null ? last.current : null);
+  const lingering = !live && settled !== null && lingerSeq === settled.seq ? settled : null;
+  const d = live ?? lingering?.view ?? null;
   if (!d) return null;
   if (hidden) {
     return (
@@ -129,7 +122,7 @@ export function AuctionStage({ events }: { events: readonly SeqEvent[] }) {
       </button>
     );
   }
-  const result = !live && settled ? settled : null;
+  const result = lingering?.result ?? null;
   const totals = d.bidders.map((b) => (b.bid ?? -1) + (b.runoffBid ?? 0));
   const best = Math.max(...totals);
   const revealed = d.bidders.some((b) => b.bid !== null);

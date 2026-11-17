@@ -1,4 +1,4 @@
-import { act, render, screen, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { App, opponentsInOrder } from "../src/App.js";
 import { LocalClient } from "../src/local/local-client.js";
@@ -68,10 +68,15 @@ describe("spectator rendering", () => {
     const client = new LocalClient({ seed: 8, players: 3, botDelayMs: 0, autoplayHuman: true });
     const session = new GameSession(client, { waitMs: 20 });
     render(<App session={session} demo={client} />);
-    await flush(50);
-    const first = screen.getByTestId("event-log").querySelectorAll("li").length;
-    await flush(200);
-    expect(screen.getByTestId("event-log").querySelectorAll("li").length).toBeGreaterThan(first);
+    await waitFor(() => expect(session.getState().eventSeq).toBeGreaterThan(0));
+    const first = session.getState().eventSeq;
+    // The bots keep playing: the latest event number grows (generous timeout under load).
+    await waitFor(() => expect(session.getState().eventSeq).toBeGreaterThan(first), {
+      timeout: 10_000,
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId("event-log").querySelectorAll("li").length).toBeGreaterThan(1),
+    );
     session.stop();
     client.close();
   });

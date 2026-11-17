@@ -71,7 +71,11 @@ export type SubmitResult =
   | { status: "not_owner" }
   /** The seat token was refused (401): the session stops and the page says so. */
   | { status: "auth" }
-  | { status: "error"; message: string };
+  /**
+   * `unconfirmed`: every attempt failed in transit, so the choice may or may not have reached the
+   * server; the caller should look at the state again rather than say it was not sent.
+   */
+  | { status: "error"; message: string; unconfirmed?: boolean };
 
 export interface GameClient {
   /** A short label for the status bar: "demo" or "live". */

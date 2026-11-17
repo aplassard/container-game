@@ -236,7 +236,10 @@ function Berths() {
             style={style}
             data-anchor={`berth:${p.id}`}
           >
-            {p.id === me ? "Your harbor" : `${poss(nameOf(p.id))} harbor`}
+            <span className="berth-full">
+              {p.id === me ? "Your harbor" : `${poss(nameOf(p.id))} harbor`}
+            </span>
+            <span className="berth-short">{p.id === me ? "You" : nameOf(p.id)}</span>
           </div>
         );
       })}
@@ -284,7 +287,7 @@ function SailHotspots() {
       key: `harbor-${h.player}`,
       label: `Sail to ${poss(nameOf(h.player))} harbor`,
       to: { harbor: h.player },
-      at: { x: berthCenter(h.player, n), y: 422 },
+      at: { x: berthCenter(h.player, n), y: 366 },
     });
   }
   return (
