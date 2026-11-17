@@ -11,6 +11,9 @@ import { expect, type Locator, type Page, test } from "@playwright/test";
 
 const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 const MAIN = join(ROOT, "packages/launcher/dist/main.js");
+// The fixed opening below (produce, build, end the turn, then auto-pass) is known to work with
+// seed 1. Another UI_SEED may allow neither a produce nor a build in the opening, and a passive
+// human among scripted agents can then stall the game (see docs/RULINGS.md R-RULE-36).
 const SEED = process.env.UI_SEED ?? "1";
 
 interface Scores {
@@ -177,7 +180,8 @@ test("one command, a browser, a game played to the final scoring ceremony", asyn
     const state = (await res.json()) as {
       phase: string;
       scores: Scores;
-      seats: { name: string }[];
+      you: number;
+      seats: { seat: number; name: string }[];
     };
     expect(state.phase).toBe("finished");
     for (const p of state.scores.players) {
@@ -187,6 +191,20 @@ test("one command, a browser, a game played to the final scoring ceremony", asyn
       );
     }
     expect(await winner.getAttribute("data-winners")).toBe(state.scores.winners.join(","));
+    // What the player sees: each total once its count-up has finished, and the headline.
+    for (const p of state.scores.players) {
+      const money = `${p.total < 0 ? "−" : ""}$${Math.abs(p.total)}`;
+      await expect(page.getByTestId(`total-${p.player}`)).toHaveText(money, { timeout: 10_000 });
+    }
+    const nameOf = (p: number) => state.seats.find((s) => s.seat === p)?.name ?? `Player ${p + 1}`;
+    const names = state.scores.winners.map(nameOf);
+    const headline =
+      names.length > 1
+        ? `Shared victory: ${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`
+        : state.scores.winners[0] === state.you
+          ? "You win!"
+          : `${names[0]} wins`;
+    await expect(winner).toHaveText(headline);
     await expect.poll(() => /game finished/.test(out), { timeout: 10_000 }).toBe(true);
     const block = out.slice(out.indexOf("game finished"));
     const printed = [...block.matchAll(/^ {4}(.+?)\s+(-?\d+)( {2}<- winner)?$/gm)].map((m) => ({
