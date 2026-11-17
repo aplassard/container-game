@@ -83,7 +83,11 @@ export function PlayProvider({ session, children }: { session: GameSession; chil
             setNotice("This seat link is no longer valid: your choice was not sent.");
             return false;
           case "error":
-            setError(`${result.message} Your choice was not sent; try again.`);
+            setError(
+              result.unconfirmed
+                ? "We could not confirm your choice — checking… If this dialog stays open, it was not received: try again."
+                : `${result.message} Your choice was not sent; try again.`,
+            );
             return false;
         }
       } finally {

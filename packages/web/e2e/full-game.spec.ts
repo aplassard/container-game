@@ -43,7 +43,7 @@ test("a game runs to the final scoring ceremony, which shows every score and a w
   }
 
   // Then hand the rest to auto-pass.
-  await page.getByTestId("auto-pass").check({ force: true });
+  await page.getByTestId("auto-pass").check();
   await expect(page.getByTestId("auto-pass")).toBeChecked();
   const ceremony = page.getByTestId("final-scoring");
   await expect(ceremony).toBeVisible({ timeout: 60_000 });

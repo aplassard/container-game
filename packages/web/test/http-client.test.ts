@@ -128,6 +128,7 @@ describe("HttpClient", () => {
     ).toEqual({
       status: "error",
       message: "Cannot reach the game server.",
+      unconfirmed: true,
     });
     const failing: typeof fetch = async () => json(503, {});
     await expect(

@@ -11,7 +11,9 @@ const PAUSE_MS = 350;
 
 export function AutoPasser() {
   const { snapshot, view } = useGame();
-  const { autoPass, busy, send } = usePlay();
+  const { autoPass, busy, send, composer } = usePlay();
+  // Never act under an open dialog (for example End turn while a turn dialog is being filled in).
+  const dialogOpen = composer !== null;
   const next = snapshot.decisions[0] ?? null;
   // The latest decision and sender, read when the timer fires (the effect is keyed by the id).
   const latest = useRef({ next, send });
@@ -19,7 +21,7 @@ export function AutoPasser() {
   const id = next?.id ?? null;
   const finished = view.phase === "finished";
   useEffect(() => {
-    if (!autoPass || busy || id === null || finished) return;
+    if (!autoPass || busy || dialogOpen || id === null || finished) return;
     const t = setTimeout(() => {
       const d = latest.current.next;
       if (!d || d.id !== id) return;
@@ -27,7 +29,7 @@ export function AutoPasser() {
       if (built.ok) void latest.current.send(d.id, built.choice);
     }, PAUSE_MS);
     return () => clearTimeout(t);
-  }, [autoPass, busy, id, finished]);
+  }, [autoPass, busy, dialogOpen, id, finished]);
   return null;
 }
 

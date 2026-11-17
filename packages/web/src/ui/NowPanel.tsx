@@ -19,7 +19,7 @@ function envelopeText(
 ): string {
   if (b.bid === null) {
     if (mine?.bid != null) return `yours: $${mine.bid}`;
-    return b.hasBid ? "sealed ✓" : "sealed";
+    return b.hasBid ? "sealed ✓" : "no bid seen yet";
   }
   const base = `$${b.bid}`;
   if (b.runoffBid !== null) return `${base} + $${b.runoffBid}`;
