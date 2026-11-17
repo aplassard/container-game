@@ -7,20 +7,17 @@ import { existsSync, readdirSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import type { SeatState } from "@container/server";
-import { afterAll, expect, it } from "vitest";
+import { expect, it } from "vitest";
 import {
   alive,
   checkGameDb,
   MAIN,
   playHuman,
   ROOT,
-  removeTemps,
   startLauncher,
   tempDir,
   waitGone,
 } from "./harness.js";
-
-afterAll(removeTemps);
 
 const ARGS = ["--fake-agents", "--length", "short", "--agent-deadline-ms", "3000"];
 

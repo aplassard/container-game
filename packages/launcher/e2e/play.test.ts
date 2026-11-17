@@ -3,19 +3,16 @@
 
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { afterAll, expect, it } from "vitest";
+import { expect, it } from "vitest";
 import {
   alive,
   checkGameDb,
   cmdlineOf,
   environOf,
   playHuman,
-  removeTemps,
   startLauncher,
   waitGone,
 } from "./harness.js";
-
-afterAll(removeTemps);
 
 const SEED = 918_273_645_501;
 const FAKE_KEY = "sk-or-v1-launcher-e2e-not-a-real-key-0123456789";

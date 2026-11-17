@@ -2,7 +2,7 @@
 // agent processes), a scripted human that plays seat 0 over HTTP, and checks on the stored game.
 
 import { type ChildProcess, spawn } from "node:child_process";
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -25,14 +25,30 @@ for (const built of [
 
 export const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
+/** Where tests put their games: CONTAINER_E2E_DIR (CI uploads it on failure) or the OS temp. */
+export function e2eRoot(): string {
+  const root = process.env.CONTAINER_E2E_DIR;
+  if (!root) return tmpdir();
+  mkdirSync(root, { recursive: true, mode: 0o700 });
+  return root;
+}
+
 const temps: string[] = [];
 export function tempDir(): string {
-  const dir = mkdtempSync(join(tmpdir(), "launcher-e2e-"));
+  const dir = mkdtempSync(join(e2eRoot(), "launcher-e2e-"));
   temps.push(dir);
   return dir;
 }
-export function removeTemps(): void {
-  for (const d of temps.splice(0)) rmSync(d, { recursive: true, force: true });
+
+/**
+ * After each test (e2e/setup.ts): a passing test's directories are removed; a failing test's
+ * game directory and logs are kept, and their paths printed, for the post-mortem.
+ */
+export function settleTemps(failed: boolean): void {
+  for (const d of temps.splice(0)) {
+    if (failed) console.log(`kept the failed test's files: ${d}`);
+    else rmSync(d, { recursive: true, force: true });
+  }
 }
 
 export interface GameFile {

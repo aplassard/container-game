@@ -16,6 +16,7 @@ export default defineConfig({
   },
   test: {
     include: ["e2e/**/*.test.ts"],
+    setupFiles: ["e2e/setup.ts"],
     testTimeout: 120_000,
     hookTimeout: 60_000,
     fileParallelism: true,

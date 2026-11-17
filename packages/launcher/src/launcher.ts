@@ -31,7 +31,7 @@ import {
 import { agentEnv, serverEnv } from "./env.js";
 import { choosePort, HOST } from "./ports.js";
 import { nodeArgs, spawnChild } from "./process.js";
-import { logOffset, serverReady } from "./ready.js";
+import { ifReady, logOffset, serverReady } from "./ready.js";
 import { FailureStreak } from "./streak.js";
 import {
   DEFAULT_POLICY,
@@ -229,7 +229,7 @@ async function play(
       report(event);
       writeRunFile();
     },
-    async () => (await seatState(base, human.token))?.phase === "finished",
+    async () => (await ifReady(ready, () => seatState(base, human.token)))?.phase === "finished",
   );
   const writeRunFile = (): void => {
     const body = { launcher: process.pid, port, children: supervisor.pids() };
@@ -400,7 +400,7 @@ async function play(
   while (stopReason === null) {
     if (supervisor.status("server") === "failed") return shutdown(1);
     if (!finished) {
-      const state = await seatState(base, human.token);
+      const state = await ifReady(ready, () => seatState(base, human.token));
       if (state?.phase === "finished") {
         finished = true;
         const scores = state.scores;
