@@ -3,10 +3,8 @@
 // restarts them, the game still reaches final scoring, and every decision was resolved once.
 
 import type { SeatState } from "@container/server";
-import { afterAll, expect, it } from "vitest";
-import { alive, checkGameDb, playHuman, removeTemps, startLauncher } from "./harness.js";
-
-afterAll(removeTemps);
+import { expect, it } from "vitest";
+import { alive, checkGameDb, playHuman, startLauncher } from "./harness.js";
 
 it("survives repeated SIGKILLs of agents and the server", async () => {
   const launcher = startLauncher([

@@ -1,10 +1,8 @@
 // An agent that stays dead does not stop the game: the server's deadlines play for it. Its turns
 // resolve as passes and its bids as $0, recorded `by: "timeout"`.
 
-import { afterAll, expect, it } from "vitest";
-import { alive, checkGameDb, playHuman, removeTemps, sleep, startLauncher } from "./harness.js";
-
-afterAll(removeTemps);
+import { expect, it } from "vitest";
+import { alive, checkGameDb, playHuman, sleep, startLauncher } from "./harness.js";
 
 const KILL_AT = 3;
 
