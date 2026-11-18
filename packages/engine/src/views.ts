@@ -8,9 +8,10 @@
 //   closes, and its escrow (= bid + runoff bid) until both are revealed (R-AUC-7);
 // - while a sealed round (the bids, or the runoff) is open, whether another bidder has made its
 //   bid in it, and the loans it took with that bid (R-AUC-7, owner decision 2026-11-18): every
-//   other seat, the seller included, sees exactly the same view whether, when and how another
-//   bidder bids or times out, until the round closes. Its open decision stays in `waitingFor`;
-//   `hasBid` / `hasRunoffBid` are null; its loan count leaves out the sealed loans;
+//   other seat, the seller and the other bidders included, sees exactly the same view whether,
+//   when and how another bidder bids or times out, until the round closes, and the round closes
+//   at a fixed time (its `roundClose`), not on its last bid. Its open decision stays in
+//   `waitingFor`; `hasBid` / `hasRunoffBid` are null; its loan count leaves out the sealed loans;
 // - the seed and the PRNG state, always (obligation 16): the seed would also reveal the undealt
 //   scoring cards (R-RULE-31).
 // The supply's cash ledger is not shown either: the cash supply is unlimited (R-RULE-20), so the
@@ -121,7 +122,20 @@ export interface DeliveryView {
   bidders: DeliveryBidderView[];
   runoffBidders: PlayerId[];
   finalists: PlayerId[];
+  /**
+   * When the sealed round that is open now (the bids, or the runoff) closes: the deadline of its
+   * `roundClose`, the same for every seat, fixed when the round opened (ISO 8601, R-AUC-7). Null
+   * outside a sealed round, in a round that closes on its last bid (games saved before
+   * 2026-11-18), and in a view built without the server's deadlines.
+   */
+  closesAt: string | null;
 }
+
+/**
+ * The deadline of an open decision as the server holds it (ISO 8601), or null. The engine knows no
+ * time: whoever serves a view passes this to `viewFor` to fill in `delivery.closesAt`.
+ */
+export type DeadlineOf = (decisionId: number) => string | null;
 
 /** The viewer's own secrets. */
 export interface YouView {
@@ -216,7 +230,11 @@ function sealedLoansOf(state: GameState, player: PlayerId): number {
  * The delivery auction as `viewer` sees it: amounts only once their round is revealed, and whether
  * another bidder has bid only once its round has closed (R-AUC-7).
  */
-function deliveryView(state: GameState, viewer: PlayerId): DeliveryView | null {
+function deliveryView(
+  state: GameState,
+  viewer: PlayerId,
+  deadlineOf: DeadlineOf,
+): DeliveryView | null {
   const d = state.delivery;
   if (!d) return null;
   const bidsRevealed = d.phase !== "bidding";
@@ -241,6 +259,7 @@ function deliveryView(state: GameState, viewer: PlayerId): DeliveryView | null {
     bidders,
     runoffBidders: [...d.runoffBidders],
     finalists: [...d.finalists],
+    closesAt: d.closeDecision === null ? null : deadlineOf(d.closeDecision),
   };
 }
 
@@ -280,7 +299,15 @@ function ownDecision(state: GameState, d: Decision): OwnDecision {
       return { id: d.id, kind: d.kind, moves: bankPlacementMoves(state, d.id) ?? missing() };
     case "seizure":
       return { id: d.id, kind: d.kind, moves: seizureMoves(state, d.id) ?? missing() };
+    case "roundClose":
+      // Never listed (see `viewFor`): no one submits it.
+      return missing();
   }
+}
+
+/** Whether `d` is for a player to decide: everything but a sealed round's fixed close. */
+function decidable(d: Decision): boolean {
+  return d.kind !== "roundClose";
 }
 
 /**
@@ -289,8 +316,15 @@ function ownDecision(state: GameState, d: Decision): OwnDecision {
  * scoring card and sealed bids, its own open decisions with their legal moves, and who else is
  * being waited for. Once the game is finished it also carries the final scores, which reveal every
  * card and cash total (pg. 18). Never the seed or the PRNG state. Pure; plain JSON.
+ *
+ * A sealed round's `roundClose` is in neither `decisions` nor `waitingFor`: no one decides it.
+ * Its deadline, from `deadlineOf` (the server's), is `delivery.closesAt`.
  */
-export function viewFor(state: GameState, player: PlayerId): PlayerView {
+export function viewFor(
+  state: GameState,
+  player: PlayerId,
+  deadlineOf: DeadlineOf = () => null,
+): PlayerView {
   const me = seat(state, player);
   const base: PlayerViewBase = {
     config: { players: state.config.players, length: state.config.length },
@@ -305,10 +339,10 @@ export function viewFor(state: GameState, player: PlayerId): PlayerView {
       warehouses: state.supply.warehouses,
     },
     bank: cloneJson(state.bank),
-    delivery: deliveryView(state, player),
+    delivery: deliveryView(state, player, deadlineOf),
     you: you(state, me),
     decisions: state.openDecisions
-      .filter((d) => d.player === player)
+      .filter((d) => d.player === player && decidable(d))
       .map((d) => ownDecision(state, d)),
     waitingFor: waitingFor(state, player),
   };
@@ -331,7 +365,10 @@ export function viewFor(state: GameState, player: PlayerId): PlayerView {
  */
 function waitingFor(state: GameState, viewer: PlayerId): OtherDecision[] {
   const out: OtherDecision[] = state.openDecisions
-    .filter((d) => d.player !== viewer && d.kind !== "deliveryBid" && d.kind !== "runoffBid")
+    .filter(
+      (d) =>
+        d.player !== viewer && decidable(d) && d.kind !== "deliveryBid" && d.kind !== "runoffBid",
+    )
     .map((d) => ({ id: d.id, kind: d.kind, player: d.player }));
   const d = state.delivery;
   for (const b of d?.bidders ?? []) {

@@ -535,6 +535,8 @@ function movesOf(state: GameState, decision: Decision): OwnDecision {
       return { id, kind: "returnPlacement", moves: returnPlacementMoves(state, id) ?? missing() };
     case "bankPlacement":
       return { id, kind: "bankPlacement", moves: bankPlacementMoves(state, id) ?? missing() };
+    case "roundClose":
+      return missing();
   }
 }
 
@@ -562,12 +564,25 @@ export function chooseFor(decision: OwnDecision, seat: Seat, rng: Rng): Choice {
 }
 
 /**
+ * The open decisions a deadline could resolve now, as the server orders them: a sealed round's
+ * roundClose only once no bid of its round is open (its bids share its deadline and have lower
+ * ids, so the server times them out first, R-AUC-7).
+ */
+export function timeoutCandidates(state: GameState): Decision[] {
+  const open = state.openDecisions.filter((d) => d.kind !== "roundClose");
+  return open.length > 0 ? open : [...state.openDecisions];
+}
+
+/**
  * A random legal choice for a random open decision (a turn move or an out-of-turn choice). Only
- * a delivery auction opens several decisions at once.
+ * a delivery auction opens several decisions at once. A sealed round's roundClose is resolved
+ * (as the server does at the round's close time) once no bid of the round is open.
  */
 export function randomChoice(state: GameState, rng: Rng): { decisionId: number; choice: Choice } {
-  const decision =
-    state.openDecisions.length > 1 ? rng.pick(state.openDecisions) : state.openDecisions[0];
+  const open = state.openDecisions.filter((d) => d.kind !== "roundClose");
+  const close = state.openDecisions.find((d) => d.kind === "roundClose");
+  if (open.length === 0 && close) return { decisionId: close.id, choice: { kind: "roundClose" } };
+  const decision = open.length > 1 ? rng.pick(open) : open[0];
   if (!decision) throw new Error("no open decision");
   const choice = chooseFor(movesOf(state, decision), seatOf(state, decision.player), rng);
   return { decisionId: decision.id, choice };

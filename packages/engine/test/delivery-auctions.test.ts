@@ -22,6 +22,7 @@ import {
   sellerMoves,
   totalCash,
   validate,
+  viewFor,
 } from "../src/index.js";
 import {
   cashBid,
@@ -104,13 +105,29 @@ function decide(state: GameState, choice: unknown) {
   return act(state, "sellerDecision", auction(state).seller, choice);
 }
 
-/** Initial bids by bidder, resolved in the given order. */
+/**
+ * The open sealed round's fixed close (R-AUC-7), as the server resolves it at the round's close
+ * time: its default, once no bid of the round is open.
+ */
+function close(state: GameState): { state: GameState; events: GameEvent[] } {
+  const id = auction(state).closeDecision;
+  if (id === null) throw new Error("no open sealed round");
+  return act(state, "roundClose", auction(state).seller, defaultChoice(state, id));
+}
+
+/** Closes the open sealed round if none of its bids is open. */
+function closeIfDone(state: GameState): GameState {
+  const open = state.openDecisions.some((d) => d.kind === "deliveryBid" || d.kind === "runoffBid");
+  return open || state.delivery?.closeDecision == null ? state : close(state).state;
+}
+
+/** Initial bids by bidder, resolved in the given order; the round then closes once all are in. */
 function bids(state: GameState, amounts: [number, number][]): GameState {
-  return amounts.reduce((s, [p, a]) => bid(s, p, a).state, state);
+  return closeIfDone(amounts.reduce((s, [p, a]) => bid(s, p, a).state, state));
 }
 
 function runoffs(state: GameState, amounts: [number, number][]): GameState {
-  return amounts.reduce((s, [p, a]) => runoff(s, p, a).state, state);
+  return closeIfDone(amounts.reduce((s, [p, a]) => runoff(s, p, a).state, state));
 }
 
 const sailed = (state: GameState): GameState => play(state, ISLAND).state;
@@ -135,6 +152,7 @@ describe("Sail to Container Island (pg. 11, 15)", () => {
       "deliveryStarted",
       "decisionOpened",
       "decisionOpened",
+      "decisionOpened",
     ]);
     expect(events.every((e) => e.visibility.to === "all")).toBe(true);
     expect(events[2]).toEqual({
@@ -147,7 +165,7 @@ describe("Sail to Container Island (pg. 11, 15)", () => {
     expect(after.delivery).toEqual({
       seller: 0,
       phase: "bidding",
-      bidders: after.openDecisions.map((d) => ({
+      bidders: after.openDecisions.slice(0, 2).map((d) => ({
         player: d.player,
         bidDecision: d.id,
         bid: null,
@@ -159,11 +177,14 @@ describe("Sail to Container Island (pg. 11, 15)", () => {
       })),
       runoffBidders: [],
       finalists: [],
+      closeDecision: after.openDecisions[2]?.id,
     });
-    // All bids open at once; the seller has no open decision (R-PROTO-7).
+    // All bids open at once; the seller has nothing to decide (R-PROTO-7), only the round's
+    // fixed close, issued after the bids (R-AUC-7).
     expect(after.openDecisions.map((d) => [d.kind, d.player])).toEqual([
       ["deliveryBid", 1],
       ["deliveryBid", 2],
+      ["roundClose", 0],
     ]);
     expect(after.turn.actionsUsed).toBe(1);
     expect(player(after, 0).ship).toEqual({ location: "island", cargo: counts({ white: 2 }) });
@@ -172,7 +193,7 @@ describe("Sail to Container Island (pg. 11, 15)", () => {
   it("issues the bid decisions in turn order after the seller (4 players, seller 2)", () => {
     const after = sailed(atOcean(4, 2));
     expect(auction(after).bidders.map((b) => b.player)).toEqual([3, 0, 1]);
-    expect(after.openDecisions.map((d) => d.player)).toEqual([3, 0, 1]);
+    expect(after.openDecisions.map((d) => d.player)).toEqual([3, 0, 1, 2]);
     const ids = after.openDecisions.map((d) => d.id);
     expect(ids).toEqual([...ids].sort((a, b) => a - b));
   });
@@ -184,6 +205,7 @@ describe("Sail to Container Island (pg. 11, 15)", () => {
       ["deliveryBid", 2],
       ["deliveryBid", 3],
       ["deliveryBid", 4],
+      ["roundClose", 0],
     ]);
   });
 
@@ -246,7 +268,10 @@ describe("sealed bids (pg. 15, R-AUC-1, R-AUC-6)", () => {
     ]);
     expect(sealedRoundLeaks(events, 1)).toEqual([]);
     // The round stays open for player 2; nothing is revealed.
-    expect(state.openDecisions.map((d) => [d.kind, d.player])).toEqual([["deliveryBid", 2]]);
+    expect(state.openDecisions.map((d) => [d.kind, d.player])).toEqual([
+      ["deliveryBid", 2],
+      ["roundClose", 0],
+    ]);
     expect(auction(state).phase).toBe("bidding");
     expect(totalCash(state)).toBe(0);
   });
@@ -368,17 +393,38 @@ describe("sealed bids (pg. 15, R-AUC-1, R-AUC-6)", () => {
 });
 
 describe("reveal and winner (pg. 15-16, R-AUC-8)", () => {
-  it("a single highest bid: the last bid reveals every bid and opens the seller decision", () => {
+  it("the last bid closes nothing: the round stays open until its fixed close (R-AUC-7)", () => {
     const first = bid(sailed(atOcean()), 2, 4).state;
     const { state, events } = bid(first, 1, 7);
-    expect(eventTypes(events)).toEqual([
-      "decisionResolved",
-      "bidPlaced",
-      "bidEscrowed",
-      "bidsRevealed",
-      "decisionOpened",
-    ]);
-    expect(events[3]).toMatchObject({
+    expect(eventTypes(events)).toEqual(["decisionResolved", "bidPlaced", "bidEscrowed"]);
+    expect(sealedRoundLeaks(events, 1)).toEqual([]);
+    expect(auction(state).phase).toBe("bidding");
+    expect(state.openDecisions.map((d) => [d.kind, d.player])).toEqual([["roundClose", 0]]);
+    // Only the bidders' own events differ from a round in which no one bid yet.
+    expect(validate(state, auction(state).closeDecision, { kind: "roundClose" })).toEqual({
+      ok: true,
+    });
+  });
+
+  it("a round's close needs every bid in, and takes only its default", () => {
+    const first = bid(sailed(atOcean()), 2, 4).state;
+    const id = auction(first).closeDecision;
+    expectRejected(first, { kind: "roundClose" }, "a bid of this round is still open", id ?? -1);
+    expectRejected(
+      bid(first, 1, 0).state,
+      { kind: "roundClose", now: true },
+      'unexpected field "now"',
+      id ?? -1,
+    );
+    expect(defaultChoice(first, id)).toEqual({ kind: "roundClose" });
+  });
+
+  it("a single highest bid: the close reveals every bid and opens the seller decision", () => {
+    const first = bid(bid(sailed(atOcean()), 2, 4).state, 1, 7).state;
+    const { state, events } = close(first);
+    expect(eventTypes(events)).toEqual(["decisionResolved", "bidsRevealed", "decisionOpened"]);
+    expect(events.every((e) => e.visibility.to === "all")).toBe(true);
+    expect(events[1]).toMatchObject({
       type: "bidsRevealed",
       seller: 0,
       bids: [
@@ -399,26 +445,32 @@ describe("reveal and winner (pg. 15-16, R-AUC-8)", () => {
 
   it("a tie for the highest bid opens a runoff among exactly the tied bidders (4 players)", () => {
     const state = sailed(atOcean(4));
-    const { state: after, events } = bid(
-      bids(state, [
-        [1, 5],
-        [2, 3],
-      ]),
-      3,
-      5,
+    const { state: after, events } = close(
+      bid(
+        bids(state, [
+          [1, 5],
+          [2, 3],
+        ]),
+        3,
+        5,
+      ).state,
     );
-    expect(eventTypes(events).slice(3)).toEqual([
+    expect(eventTypes(events).slice(1)).toEqual([
       "bidsRevealed",
       "runoffStarted",
       "decisionOpened",
       "decisionOpened",
+      "decisionOpened",
     ]);
-    expect(events[4]).toMatchObject({ type: "runoffStarted", players: [1, 3] });
+    expect(events[2]).toMatchObject({ type: "runoffStarted", players: [1, 3] });
     expect(auction(after)).toMatchObject({ phase: "runoff", runoffBidders: [1, 3], finalists: [] });
+    // The runoff has its own fixed close (R-AUC-7).
     expect(after.openDecisions.map((d) => [d.kind, d.player])).toEqual([
       ["runoffBid", 1],
       ["runoffBid", 3],
+      ["roundClose", 0],
     ]);
+    expect(auction(after).closeDecision).toBe(after.openDecisions[2]?.id);
   });
 
   it("all $0 bids tie: everyone runs off (R-RULE-5a)", () => {
@@ -437,7 +489,7 @@ describe("reveal and winner (pg. 15-16, R-AUC-8)", () => {
       [2, 4],
     ]);
     expect(auction(after).runoffBidders).toEqual([1, 2]);
-    expect(after.openDecisions.map((d) => d.player)).toEqual([1, 2]);
+    expect(after.openDecisions.map((d) => d.player)).toEqual([1, 2, 0]);
   });
 
   it("orders the runoff bidders and their decisions in turn order after the seller", () => {
@@ -447,7 +499,7 @@ describe("reveal and winner (pg. 15-16, R-AUC-8)", () => {
       [3, 5],
     ]);
     expect(auction(after).runoffBidders).toEqual([3, 1]);
-    expect(after.openDecisions.map((d) => d.player)).toEqual([3, 1]);
+    expect(after.openDecisions.map((d) => d.player)).toEqual([3, 1, 2]);
   });
 });
 
@@ -476,7 +528,7 @@ describe("the runoff (pg. 16, R-RULE-5c)", () => {
       escrow: 20,
     });
     expect(auction(after).bidders.map((b) => b.runoffDecision)).toEqual(
-      state.openDecisions.map((d) => d.id),
+      state.openDecisions.filter((d) => d.kind === "runoffBid").map((d) => d.id),
     );
     expect(player(after, 1).cash).toBe(0);
     expect(events.slice(1)).toEqual([
@@ -492,18 +544,19 @@ describe("the runoff (pg. 16, R-RULE-5c)", () => {
     expect(sealedRoundLeaks(events, 1)).toEqual([]);
   });
 
-  it("takes loans first; the last runoff bid reveals totals and opens the seller decision", () => {
-    const { state, events } = runoff(runoff(tied(), 1, 5).state, 2, 12, 1);
-    expect(player(state, 2)).toMatchObject({ cash: 3, loans: 1 });
-    expect(eventTypes(events)).toEqual([
+  it("takes loans first; the runoff's close reveals totals and opens the seller decision", () => {
+    const { state: last, events: bidEvents } = runoff(runoff(tied(), 1, 5).state, 2, 12, 1);
+    expect(player(last, 2)).toMatchObject({ cash: 3, loans: 1 });
+    expect(eventTypes(bidEvents)).toEqual([
       "decisionResolved",
       "loanTaken",
       "runoffBidPlaced",
       "bidEscrowed",
-      "runoffRevealed",
-      "decisionOpened",
     ]);
-    expect(events[4]).toMatchObject({
+    expect(sealedRoundLeaks(bidEvents, 2)).toEqual([]);
+    const { state, events } = close(last);
+    expect(eventTypes(events)).toEqual(["decisionResolved", "runoffRevealed", "decisionOpened"]);
+    expect(events[1]).toMatchObject({
       bids: [
         { player: 1, amount: 5, loans: 0, total: 20 },
         { player: 2, amount: 12, loans: 1, total: 27 },
@@ -1057,8 +1110,9 @@ describe("timeout defaults (R-AUC-2..4) and liveness", () => {
       checkInvariants(state);
       steps += 1;
     }
-    // 4 bids, a 4-way $0 runoff, the seller: the tie goes to player 4 (first after seller 3).
-    expect(steps).toBe(9);
+    // 4 bids and the close, a 4-way $0 runoff and its close, the seller: the tie goes to
+    // player 4 (first after seller 3).
+    expect(steps).toBe(11);
     expect(player(state, 4).scoringArea).toEqual(counts({ white: 2 }));
     // Every amount was $0: nobody's cash changed.
     expect(state.players.map((p) => p.cash)).toEqual(cash);
@@ -1077,8 +1131,10 @@ describe("disclosure (R-AUC-7, R-RULE-13)", () => {
     state = record(bid(state, 1, 9, 1), 1);
     state = record(bid(state, 3, 2), 3);
     state = record(bid(state, 2, 9), 2);
+    state = close(state).state;
     state = record(runoff(state, 2, 4), 2);
     state = record(runoff(state, 1, 4, 1), 1);
+    state = close(state).state;
     for (const [p, events] of steps) expect(sealedRoundLeaks(events, p)).toEqual([]);
     // The scanner itself catches a public event (even one without an amount: it would show that
     // the player has bid) and a private event to someone else.
@@ -1269,5 +1325,65 @@ describe("no out-of-turn Bank decision alongside a delivery auction", () => {
     });
     withReturn.nextDecisionId += 1;
     expect(findViolations(withReturn).map((v) => v.invariant)).toContain("decisions");
+  });
+});
+
+describe("the fixed close of a sealed round (R-AUC-7, owner decision 2026-11-18)", () => {
+  it("is in no view's decisions or waitingFor; its deadline is everyone's closesAt", () => {
+    const state = bid(sailed(atOcean()), 1, 3).state;
+    const id = auction(state).closeDecision ?? -1;
+    const at = "2026-11-18T12:00:00.000Z";
+    for (const p of [0, 1, 2]) {
+      const view = viewFor(state, p, (d) => (d === id ? at : null));
+      expect(view.decisions.map((d) => d.kind)).not.toContain("roundClose");
+      expect(view.waitingFor.map((d) => d.kind)).not.toContain("roundClose");
+      expect(view.delivery?.closesAt).toBe(at);
+      // Without the server's deadlines, no time.
+      expect(viewFor(state, p).delivery?.closesAt).toBeNull();
+    }
+    // The seller has nothing to decide while the bids are sealed (R-PROTO-7).
+    expect(viewFor(state, 0).decisions).toEqual([]);
+  });
+
+  it("closes after a missed bid's default like after a submitted $0, and the seat views agree", () => {
+    const missed = sailed(atOcean());
+    const id2 = idOf(missed, "deliveryBid", 2);
+    const timedOut = resolve(bid(missed, 1, 0).state, id2, defaultChoice(missed, id2)).state;
+    const submitted = bids(missed, [
+      [1, 0],
+      [2, 0],
+    ]);
+    const closed = close(timedOut).state;
+    expect(closed).toEqual(submitted);
+  });
+
+  it("opens no close in a game saved before the decision (closeOnLastBid): the last bid closes", () => {
+    const legacy = atOcean();
+    legacy.closeOnLastBid = true;
+    const open = sailed(legacy);
+    expect(open.openDecisions.map((d) => d.kind)).toEqual(["deliveryBid", "deliveryBid"]);
+    expect(auction(open).closeDecision).toBeNull();
+    const { state, events } = bid(bid(open, 1, 5).state, 2, 5);
+    expect(eventTypes(events).slice(3)).toEqual([
+      "bidsRevealed",
+      "runoffStarted",
+      "decisionOpened",
+      "decisionOpened",
+    ]);
+    // Its runoff closes on its last bid too.
+    expect(state.openDecisions.map((d) => d.kind)).toEqual(["runoffBid", "runoffBid"]);
+    const last = runoff(runoff(state, 1, 1).state, 2, 2);
+    expect(eventTypes(last.events).slice(3)).toEqual(["runoffRevealed", "decisionOpened"]);
+    expect(auction(last.state).finalists).toEqual([2]);
+  });
+
+  it("checkInvariants requires the recorded roundClose to be the open one", () => {
+    const state = sailed(atOcean());
+    const wrong = structuredCloneJson(state);
+    auction(wrong).closeDecision = (auction(wrong).closeDecision ?? 0) + 7;
+    expect(findViolations(wrong).map((v) => v.invariant)).toContain("decisions");
+    const missing = structuredCloneJson(state);
+    missing.openDecisions = missing.openDecisions.filter((d) => d.kind !== "roundClose");
+    expect(findViolations(missing).map((v) => v.invariant)).toContain("decisions");
   });
 });

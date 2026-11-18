@@ -145,7 +145,12 @@ function scoringTotal(state: GameState, player: number): ColorCounts {
   return p.scoringArea;
 }
 
-const AUCTION_KINDS: readonly string[] = ["deliveryBid", "runoffBid", "sellerDecision"];
+const AUCTION_KINDS: readonly string[] = [
+  "deliveryBid",
+  "runoffBid",
+  "sellerDecision",
+  "roundClose",
+];
 
 describe("specs/DeliveryAuction.tla properties on random games", () => {
   it("covers enough auctions: runoffs, surviving ties, buyouts and accepts", () => {
@@ -290,13 +295,24 @@ describe("specs/DeliveryAuction.tla properties on random games", () => {
     for (const step of AUCTION_STEPS) {
       const kind = step.decision.kind;
       if (kind !== "deliveryBid" && kind !== "runoffBid") continue;
+      // No bid closes its round, not even the last one (R-AUC-7, owner decision 2026-11-18).
       expect(sealedRoundLeaks(step.events, step.decision.player)).toEqual([]);
-      // A reveal happens exactly when the round's last decision is resolved (R-AUC-8).
-      const revealed = step.events.some(
-        (e) => e.type === (kind === "deliveryBid" ? "bidsRevealed" : "runoffRevealed"),
-      );
-      expect(revealed).toBe(!step.after.openDecisions.some((d) => d.kind === kind));
     }
+    // A reveal happens exactly when a round's fixed close is resolved (R-AUC-8), and only after
+    // every bid of the round is in.
+    let closes = 0;
+    for (const step of AUCTION_STEPS) {
+      const revealed = step.events.some(
+        (e) => e.type === "bidsRevealed" || e.type === "runoffRevealed",
+      );
+      expect(revealed).toBe(step.decision.kind === "roundClose");
+      if (step.decision.kind !== "roundClose") continue;
+      closes += 1;
+      expect(
+        step.before.openDecisions.filter((d) => d.kind === "deliveryBid" || d.kind === "runoffBid"),
+      ).toEqual([]);
+    }
+    expect(closes).toBeGreaterThan(0);
   });
 
   it("RunoffOnlyTied: only the bidders tied for the highest initial bid get runoff decisions", () => {
@@ -327,7 +343,12 @@ describe("specs/DeliveryAuction.tla properties on random games", () => {
   });
 
   it("ChoicesMatchKind: only choices of the decision's own kind are applied", () => {
-    const kindOf = { deliveryBid: "deliveryBid", runoffBid: "runoffBid", sellerDecision: "seller" };
+    const kindOf = {
+      deliveryBid: "deliveryBid",
+      runoffBid: "runoffBid",
+      sellerDecision: "seller",
+      roundClose: "roundClose",
+    };
     for (const step of AUCTION_STEPS) {
       expect(AUCTION_KINDS).toContain(step.decision.kind);
       expect(step.choice.kind).toBe(kindOf[step.decision.kind as keyof typeof kindOf]);
@@ -417,12 +438,14 @@ describe("specs/DeliveryAuction.tla properties on random games", () => {
     }
   });
 
-  it("AuctionResolves: from every auction state, timeouts alone settle it within 2 x bidders + 1 steps", () => {
+  it("AuctionResolves: from every auction state, timeouts alone settle it within 2 x bidders + 3 steps", () => {
     for (const start of AUCTION_STATES) {
       let state = start;
       let steps = 0;
-      const bound = 2 * (start.delivery?.bidders.length ?? 0) + 1;
+      // Every bid and runoff bid, each round's close, the seller.
+      const bound = 2 * (start.delivery?.bidders.length ?? 0) + 3;
       while (state.delivery && steps <= bound) {
+        // In the server's order: a round's close after its bids (lower ids, same deadline).
         const [d] = state.openDecisions;
         if (!d) throw new Error("an auction state with no open decision");
         state = resolve(state, d.id, defaultChoice(state, d.id)).state;

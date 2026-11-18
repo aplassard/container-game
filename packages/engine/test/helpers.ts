@@ -84,6 +84,10 @@ export function withContainerBid(state: GameState): GameState {
 export function openOnly(state: GameState, ...decisions: GameState["openDecisions"]): GameState {
   state.openDecisions = decisions;
   state.nextDecisionId = Math.max(0, ...decisions.map((d) => d.id)) + 1;
+  // A sealed round closes with its roundClose; without one, on its last bid (closeOnLastBid).
+  if (state.delivery) {
+    state.delivery.closeDecision = decisions.find((d) => d.kind === "roundClose")?.id ?? null;
+  }
   for (const d of decisions) {
     const bidder = state.delivery?.bidders.find((b) => b.player === d.player);
     if (bidder && d.kind === "deliveryBid") bidder.bidDecision = d.id;
@@ -96,7 +100,7 @@ export function openOnly(state: GameState, ...decisions: GameState["openDecision
 
 /**
  * Player 0, made active, has sailed 2 white containers to Container Island; every opponent has an
- * open delivery bid decision.
+ * open delivery bid decision, and the seller the round's roundClose (id: the player count).
  */
 export function withDelivery(state: GameState): GameState {
   const seller = player(state, 0);
@@ -121,10 +125,12 @@ export function withDelivery(state: GameState): GameState {
     })),
     runoffBidders: [],
     finalists: [],
+    closeDecision: null,
   };
   return openOnly(
     state,
     ...opponents.map((id) => ({ id, kind: "deliveryBid" as const, player: id })),
+    { id: state.players.length, kind: "roundClose", player: 0 },
   );
 }
 

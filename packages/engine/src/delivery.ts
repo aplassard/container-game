@@ -1,13 +1,17 @@
 // Delivery auctions (pg. 15-16): opened by sailing to Container Island with cargo (pg. 11, 15;
 // R-RULE-4, R-RULE-27), run as decisions (R-AUC-1..8), and settled by the seller's decision.
 //
-//   bidding         one sealed `deliveryBid` per opponent, all open at once (R-RULE-28, R-PROTO-7);
-//                   each accepted amount moves from hand into escrow at once (R-AUC-1).
-//   reveal          in the transaction that resolves the last bid (R-AUC-8): a single highest bid
-//                   goes to the seller decision; a tie for highest (all $0 included, R-RULE-5a)
-//                   opens the one runoff among exactly the tied bidders (pg. 16, R-RULE-5c).
-//   runoff          one sealed `runoffBid` per tied bidder, escrowed on acceptance; when the last
-//                   is in, the runoff is revealed and the highest totals are the finalists.
+//   bidding         one sealed `deliveryBid` per opponent, all open at once (R-RULE-28, R-PROTO-7),
+//                   and the round's `roundClose`; each accepted amount moves from hand into
+//                   escrow at once (R-AUC-1).
+//   reveal          when the round's `roundClose` is resolved, at the round's fixed close time,
+//                   never earlier, even with every bid in (R-AUC-7, owner decision 2026-11-18;
+//                   R-AUC-8): a single highest bid goes to the seller decision; a tie for highest
+//                   (all $0 included, R-RULE-5a) opens the one runoff among exactly the tied
+//                   bidders (pg. 16, R-RULE-5c).
+//   runoff          one sealed `runoffBid` per tied bidder, escrowed on acceptance, and the
+//                   runoff's own `roundClose`; at its close the runoff is revealed and the highest
+//                   totals are the finalists.
 //   sellerDecision  accept (naming the winner when finalists are still tied, pg. 16) or buy out.
 //   settlement      accept: the winner's escrow (its total) to the seller plus an equal subsidy
 //                   from the supply, the cargo to the winner's scoring area (pg. 15-16,
@@ -15,10 +19,14 @@
 //                   (pg. 14, 16; R-BANK-1) and keeps the cargo. Every other escrow goes back to
 //                   its bidder's hand (R-AUC-1). The seller's turn then ends at once (R-RULE-6).
 //
-// Bids are sealed, and so is who has bid (R-AUC-7, owner decision 2026-11-18): every event of a
-// bid or runoff bid that does not close its round is private to the bidder (`decisionResolved`,
-// `loanTaken`, `bidPlaced` / `runoffBidPlaced`, `bidEscrowed`). Amounts, and the loans taken with
-// them, become public only in the reveal events, emitted when the round closes.
+// Bids are sealed, and so is who has bid (R-AUC-7, owner decisions 2026-11-18): every event of a
+// bid or runoff bid is private to the bidder (`decisionResolved`, `loanTaken`, `bidPlaced` /
+// `runoffBidPlaced`, `bidEscrowed`), and a round closes at a fixed time, not on its last bid, so
+// not even a bidder learns from the close whether the others had bid. Amounts, and the loans taken
+// with them, become public only in the reveal events, emitted when the round closes.
+//
+// Games saved before the fixed close (`GameState.closeOnLastBid`, set by the server's replay) open
+// auctions without `roundClose`; their rounds close in the resolution of their last bid.
 //
 // Every function here works on a draft the caller owns, except the read-only checks, which the
 // move helpers in legal.ts share with validate and resolve.
@@ -39,6 +47,7 @@ import type {
   GameState,
   PlayerId,
   PlayerState,
+  RoundCloseDecision,
   RunoffBidChoice,
   RunoffBidDecision,
   SellerChoice,
@@ -260,7 +269,7 @@ export function defaultSellerChoice(state: GameState): SellerChoice {
 
 function openDecision(
   draft: GameState,
-  kind: "deliveryBid" | "runoffBid" | "sellerDecision",
+  kind: "deliveryBid" | "runoffBid" | "sellerDecision" | "roundClose",
   player: PlayerId,
 ): Extract<GameEventBody, { type: "decisionOpened" }> {
   const decision = { id: draft.nextDecisionId, kind, player };
@@ -270,17 +279,35 @@ function openDecision(
 }
 
 /**
+ * Opens the fixed close of the sealed round just opened (R-AUC-7, owner decision 2026-11-18):
+ * after the round's bid decisions, so its id is higher and the server resolves it after the
+ * round's missed bids, which share its deadline. None in an auction opened under
+ * `closeOnLastBid` (games saved before that decision), whose rounds close on their last bid.
+ */
+function openRoundClose(
+  draft: GameState,
+  delivery: DeliveryAuctionState,
+  legacy: boolean,
+): GameEventBody[] {
+  if (legacy) return [];
+  const opened = openDecision(draft, "roundClose", delivery.seller);
+  delivery.closeDecision = opened.decision.id;
+  return [opened];
+}
+
+/**
  * The seller's ship has arrived at Container Island: the auction of all its cargo begins at once
  * (pg. 15 "you must immediately auction off the containers it is carrying", R-RULE-27). Every
  * opponent gets a sealed bid decision, issued in turn order after the seller (R-RULE-28); the
- * seller has none until the bidding closes (R-PROTO-7). All events are public.
+ * seller has nothing to decide until the bidding closes (R-PROTO-7): it owns only the round's
+ * `roundClose`, which no one submits. All events are public.
  */
 export function openDeliveryAuction(draft: GameState, seller: PlayerId): GameEventBody[] {
   const cargo = playerAt(draft, seller).ship.cargo;
   if (sumCounts(cargo) === 0) throw new Error("a delivery auction needs cargo (R-RULE-4)");
   const bidders = turnOrderAfter(draft, seller);
   const opened = bidders.map((p) => openDecision(draft, "deliveryBid", p));
-  draft.delivery = {
+  const delivery: DeliveryAuctionState = {
     seller,
     phase: "bidding",
     bidders: opened.map(({ decision }) => ({
@@ -295,8 +322,15 @@ export function openDeliveryAuction(draft: GameState, seller: PlayerId): GameEve
     })),
     runoffBidders: [],
     finalists: [],
+    closeDecision: null,
   };
-  return [{ type: "deliveryStarted", seller, cargo: cloneJson(cargo), bidders }, ...opened];
+  draft.delivery = delivery;
+  const close = openRoundClose(draft, delivery, draft.closeOnLastBid === true);
+  return [
+    { type: "deliveryStarted", seller, cargo: cloneJson(cargo), bidders },
+    ...opened,
+    ...close,
+  ];
 }
 
 /**
@@ -337,8 +371,8 @@ function escrowSealed(
   return events;
 }
 
-function stillOpen(draft: GameState, kind: "deliveryBid" | "runoffBid"): boolean {
-  return draft.openDecisions.some((d) => d.kind === kind);
+function stillOpen(state: GameState, kind: "deliveryBid" | "runoffBid"): boolean {
+  return state.openDecisions.some((d) => d.kind === kind);
 }
 
 /** Moves to the seller decision with the bidders of the highest total as finalists. */
@@ -349,9 +383,10 @@ function openSellerDecision(draft: GameState, delivery: DeliveryAuctionState): G
 }
 
 /**
- * Applies a resolved `deliveryBid`. The bid that closes the round also reveals every bid and opens
- * the next phase, in the same resolution (R-AUC-8): the runoff among the bidders tied for the
- * highest bid, or the seller decision.
+ * Applies a resolved `deliveryBid`: the amount is escrowed, privately. The round stays open until
+ * its `roundClose` is resolved, even once every bid is in, so that no seat, the bidders included,
+ * can tell from the close who had bid (R-AUC-7, owner decision 2026-11-18). Only in an auction
+ * opened under `closeOnLastBid` does the last bid close the round.
  */
 export function applyDeliveryBid(
   draft: GameState,
@@ -359,34 +394,14 @@ export function applyDeliveryBid(
   choice: DeliveryBidChoice,
 ): GameEvent[] {
   const events = escrowSealed(draft, decision.player, choice.amount, choice.loans ?? 0, "initial");
-  if (stillOpen(draft, "deliveryBid")) return events;
-  const delivery = deliveryOf(draft);
-  const bids = delivery.bidders.map((b) => ({
-    player: b.player,
-    amount: b.bid ?? 0,
-    loans: b.bidLoans,
-  }));
-  events.push(publicEvent({ type: "bidsRevealed", seller: delivery.seller, bids }));
-  const tied = top(delivery.bidders, (b) => b.bid ?? 0);
-  if (tied.length < 2) {
-    events.push(publicEvent(openSellerDecision(draft, delivery)));
-    return events;
-  }
-  // A tie for the highest bid, $0 included: the one runoff (pg. 16, R-RULE-5a, R-RULE-5c).
-  delivery.phase = "runoff";
-  delivery.runoffBidders = tied;
-  events.push(publicEvent({ type: "runoffStarted", seller: delivery.seller, players: [...tied] }));
-  for (const p of tied) {
-    const opened = openDecision(draft, "runoffBid", p);
-    bidderOf(delivery, p).runoffDecision = opened.decision.id;
-    events.push(publicEvent(opened));
-  }
-  return events;
+  if (stillOpen(draft, "deliveryBid") || deliveryOf(draft).closeDecision !== null) return events;
+  return [...events, ...closeBids(draft, true)];
 }
 
 /**
- * Applies a resolved `runoffBid`. The last one reveals the runoff and opens the seller decision
- * (R-AUC-8); there is never a second runoff (R-RULE-5c).
+ * Applies a resolved `runoffBid`: the amount is escrowed, privately; the runoff closes with its
+ * `roundClose` (under `closeOnLastBid`, with its last bid). There is never a second runoff
+ * (R-RULE-5c).
  */
 export function applyRunoffBid(
   draft: GameState,
@@ -394,17 +409,77 @@ export function applyRunoffBid(
   choice: RunoffBidChoice,
 ): GameEvent[] {
   const events = escrowSealed(draft, decision.player, choice.amount, choice.loans ?? 0, "runoff");
-  if (stillOpen(draft, "runoffBid")) return events;
+  if (stillOpen(draft, "runoffBid") || deliveryOf(draft).closeDecision !== null) return events;
+  return [...events, ...closeRunoff(draft)];
+}
+
+/**
+ * Why `decision` may not close its sealed round now, or null: every bid of the round must be
+ * resolved first. The server resolves the close at the round's close time right after the
+ * round's missed bids, which share that deadline, so this only matters while a missed bid's
+ * failed timeout waits for its retry.
+ */
+export function checkRoundClose(state: GameState, decision: RoundCloseDecision): string | null {
+  const delivery = state.delivery;
+  if (!delivery || delivery.closeDecision !== decision.id) {
+    return `decision ${decision.id} does not close the open sealed round`;
+  }
+  const kind = delivery.phase === "runoff" ? "runoffBid" : "deliveryBid";
+  return stillOpen(state, kind) ? "a bid of this round is still open" : null;
+}
+
+/**
+ * The fixed close of a sealed round (R-AUC-7, owner decision 2026-11-18): reveals the round and
+ * opens the next phase, in the same resolution (R-AUC-8).
+ */
+export function applyRoundClose(draft: GameState): GameEvent[] {
+  const delivery = deliveryOf(draft);
+  delivery.closeDecision = null;
+  return delivery.phase === "runoff" ? closeRunoff(draft) : closeBids(draft, false);
+}
+
+/**
+ * Closes the bidding round: reveals every bid and opens the next phase: the runoff among the
+ * bidders tied for the highest bid (with its own `roundClose`, unless the auction is `legacy`,
+ * opened under `closeOnLastBid`), or the seller decision.
+ */
+function closeBids(draft: GameState, legacy: boolean): GameEvent[] {
+  const delivery = deliveryOf(draft);
+  const bids = delivery.bidders.map((b) => ({
+    player: b.player,
+    amount: b.bid ?? 0,
+    loans: b.bidLoans,
+  }));
+  const events: GameEventBody[] = [{ type: "bidsRevealed", seller: delivery.seller, bids }];
+  const tied = top(delivery.bidders, (b) => b.bid ?? 0);
+  if (tied.length < 2) {
+    events.push(openSellerDecision(draft, delivery));
+    return events.map(publicEvent);
+  }
+  // A tie for the highest bid, $0 included: the one runoff (pg. 16, R-RULE-5a, R-RULE-5c).
+  delivery.phase = "runoff";
+  delivery.runoffBidders = tied;
+  events.push({ type: "runoffStarted", seller: delivery.seller, players: [...tied] });
+  for (const p of tied) {
+    const opened = openDecision(draft, "runoffBid", p);
+    bidderOf(delivery, p).runoffDecision = opened.decision.id;
+    events.push(opened);
+  }
+  events.push(...openRoundClose(draft, delivery, legacy));
+  return events.map(publicEvent);
+}
+
+/** Closes the runoff: reveals it and opens the seller decision (R-AUC-8). */
+function closeRunoff(draft: GameState): GameEvent[] {
   const delivery = deliveryOf(draft);
   const bids = delivery.runoffBidders.map((p) => {
     const b = bidderOf(delivery, p);
     return { player: p, amount: b.runoffBid ?? 0, loans: b.runoffLoans, total: totalOf(b) };
   });
-  events.push(
+  return [
     publicEvent({ type: "runoffRevealed", seller: delivery.seller, bids }),
     publicEvent(openSellerDecision(draft, delivery)),
-  );
-  return events;
+  ];
 }
 
 // --- settlement ----------------------------------------------------------------------------------
