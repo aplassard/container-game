@@ -193,6 +193,36 @@ describe("prompt rendering", () => {
     expect(system).toContain(`${view.you.scoringCard.ten} $10`);
     expect(system.length).toBeLessThan(4000);
   });
+  it("says that a sealed round closes at a fixed time, and when", () => {
+    expect(
+      systemPrompt(
+        viewFor(createGame({ players: 3, length: "short", seed: 1 }), 0).you.scoringCard,
+      ),
+    ).toContain("closes at a fixed time");
+    // Seat 0 sails to Container Island with cargo: a delivery auction opens.
+    let state = createGame({ players: 3, length: "short", seed: 3 });
+    const seller = state.turn.activePlayer;
+    const p = state.players[seller];
+    if (!p) throw new Error("no seller");
+    p.ship = { location: "ocean", cargo: { red: 1, yellow: 0, green: 0, blue: 0, white: 0 } };
+    state.supply.containers.red -= 1;
+    const turn = state.openDecisions[0];
+    if (!turn) throw new Error("no turn");
+    state = resolve(state, turn.id, { kind: "sail", to: "island" }).state;
+    const bidder = (seller + 1) % 3;
+    const at = "2026-11-18T12:00:00.000Z";
+    const view = viewFor(state, bidder, (id) => (id === state.delivery?.closeDecision ? at : null));
+    const decision = view.decisions[0];
+    if (!decision) throw new Error("no bid");
+    const text = decisionPrompt({
+      view,
+      menu: buildMenu(view, decision),
+      secondsLeft: 9,
+      recentEvents: [],
+    });
+    expect(text).toContain(`this sealed round closes at ${at}`);
+  });
+
   it("says why the game ended", () => {
     const scores = { players: [], ranking: [], winners: [] };
     const finished = (reason: "supplyExhausted" | "deadEconomy") =>

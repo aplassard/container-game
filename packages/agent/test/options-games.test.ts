@@ -112,8 +112,16 @@ function playGame(
         }
       }
     }
-    // The owner of a random open decision moves, through the options layer only.
-    const decision = open[rng.int(0, open.length - 1)];
+    // The owner of a random open decision moves, through the options layer only. With nothing
+    // left to decide, a sealed round closes at its fixed time, as the server closes it.
+    const decidable = open.filter((d) => d.kind !== "roundClose");
+    if (decidable.length === 0) {
+      const close = open[0];
+      if (!close) throw new Error("no decision");
+      state = resolve(state, close.id, { kind: "roundClose" }).state;
+      continue;
+    }
+    const decision = decidable[rng.int(0, decidable.length - 1)];
     if (!decision) throw new Error("no decision");
     const view = viewFor(state, decision.player);
     const own = view.decisions.find((d) => d.id === decision.id);

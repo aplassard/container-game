@@ -39,6 +39,12 @@ export interface StubOptions {
   /** Seats driven from outside (agents); the others are played by `autoplay`. */
   agentSeats: number[];
   deadlineMs: number;
+  /**
+   * How long a sealed delivery round stays open: it closes then (its `roundClose`), never
+   * earlier, and its bids, every seat's, share that deadline (R-AUC-7). Default
+   * min(deadlineMs, 500) so that test games stay fast.
+   */
+  bidWindowMs?: number;
   /** The server's clock runs this far ahead of the local one (negative: behind), as seen in its
    * deadlines and its `Date` header: to test clock skew between server and agent. */
   clockOffsetMs?: number;
@@ -57,6 +63,8 @@ export class StubServer {
   readonly submissions: Submission[] = [];
   readonly resolutions = new Map<number, Resolution>();
   private readonly owners = new Map<number, number>();
+  /** The decisions of a sealed round with a fixed close: they share its deadline. */
+  private readonly sealed = new Set<number>();
   private readonly openedAt = new Map<number, number>();
   private readonly events: (GameEvent & { seq: number; at: string })[] = [];
   private seq = 0;
@@ -120,22 +128,31 @@ export class StubServer {
   timeout(decisionId: number): boolean {
     const decision = this.state.openDecisions.find((d) => d.id === decisionId);
     if (!decision) return false;
-    this.apply(decision, defaultChoice(this.state, decisionId), "timeout");
+    const choice = defaultChoice(this.state, decisionId);
+    // A round's close waits for its bids' timeouts (the real server orders them by id).
+    if (!validate(this.state, decisionId, choice).ok) return false;
+    this.apply(decision, choice, "timeout");
     return true;
   }
 
   private trackOpened(): void {
     const now = this.serverNow();
-    for (const d of this.state.openDecisions) {
-      if (!this.owners.has(d.id)) {
-        this.owners.set(d.id, d.player);
-        this.openedAt.set(d.id, now);
-        if (this.server) this.arm(d);
-      }
+    const fresh = this.state.openDecisions.filter((d) => !this.owners.has(d.id));
+    const round = fresh.some((d) => d.kind === "roundClose");
+    for (const d of fresh) {
+      this.owners.set(d.id, d.player);
+      this.openedAt.set(d.id, now);
+      if (round && ["deliveryBid", "runoffBid", "roundClose"].includes(d.kind))
+        this.sealed.add(d.id);
+      if (this.server) this.arm(d);
     }
   }
 
   private deadlineOf(id: number): number | null {
+    if (this.sealed.has(id)) {
+      const window = this.options.bidWindowMs ?? Math.min(this.options.deadlineMs, 500);
+      return (this.openedAt.get(id) ?? this.serverNow()) + window;
+    }
     const owner = this.owners.get(id);
     if (owner === undefined || !this.options.agentSeats.includes(owner)) return null;
     return (this.openedAt.get(id) ?? this.serverNow()) + this.options.deadlineMs;
@@ -148,7 +165,9 @@ export class StubServer {
       () => {
         this.timers.delete(d.id);
         // Compare-and-set: only if still open.
-        if (!this.stopped) this.timeout(d.id);
+        if (!this.stopped && !this.timeout(d.id) && this.owners.has(d.id)) {
+          if (this.state.openDecisions.some((x) => x.id === d.id)) this.arm(d);
+        }
       },
       Math.max(0, at - this.serverNow()),
     );
@@ -177,7 +196,9 @@ export class StubServer {
     this.autoplayTimer = setTimeout(() => {
       this.autoplayTimer = null;
       if (this.stopped) return;
-      const d = this.state.openDecisions.find((x) => !this.options.agentSeats.includes(x.player));
+      const d = this.state.openDecisions.find(
+        (x) => !this.options.agentSeats.includes(x.player) && x.kind !== "roundClose",
+      );
       if (!d) return;
       const choice = autoplay(this.state, d);
       if (choice) this.apply(d, choice, "player");
@@ -220,7 +241,10 @@ export class StubServer {
     const seat = this.seatOf(req);
     if (seat === null) return this.send(res, 401, { error: "unauthorized" });
     if (req.method === "GET" && url.pathname === "/api/state") {
-      const view = viewFor(this.state, seat);
+      const view = viewFor(this.state, seat, (id) => {
+        const at = this.deadlineOf(id);
+        return at === null ? null : new Date(at).toISOString();
+      });
       const decisions = view.decisions.map((d) => {
         const at = this.deadlineOf(d.id);
         return { ...d, deadline: at === null ? null : new Date(at).toISOString() };
@@ -292,6 +316,10 @@ export class StubServer {
         return this.send(res, 403, { status: "not_owner" });
       }
       const stored = this.resolutions.get(id);
+      if (!stored && this.state.openDecisions.some((d) => d.id === id && d.kind === "roundClose")) {
+        record("rejected");
+        return this.send(res, 422, { status: "rejected", reason: "the round closes by itself" });
+      }
       if (stored) {
         record("already_resolved");
         return this.send(res, 200, {
