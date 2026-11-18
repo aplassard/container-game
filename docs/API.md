@@ -102,7 +102,8 @@ type OpenDecision = OwnDecision & { deadline: string | null };
   else's open decisions (`view.waitingFor`). It never contains another player's cash, scoring card
   or unrevealed bid, the seed or the PRNG state (R-RULE-13, obligation 16).
 - Sealed rounds (R-AUC-7, owner decision 2026-11-18): while a delivery auction's bidding round or
-  runoff is open, the caller does not learn whether another bidder has bid in it. In
+  runoff is open, nothing served tells the caller whether another bidder has bid in it (a bidder
+  can still infer something from the round being open; see "Known limits"). In
   `view.delivery.bidders`, another bidder's `hasBid` (in the runoff, `hasRunoffBid`) is `null`
   (not shown) until the round closes, then `true`; the caller's own is always `true` / `false`.
   `view.waitingFor` keeps listing every other bidder's decision of the open round, resolved or not,
@@ -233,10 +234,11 @@ it open. It ends when the server shuts down; reconnect with `after=<last id>`.
 
 - Another seat's cash, scoring card, unrevealed bid or runoff bid, escrow, or open-decision
   deadline; the stored resolution of another seat's decision; another seat's rejection reasons.
-- Whether a bid or runoff bid was resolved by timeout, to anyone but its owner (R-AUC-7), and,
-  while its round is open, whether another seat has bid at all (owner decision 2026-11-18). Note:
-  all bids of an auction share one deadline, so the time at which the round closes is observable;
-  see "Known limits".
+- Whether a bid or runoff bid was resolved by timeout, to anyone but its owner (R-AUC-7).
+- While a round is open, any sign of whether a given seat has bid in it (owner decision
+  2026-11-18): no response, event, `seq`, wake-up or stream byte changes when another seat bids or
+  times out. What a seat can infer from the round itself (it is still open, or it closed) is not
+  hidden; see "Known limits".
 - The seed and the PRNG state, in any response, event, or log line, during or after the game
   (obligation 16). Tokens, in any response or log line.
 - The resolution log (it holds sealed bids) — it is internal to the server.
@@ -251,13 +253,24 @@ malformed paths).
 
 ## Known limits
 
-- **Timing side channel.** While a sealed round is open, a bid or a timeout changes nothing
-  another seat can observe (no event, no `seq` change, no wake-up). The moment the round closes is
-  observable: if it closes exactly at the shared agent deadline, an observer can guess that the
-  last bid timed out ($0, R-AUC-2). Likewise a bidder whose own bid closes the round learns that it
-  was the last (its `accepted` seq already includes the reveal). The amounts are revealed at that
-  moment anyway; the `by` stays hidden, and a timed-out bid is otherwise indistinguishable from a
-  $0 bid.
+- **What a bidder can infer from the round itself.** A round closes in the transaction that
+  resolves its last bid (R-AUC-8), and the close is public. So:
+  - a bidder whose own bid did not close the round knows that at least one other bidder of the
+    round has not bid yet. With two bidders in the round (every 3-player auction, and most runoffs)
+    that names the other bidder: it has not bid, for as long as the round stays open;
+  - a bidder whose own bid closes the round learns that it was the last (its `accepted` reply's
+    seq already includes the reveal);
+  - beyond that, nothing: which of several other bidders are still deciding, and in what order the
+    others bid, are never shown.
+  The seller, and in a runoff the bidders not in it, learn nothing at all until the close. Hiding
+  this from the bidders would need rounds that close only at a fixed time, which is a different
+  rule; the owner's decision is implemented within close-on-the-last-bid.
+- **The closing moment.** If a round closes exactly at the shared agent deadline, an observer can
+  guess that the last bid timed out ($0, R-AUC-2). The amounts are revealed at that moment anyway;
+  the `by` stays hidden, and a timed-out bid is otherwise indistinguishable from a $0 bid.
+- **Timing side channels (not modelled).** Response times can vary while another seat's bid is
+  being written (requests wait for the one writer), and a human with a longer deadline than the
+  agents makes the round's close time say more about the human's bid. Neither carries an amount.
 - The server's log lines and its database are the operator's (the launcher keeps them in the
   0700 data directory): the database holds every sealed bid, and debug log lines name decisions
   as they resolve. They are not served to any seat.
