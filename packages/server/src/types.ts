@@ -31,11 +31,27 @@ export interface SeatInfo {
 
 /**
  * Deadline lengths. Every agent-owned decision gets `agentMs`; a human-owned decision gets
- * `humanMs`, or no deadline when it is null (owner decision R-PROTO-3, the default).
+ * `humanMs`, or no deadline when it is null (owner decision R-PROTO-3, the default). A sealed
+ * delivery round (the bids, or the runoff) is the exception: it closes at a fixed time, its bid
+ * window end, `bidWindowMs` after it opens, the same for all its bidders, the human included, so
+ * every bid decision of the round and the round's `roundClose` get that deadline (R-AUC-7, owner
+ * decision 2026-11-18). Without `bidWindowMs` (game files and databases written before that
+ * decision) the window is `defaultBidWindowMs(agentMs)`.
  */
 export interface Deadlines {
   agentMs: number;
   humanMs: number | null;
+  bidWindowMs?: number;
+}
+
+/** The bid window when none is given: min(60 s, agentMs). */
+export function defaultBidWindowMs(agentMs: number): number {
+  return Math.min(60_000, agentMs);
+}
+
+/** The bid window of `deadlines`: its `bidWindowMs`, or the default. */
+export function bidWindowOf(deadlines: Deadlines): number {
+  return deadlines.bidWindowMs ?? defaultBidWindowMs(deadlines.agentMs);
 }
 
 export interface GameSetup {

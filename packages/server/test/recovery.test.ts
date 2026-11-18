@@ -15,11 +15,14 @@ import {
   resolutionLogOf,
 } from "../src/game-server.js";
 import {
+  AGENT_MS,
   allOpen,
   assert,
   chooseFromState,
+  closeRound,
   createServer,
   playToEnd,
+  playUntil,
   Rng,
   replayLog,
   setup,
@@ -69,6 +72,8 @@ function scriptedGame(crash: false | { every: number }) {
   ];
   while (server.phase !== "finished") {
     const open = allOpen(server);
+    // Every bid in: the sealed round closes at its window end (R-AUC-7).
+    if (open.length === 0 && closeRound(server)) continue;
     const pick = rng.pick(open);
     const choice: Choice = chooseFromState(server, pick.seat, pick.decision, rng);
     if (crash && step % crash.every === 0) {
@@ -334,7 +339,8 @@ describe("replay verification on boot", () => {
     ];
     for (const [name, reached] of situations) {
       it(`reopens a game saved ${name}, to the same state, and plays it on`, () => {
-        const { server, path, clock } = createServer();
+        // Those builds closed a sealed round on its last bid, too.
+        const { server, path, clock } = createServer(setup(), { closeOnLastBid: true });
         const rng = new Rng(17);
         for (let i = 0; !reached(server); i++) {
           assert(i < 3000 && server.phase !== "finished", "the situation was not reached");
@@ -387,7 +393,7 @@ describe("replay verification on boot", () => {
     ];
     for (const [what, sql] of tamperings) {
       it(`still refuses any other difference: ${what}`, () => {
-        const { server, path, clock } = createServer();
+        const { server, path, clock } = createServer(setup(), { closeOnLastBid: true });
         const rng = new Rng(17);
         while (!server.eventsFor(0, 0).events.some((e) => e.type === "deliverySettled")) {
           stepWithLoans(server, rng);
@@ -575,5 +581,96 @@ describe("replay verification on boot", () => {
       "accepted",
     );
     reopened.close();
+  });
+});
+
+describe("games saved before the fixed close of sealed rounds (R-AUC-7, 2026-11-18)", () => {
+  const meta = (path: string, key: string): string | undefined => {
+    const db = new DatabaseSync(path);
+    try {
+      const row = db.prepare("SELECT value FROM meta WHERE key = ?").get(key);
+      return row === undefined ? undefined : String(row.value);
+    } finally {
+      db.close();
+    }
+  };
+
+  /** A game played by an earlier build up to the middle of a bidding round, one bid in. */
+  function midRound(kinds: ("human" | "agent")[]) {
+    const gameSetup = setup({ kinds });
+    const { server, path, clock } = createServer(gameSetup, { closeOnLastBid: true });
+    playUntil(server, new Rng(4), () => {
+      const bids = allOpen(server).filter((o) => o.decision.kind === "deliveryBid");
+      return bids.length >= 2 && bids.some((o) => kinds[o.seat] === "human");
+    });
+    const [agent] = allOpen(server).filter(
+      (o) => o.decision.kind === "deliveryBid" && kinds[o.seat] === "agent",
+    );
+    assert(agent, "an agent bidder");
+    server.submit(agent.seat, agent.decision.id, { kind: "deliveryBid", amount: 0 });
+    // The earlier build: no fixed close, no bid window, and the human's bid has no deadline.
+    expect(server.stateFor(0).view.delivery?.closesAt).toBeNull();
+    const n = resolutionLogOf(server).length;
+    server.close();
+    expect(meta(path, "fixed_close_from")).toBeUndefined();
+    expect(JSON.parse(meta(path, "deadlines") ?? "{}")).toEqual({
+      agentMs: AGENT_MS,
+      humanMs: null,
+    });
+    return { path, clock, n, gameSetup };
+  }
+
+  it("reopens a game saved mid-round: that round still closes on its last bid, later ones at a fixed time", () => {
+    const kinds: ("human" | "agent")[] = ["human", "agent", "agent"];
+    const { path, clock, n, gameSetup } = midRound(kinds);
+    // The game file of that build has no bidWindowMs either: it still matches.
+    const old = { ...gameSetup, deadlines: { agentMs: AGENT_MS, humanMs: null } };
+    const server = GameServer.open(path, { clock, expect: old });
+    // The open round is the old build's: no close time; the human's bid closes it.
+    expect(server.stateFor(0).view.delivery?.closesAt).toBeNull();
+    const human = allOpen(server).find((o) => o.seat === 0);
+    assert(human?.decision.kind === "deliveryBid", "the human still bids");
+    expect(human.decision.deadline).toBeNull();
+    server.submit(0, human.decision.id, { kind: "deliveryBid", amount: 0 });
+    expect(server.stateFor(0).view.delivery?.phase).not.toBe("bidding");
+    // The next auction opens with a fixed close, the default bid window min(60 s, agentMs).
+    playUntil(server, new Rng(8), () => {
+      const d = server.stateFor(0).view.delivery;
+      return d?.phase === "bidding" && d.closesAt !== null;
+    });
+    const t = clock.now();
+    expect(server.stateFor(1).view.delivery?.closesAt).toBe(
+      new Date(t + Math.min(60_000, AGENT_MS)).toISOString(),
+    );
+    const before = server.seatList().map(({ seat }) => JSON.stringify(server.stateFor(seat)));
+    server.close();
+    // The first boot recorded where the fixed close starts: the next resolution then.
+    expect(meta(path, "fixed_close_from")).toBe(String(n + 1));
+    // Old rows and new ones in one database: it replays, and the open round keeps its close.
+    const again = GameServer.open(path, { clock, expect: old });
+    expect(again.seatList().map(({ seat }) => JSON.stringify(again.stateFor(seat)))).toEqual(
+      before,
+    );
+    playToEnd(again, new Rng(9));
+    again.close();
+    GameServer.open(path, { clock }).close();
+  });
+
+  it("refuses a game whose recorded switch to the fixed close does not match its log", () => {
+    const { path, clock } = midRound(["human", "agent", "agent"]);
+    const db = new DatabaseSync(path);
+    db.prepare("INSERT INTO meta (key, value) VALUES ('fixed_close_from', '1')").run();
+    db.close();
+    expect(() => GameServer.open(path, { clock })).toThrow(ReplayMismatchError);
+  });
+
+  it("refuses a bid window that differs from the game file's", () => {
+    const { server, path, clock } = createServer(setup({ deadlines: { bidWindowMs: 5_000 } }));
+    server.close();
+    expect(JSON.parse(meta(path, "deadlines") ?? "{}")).toMatchObject({ bidWindowMs: 5_000 });
+    expect(() => GameServer.open(path, { clock, expect: setup() })).toThrow(
+      /deadlines\.bidWindowMs/,
+    );
+    GameServer.open(path, { clock, expect: setup({ deadlines: { bidWindowMs: 5_000 } }) }).close();
   });
 });

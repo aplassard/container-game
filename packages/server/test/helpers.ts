@@ -28,6 +28,8 @@ import type {
 export { Rng };
 
 export const AGENT_MS = 90_000;
+/** The sealed rounds' bid window of `setup()`: the default, min(60 s, AGENT_MS) (R-AUC-7). */
+export const WINDOW_MS = 60_000;
 /** A seed long enough that a string scan for it cannot hit by accident; seat 0 starts (3 and 4 players). */
 export const SECRET_SEED = 7_340_918_273_650;
 
@@ -105,13 +107,32 @@ export function allOpen(server: GameServer): { seat: number; decision: OpenDecis
     .flatMap(({ seat }) => server.stateFor(seat).decisions.map((decision) => ({ seat, decision })));
 }
 
+/** The server's manual clock (tests only), or null. */
+export function clockOf(server: GameServer): ManualClock | null {
+  const clock = (server as unknown as { clock: unknown }).clock;
+  return clock instanceof ManualClock ? clock : null;
+}
+
 /**
- * One random step by a random seat with an open decision, from its own state. Returns false when
- * nobody has an open decision.
+ * When no seat has anything to decide but a sealed round is open (every bid is in), its fixed
+ * close (R-AUC-7): advances the server's manual clock to the round's `closesAt`. Returns whether
+ * it did.
+ */
+export function closeRound(server: GameServer): boolean {
+  const closesAt = server.stateFor(0).view.delivery?.closesAt;
+  const clock = clockOf(server);
+  if (!closesAt || !clock) return false;
+  clock.advanceTo(Math.max(clock.now(), Date.parse(closesAt)));
+  return true;
+}
+
+/**
+ * One random step by a random seat with an open decision, from its own state; with none, a sealed
+ * round's close. Returns false when nobody has an open decision and no round is open.
  */
 export function randomStep(server: GameServer, rng: Rng): boolean {
   const open = allOpen(server);
-  if (open.length === 0) return false;
+  if (open.length === 0) return closeRound(server);
   const { seat, decision } = rng.pick(open);
   const choice = chooseFromState(server, seat, decision, rng);
   const result = server.submit(seat, decision.id, choice);

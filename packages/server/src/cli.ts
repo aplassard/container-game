@@ -6,7 +6,8 @@
 // game.json (written by the launcher, mode 0600):
 //   { "config": { "players": 3, "length": "standard", "seed": <int> },
 //     "seats": [ { "seat": 0, "name": "You", "kind": "human", "token": "<random>" }, ... ],
-//     "deadlines": { "agentMs": 90000, "humanMs": null } }
+//     "deadlines": { "agentMs": 90000, "humanMs": null, "bidWindowMs": 60000 } }
+// (`bidWindowMs` may be missing: min(60000, agentMs).)
 //
 // A missing database file is created from the game file. An existing one is reopened, and must
 // match the game file (config, seed, deadlines, seats and tokens); otherwise the process fails
@@ -70,7 +71,11 @@ export function readGameFile(path: string): GameSetup {
   return {
     config: o.config,
     seats: o.seats,
-    deadlines: { agentMs: o.deadlines.agentMs, humanMs: o.deadlines.humanMs ?? null },
+    deadlines: {
+      agentMs: o.deadlines.agentMs,
+      humanMs: o.deadlines.humanMs ?? null,
+      ...(o.deadlines.bidWindowMs === undefined ? {} : { bidWindowMs: o.deadlines.bidWindowMs }),
+    },
   };
 }
 

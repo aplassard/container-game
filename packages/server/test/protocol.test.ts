@@ -3,7 +3,7 @@
 
 import type { GameEvent } from "@container/engine";
 import { describe, expect, it } from "vitest";
-import { GameServer, resolutionLogOf } from "../src/game-server.js";
+import { GameServer, ROUND_CLOSE_REASON, resolutionLogOf } from "../src/game-server.js";
 import type { ServedEvent } from "../src/types.js";
 import {
   AGENT_MS,
@@ -17,6 +17,7 @@ import {
   Rng,
   randomStep,
   setup,
+  WINDOW_MS,
 } from "./helpers.js";
 
 function allEvents(server: GameServer, seat: number): ServedEvent[] {
@@ -262,22 +263,55 @@ describe("obligation 3: one transaction per resolution", () => {
     reopened.close();
   });
 
-  it("phase closes and reveals happen in the transaction of the round's last decision", () => {
-    const { server } = createServer();
+  it("a round closes and reveals in one transaction, its fixed close, not with its last bid", () => {
+    const { server, clock } = createServer();
     const rng = new Rng(3);
     playUntil(server, rng, () => findOpen(server, "deliveryBid") !== undefined);
+    const t0 = clock.now();
+    const revealed = () =>
+      server.eventsFor(0, 0).events.filter((e) => e.type === "bidsRevealed").length;
     for (;;) {
       const bid = findOpen(server, "deliveryBid");
       if (!bid) break;
       const n = resolutionLogOf(server).length;
       server.submit(bid.seat, bid.decision.id, { kind: "deliveryBid", amount: 0 });
-      const closing = findOpen(server, "deliveryBid") === undefined;
-      const types = server.eventsFor(bid.seat, 0).events.filter((e) => e.type === "bidsRevealed");
-      expect(types.length).toBe(closing ? 1 : 0);
+      expect(revealed()).toBe(0);
       expect(resolutionLogOf(server).length).toBe(n + 1);
     }
+    // Every bid is in; the round stays open until its window end (R-AUC-7).
+    clock.advanceTo(t0 + WINDOW_MS - 1);
+    expect(revealed()).toBe(0);
+    const n = resolutionLogOf(server).length;
+    clock.advanceTo(t0 + WINDOW_MS);
+    expect(revealed()).toBe(1);
+    const closed = resolutionLogOf(server, n);
+    expect(closed.map((r) => [r.choice.kind, r.by])).toEqual([["roundClose", "timeout"]]);
     // The next phase's decisions were opened by that same transaction: a runoff (all bid $0).
     expect(findOpen(server, "runoffBid")).toBeDefined();
+    server.close();
+  });
+
+  it("no one submits a round's close: the seller gets the same rejection whatever the bids", () => {
+    const { server } = createServer();
+    playUntil(server, new Rng(3), () => findOpen(server, "deliveryBid") !== undefined);
+    const close = server
+      .eventsFor(0, 0)
+      .events.filter((e) => e.type === "decisionOpened" && e.decision.kind === "roundClose")
+      .at(-1);
+    assert(close?.type === "decisionOpened", "a roundClose");
+    const seller = close.decision.player;
+    const replies = [server.submit(seller, close.decision.id, { kind: "roundClose" })];
+    for (const o of allOpen(server)) {
+      server.submit(o.seat, o.decision.id, { kind: "deliveryBid", amount: 0 });
+      replies.push(server.submit(seller, close.decision.id, { kind: "roundClose" }));
+    }
+    expect(new Set(replies.map((r) => JSON.stringify(r))).size).toBe(1);
+    expect(replies[0]).toEqual({ status: "rejected", reason: ROUND_CLOSE_REASON });
+    const other = (seller + 1) % 3;
+    expect(server.submit(other, close.decision.id, { kind: "roundClose" })).toEqual({
+      status: "not_owner",
+    });
+    expect(findOpen(server, "runoffBid")).toBeUndefined();
     server.close();
   });
 });
@@ -435,9 +469,41 @@ describe("obligation 5: deadlines", () => {
     clock.advance(AGENT_MS);
     const reopened = GameServer.open(path, { clock });
     const timedOut = resolutionLogOf(reopened, n);
+    // The missed bids, then the round's close: its window ended while the server was down.
     expect(timedOut.map((r) => [r.choice.kind, r.by])).toEqual([
       ["deliveryBid", "timeout"],
       ["deliveryBid", "timeout"],
+      ["roundClose", "timeout"],
+    ]);
+    reopened.close();
+  });
+
+  it("a restart mid-round keeps the round's window end, the human's bid included", () => {
+    const { server, clock, path } = createServer(setup({ kinds: ["agent", "human", "agent"] }));
+    playUntil(server, new Rng(3), () =>
+      allOpen(server).some((o) => o.seat === 1 && o.decision.kind === "deliveryBid"),
+    );
+    const t0 = clock.now();
+    const closesAt = new Date(t0 + WINDOW_MS).toISOString();
+    // The human has no deadline but in a sealed round: there, the round's (R-AUC-7).
+    expect(ownDecision(server, 1)?.deadline).toBe(closesAt);
+    const [bid] = allOpen(server).filter((o) => o.seat !== 1);
+    assert(bid, "an agent bidder");
+    server.submit(bid.seat, bid.decision.id, { kind: "deliveryBid", amount: 0 });
+    const n = resolutionLogOf(server).length;
+    server.close();
+    clock.advance(WINDOW_MS / 2);
+    const reopened = GameServer.open(path, { clock });
+    for (const { seat } of reopened.seatList()) {
+      expect(reopened.stateFor(seat).view.delivery?.closesAt).toBe(closesAt);
+    }
+    expect(ownDecision(reopened, 1)?.deadline).toBe(closesAt);
+    clock.advanceTo(t0 + WINDOW_MS - 1);
+    expect(resolutionLogOf(reopened, n)).toEqual([]);
+    clock.advanceTo(t0 + WINDOW_MS);
+    expect(resolutionLogOf(reopened, n).map((r) => [r.choice.kind, r.by])).toEqual([
+      ["deliveryBid", "timeout"],
+      ["roundClose", "timeout"],
     ]);
     reopened.close();
   });
@@ -599,6 +665,7 @@ describe("events and waiting", () => {
     const { server, clock } = createServer();
     const rng = new Rng(3);
     playUntil(server, rng, () => findOpen(server, "deliveryBid") !== undefined);
+    const t0 = clock.now();
     const bids = allOpen(server).filter((o) => o.decision.kind === "deliveryBid");
     const [first, second] = bids;
     assert(first && second, "two bidders");
@@ -615,11 +682,24 @@ describe("events and waiting", () => {
     expect(woke).toBe(false);
     clock.advance(10_000);
     expect(await waiting).toEqual({ events: [], seq: hw, more: false });
-    // `first` waits; `second`'s bid closes the round: the reveal wakes it.
-    const waking = server.waitForEvents(first.seat, server.stateFor(first.seat).seq, 10_000);
+    // `first` waits; `second`'s bid, the last, closes nothing (R-AUC-7): no wake. The round's
+    // close at its window end does, with the reveal.
+    let early = false;
+    const waking = server
+      .waitForEvents(first.seat, server.stateFor(first.seat).seq, WINDOW_MS)
+      .then((p) => {
+        early = p.events.length === 0 || clock.now() < t0 + WINDOW_MS;
+        return p;
+      });
     server.submit(second.seat, second.decision.id, { kind: "deliveryBid", amount: 0 });
+    await new Promise((r) => setImmediate(r));
+    clock.advanceTo(t0 + WINDOW_MS);
     const page = await waking;
-    expect(page.events[0]?.type).toBe("bidsRevealed");
+    expect(early).toBe(false);
+    expect(page.events.slice(0, 2).map((e) => e.type)).toEqual([
+      "decisionResolved",
+      "bidsRevealed",
+    ]);
     expect(page.events.every((e: GameEvent) => e.visibility.to === "all")).toBe(true);
     // Timeout: resolves empty with the high-water mark.
     const quiet = server.waitForEvents(first.seat, server.stateFor(first.seat).seq, 1000);
@@ -648,7 +728,7 @@ describe("events and waiting", () => {
 
 describe("obligation 7: escrow, as seen over the API", () => {
   it("an accepted bid leaves the hand at once; the runoff is validated against what is left", () => {
-    const { server } = createServer();
+    const { server, clock } = createServer();
     const rng = new Rng(3);
     playUntil(server, rng, () => {
       const b = findOpen(server, "deliveryBid");
@@ -667,6 +747,7 @@ describe("obligation 7: escrow, as seen over the API", () => {
     const cashB = server.stateFor(b.seat).view.you.cash;
     assert(cashB >= amount, "the second bidder can tie");
     server.submit(b.seat, b.decision.id, { kind: "deliveryBid", amount });
+    clock.advance(WINDOW_MS); // the round's fixed close
     const runoff = server.stateFor(a.seat).decisions.find((d) => d.kind === "runoffBid");
     assert(runoff, "a runoff for the first bidder");
     const left = server.stateFor(a.seat).view.you.cash;

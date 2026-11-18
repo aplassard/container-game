@@ -1,28 +1,25 @@
-// Sealed status over the server (R-AUC-7, owner decision 2026-11-18; specs/README.md obligation 8):
-// while a sealed round (the delivery bids, or the runoff) is open, nothing a seat other than the
-// bidder can observe depends on whether, when or how that bidder bids, or on whether it times out.
+// Sealed status over the server (R-AUC-7, owner decisions 2026-11-18; specs/README.md obligation
+// 8): while a sealed round (the delivery bids, or the runoff) is open, nothing any other seat can
+// observe, the other bidders included, depends on whether, when or how a bidder bids, or on
+// whether it times out. A round closes only at its fixed close time, its bid window end, never
+// earlier, even with every bid in: so not even a bidder can tell from the close that another one
+// had not bid yet.
 //
 // Each case plays one random game to a delivery auction twice, on two servers with manual clocks,
 // and runs the same schedule for every seat but one target bidder T, whose behaviour differs
-// between the two runs: it bids at another time, another amount or with loans, never, or times out
-// instead of bidding $0. At every point in time of either schedule, every other seat's
-// observations are recorded: its state (as JSON, so its seq too), its whole event list (with its
-// seqs and times), how often its subscriptions (long-polls, streams) were woken, the replies to its
-// own submissions, and a probe submission for T's decision id. They must be the same in both runs
-// at every point where the round is open in both, and at every point at all when T's resolution is
-// the same choice and the round closed at the same moment (for example a $0 bid against a timeout).
-//
-// "The same moment" is the action that closed the round: the deadline timers of a point in time, or
-// one seat's submission. Several submissions can share a point in time; they are applied one by one,
-// so the round can close on different ones in the two runs. The closing moment is observable by
-// design (R-AUC-7, docs/API.md "Known limits"): the bidder whose submission closes the round learns
-// from its own reply that it was the last, and the other bidders whether theirs closed it. So when
-// the round closes at the same point in time but on different submissions, only the seats with no
-// decision in the round (the seller, and in a runoff the bidders not in it) are compared after the
-// close: they must not learn who was last.
+// between the two runs: it bids at another time or another amount, never, or times out instead
+// of bidding $0. T never takes a loan here: loans are out of scope of this property (they are a
+// separate owner decision). At every point in time of either schedule, every other seat's
+// observations are recorded: its state (as JSON, so its seq and the round's `closesAt` too), its
+// whole event list (with its seqs and times), how often its subscriptions (long-polls, streams)
+// were woken, the replies to its own submissions, and probe submissions for T's decision and for
+// the round's close. They must be the same in both runs at every point before the window end, and
+// at every point at all when T's resolution is the same choice in both (for example a $0 bid
+// against a timeout, or the same bid at another time). Every round must still be open at every
+// point before its window end and closed at every point from it on.
 //
 // The last test does the same over HTTP, byte for byte: the state and events bodies and the SSE
-// stream of the seller and of the other bidder.
+// stream of the seller and of the other bidder (a human).
 
 import type { IncomingMessage } from "node:http";
 import { request } from "node:http";
@@ -35,7 +32,6 @@ import { type GameServer, resolutionLogOf } from "../src/game-server.js";
 import { createHandler, listen, stop } from "../src/http.js";
 import type { OpenDecision, SeatKind, ServedEvent } from "../src/types.js";
 import {
-  AGENT_MS,
   allOpen,
   assert,
   createServer,
@@ -43,13 +39,15 @@ import {
   Rng,
   setup,
   tokenFor,
+  WINDOW_MS,
 } from "./helpers.js";
 
 type RoundKind = "deliveryBid" | "runoffBid";
 
 /**
  * A submission `at` ms after the round opened: $0, all the cash in hand plus one loan (if one is
- * still available, else all the cash), or a random legal choice from `pick`.
+ * still available, else all the cash; never for T), or a random legal choice from `pick`
+ * (without loans for T).
  */
 interface Act {
   at: number;
@@ -65,7 +63,7 @@ interface Case {
   target: number;
   /** The other bidders' submissions (by index, cycled), the same in both runs; null: none. */
   others: (Act | null)[];
-  /** T's submission in each run; null: none (an agent then times out at the deadline). */
+  /** T's submission in each run; null: none (it then times out at the window end). */
   a: Act | null;
   b: Act | null;
 }
@@ -77,15 +75,13 @@ interface Run {
   open: boolean[];
   /** Per point in time: whether T's decision was resolved. */
   targetResolved: boolean[];
+  /** Per point in time: whether every bid of the round was in. */
+  allIn: boolean[];
   /** T's stored resolution (JSON) and how, or null. */
   target: { choice: string; by: string } | null;
-  /**
-   * The moment the round closed: the point in time's index and the action that closed it (the
-   * deadline timers, or a seat's submission), or null.
-   */
-  closedAt: string | null;
-  /** The seats with a decision in the round. */
+  /** The seats with a decision in the round, and whether one of them is the human. */
   bidders: number[];
+  humanBids: boolean;
 }
 
 function allEvents(server: GameServer, seat: number): ServedEvent[] {
@@ -106,21 +102,35 @@ function choiceFor(
   decision: OpenDecision,
   kind: RoundKind,
   act: Act,
+  target: boolean,
 ): Choice {
   if (act.pick === "zero") return { kind, amount: 0 };
   const { view } = server.stateFor(seat);
   const me = view.players[seat];
   assert(me, "own board");
-  if (act.pick === "loan") {
+  if (act.pick === "loan" && !target) {
     const loans = me.loans < 2 ? 1 : 0;
     return { kind, amount: view.you.cash + 10 * loans, loans };
   }
   const s: Seat = {
     me,
-    borrower: act.pick % 2 === 0,
+    borrower: typeof act.pick === "number" && act.pick % 2 === 0,
     gameEndTriggered: view.turn.gameEndTriggered,
   };
-  return chooseFor(decision, s, new Rng(act.pick));
+  const choice = chooseFor(decision, s, new Rng(typeof act.pick === "number" ? act.pick : 0));
+  if (!target || !("amount" in choice)) return choice;
+  // T takes no loan: its amount is capped at its cash in hand.
+  return { kind, amount: Math.min(choice.amount, view.you.cash) };
+}
+
+/** The id of the open round's roundClose, from the public `decisionOpened` events. */
+function closeDecisionId(server: GameServer): number {
+  const opened = allEvents(server, 0).filter(
+    (e) => e.type === "decisionOpened" && e.decision.kind === "roundClose",
+  );
+  const last = opened.at(-1);
+  assert(last?.type === "decisionOpened", "a roundClose");
+  return last.decision.id;
 }
 
 /** The sealed round of `c` on a fresh server, opened at the clock's time; null if none came. */
@@ -138,10 +148,15 @@ function openRound(c: Case): { server: GameServer; clock: ManualClock } | null {
     return null;
   }
   if (c.round === "runoffBid") {
-    // Every bid $0: a tie of all bidders, so all of them run off (R-RULE-5a).
+    // Every bid $0: a tie of all bidders, so all of them run off (R-RULE-5a), at the window end.
     for (const o of allOpen(server)) {
       server.submit(o.seat, o.decision.id, { kind: "deliveryBid", amount: 0 });
     }
+    clock.advance(WINDOW_MS);
+    assert(
+      allOpen(server).some((o) => o.decision.kind === "runoffBid"),
+      "the runoff opened at the bid window end",
+    );
   }
   return { server, clock };
 }
@@ -154,6 +169,13 @@ function play(c: Case, plan: Act | null, times: readonly number[]): Run | null {
     const t0 = clock.now();
     const round = allOpen(server).filter((o) => o.decision.kind === c.round);
     assert(round.length >= 2, "a sealed round with at least two bidders");
+    const closeId = closeDecisionId(server);
+    // The round's close time is fixed when it opens, the same for everyone (R-AUC-7).
+    const closesAt = new Date(t0 + WINDOW_MS).toISOString();
+    for (const { seat } of server.seatList()) {
+      assert(server.stateFor(seat).view.delivery?.closesAt === closesAt, "closesAt");
+    }
+    for (const o of round) assert(o.decision.deadline === closesAt, "a bid's deadline");
     const target = round[c.target % round.length];
     assert(target, "a target bidder");
     const schedule: { at: number; seat: number; id: number; choice: Choice }[] = [];
@@ -162,12 +184,12 @@ function play(c: Case, plan: Act | null, times: readonly number[]): Run | null {
       .forEach((o, i) => {
         const act = c.others[i % c.others.length] ?? null;
         if (act) {
-          const choice = choiceFor(server, o.seat, o.decision, c.round, act);
+          const choice = choiceFor(server, o.seat, o.decision, c.round, act, false);
           schedule.push({ at: act.at, seat: o.seat, id: o.decision.id, choice });
         }
       });
     if (plan) {
-      const choice = choiceFor(server, target.seat, target.decision, c.round, plan);
+      const choice = choiceFor(server, target.seat, target.decision, c.round, plan, true);
       schedule.push({ at: plan.at, seat: target.seat, id: target.decision.id, choice });
     }
     const observers = server
@@ -176,30 +198,28 @@ function play(c: Case, plan: Act | null, times: readonly number[]): Run | null {
       .filter((s) => s !== target.seat);
     const woken = new Map<number, number>(observers.map((s) => [s, 0]));
     for (const s of observers) server.subscribe(s, () => woken.set(s, (woken.get(s) ?? 0) + 1));
+    const ids = round.map((o) => o.decision.id);
     const run: Run = {
       obs: [],
       open: [],
       targetResolved: [],
+      allIn: [],
       target: null,
-      closedAt: null,
       bidders: round.map((o) => o.seat),
+      humanBids: round.some((o) => c.kinds[o.seat] === "human"),
     };
-    const roundOpen = () => allOpen(server).some((o) => o.decision.kind === c.round);
-    const closing = (moment: string) => {
-      if (run.closedAt === null && !roundOpen()) run.closedAt = moment;
-    };
-    for (const [i, t] of times.entries()) {
+    const roundOpen = () => server.stateFor(0).view.delivery?.closesAt === closesAt;
+    for (const t of times) {
       clock.advanceTo(t0 + t);
-      closing(`${i}:timers`);
       const replies = new Map<number, unknown[]>();
       for (const s of schedule.filter((x) => x.at === t).sort((x, y) => x.seat - y.seat)) {
         const reply = server.submit(s.seat, s.id, s.choice);
         replies.set(s.seat, [...(replies.get(s.seat) ?? []), reply]);
-        closing(`${i}:seat ${s.seat}`);
       }
       const point = new Map<number, string>();
       for (const s of observers) {
         const probe = server.submit(s, target.decision.id, { kind: c.round, amount: 0 });
+        const closeProbe = server.submit(s, closeId, { kind: "roundClose" });
         point.set(
           s,
           JSON.stringify({
@@ -209,14 +229,15 @@ function play(c: Case, plan: Act | null, times: readonly number[]): Run | null {
             woken: woken.get(s),
             replies: replies.get(s) ?? [],
             probe,
+            closeProbe,
           }),
         );
       }
       run.obs.push(point);
       run.open.push(roundOpen());
-      run.targetResolved.push(
-        resolutionLogOf(server).some((r) => r.decisionId === target.decision.id),
-      );
+      const log = resolutionLogOf(server);
+      run.targetResolved.push(log.some((r) => r.decisionId === target.decision.id));
+      run.allIn.push(ids.every((id) => log.some((r) => r.decisionId === id)));
     }
     const stored = resolutionLogOf(server).find((r) => r.decisionId === target.decision.id);
     run.target = stored ? { choice: JSON.stringify(stored.choice), by: stored.by } : null;
@@ -230,14 +251,18 @@ const coverage = {
   cases: 0,
   /** Points compared while open where T had resolved in one run only. */
   openDiffering: 0,
+  /** ... of those, observations of another bidder of the round. */
+  bidderObserved: 0,
+  /** Points before the window end with every bid in (in one run at least): still open. */
+  allInOpen: 0,
   /** Points compared after the close where T bid in one run and timed out in the other. */
   closedTimeoutVsBid: 0,
-  /** Observations of seats outside the round compared after a close by different actions. */
-  closedOtherAction: 0,
+  /** Points compared after the close where T made the same bid at different times. */
+  closedOtherTime: 0,
   /** Cases that examined a runoff round. */
   runoffs: 0,
-  /** Cases where T took a loan with its bid in one of the runs. */
-  loans: 0,
+  /** Cases with the human among the round's bidders. */
+  humanBidders: 0,
 };
 
 function check(c: Case): void {
@@ -245,10 +270,11 @@ function check(c: Case): void {
   const times = [
     ...new Set([
       0,
-      AGENT_MS - 1,
-      AGENT_MS,
-      AGENT_MS + 1,
-      2 * AGENT_MS + 1,
+      1,
+      WINDOW_MS - 1,
+      WINDOW_MS,
+      WINDOW_MS + 1,
+      2 * WINDOW_MS + 1,
       ...acts.map((x) => x.at),
     ]),
   ].sort((x, y) => x - y);
@@ -257,36 +283,42 @@ function check(c: Case): void {
   if (!a || !b) return; // the game ended before any delivery auction
   coverage.cases += 1;
   if (c.round === "runoffBid") coverage.runoffs += 1;
-  if (/"loans":[1-9]/.test(`${a.target?.choice}${b.target?.choice}`)) {
-    coverage.loans += 1;
-  }
+  if (a.humanBids) coverage.humanBidders += 1;
   const sameChoice = a.target !== null && b.target !== null && a.target.choice === b.target.choice;
-  const same = sameChoice && a.closedAt === b.closedAt;
-  // The same choice, closed at the same point in time, but by different actions.
-  const samePoint =
-    sameChoice && a.closedAt !== null && a.closedAt.split(":")[0] === b.closedAt?.split(":")[0];
   for (const [i, t] of times.entries()) {
-    const bothOpen = a.open[i] === true && b.open[i] === true;
-    const outsiders = !bothOpen && !same && samePoint;
-    if (!bothOpen && !same && !outsiders) continue;
-    for (const [seat, seen] of a.obs[i] ?? new Map<number, string>()) {
-      if (outsiders && a.bidders.includes(seat)) continue;
-      if (outsiders) coverage.closedOtherAction += 1;
-      const other = b.obs[i]?.get(seat);
-      if (seen !== other) {
+    const beforeClose = t < WINDOW_MS;
+    // The round closes at its window end, never earlier, in both runs.
+    for (const run of [a, b]) {
+      if (run.open[i] !== beforeClose) {
         throw new Error(
-          `seat ${seat} observed a difference at +${t} ms (${bothOpen ? "round open" : "after the close"}):\n${seen}\n${other}`,
+          `the round was ${run.open[i] ? "open" : "closed"} at +${t} ms (window ${WINDOW_MS} ms)`,
         );
       }
     }
-    if (bothOpen && a.targetResolved[i] !== b.targetResolved[i]) coverage.openDiffering += 1;
-    if (!bothOpen && same && a.target?.by !== b.target?.by) coverage.closedTimeoutVsBid += 1;
+    if (!beforeClose && !sameChoice) continue;
+    for (const [seat, seen] of a.obs[i] ?? new Map<number, string>()) {
+      const other = b.obs[i]?.get(seat);
+      if (seen !== other) {
+        throw new Error(
+          `seat ${seat} observed a difference at +${t} ms (${beforeClose ? "round open" : "after the close"}):\n${seen}\n${other}`,
+        );
+      }
+      if (beforeClose && a.targetResolved[i] !== b.targetResolved[i] && a.bidders.includes(seat)) {
+        coverage.bidderObserved += 1;
+      }
+    }
+    if (beforeClose && a.targetResolved[i] !== b.targetResolved[i]) coverage.openDiffering += 1;
+    if (beforeClose && (a.allIn[i] || b.allIn[i])) coverage.allInOpen += 1;
+    if (!beforeClose && a.target?.by !== b.target?.by) coverage.closedTimeoutVsBid += 1;
+    if (!beforeClose && a.target?.by === "player" && b.target?.by === "player") {
+      coverage.closedOtherTime += 1;
+    }
   }
 }
 
 const at = fc.oneof(
-  fc.constantFrom(0, 1, AGENT_MS - 1, AGENT_MS, AGENT_MS + 1),
-  fc.integer({ min: 0, max: 2 * AGENT_MS }),
+  fc.constantFrom(0, 1, WINDOW_MS - 1, WINDOW_MS, WINDOW_MS + 1),
+  fc.integer({ min: 0, max: WINDOW_MS - 1 }),
 );
 const act = fc.record({
   at,
@@ -302,20 +334,20 @@ const caseArb: fc.Arbitrary<Case> = fc
     target: fc.nat(4),
     others: fc.array(fc.option(act, { freq: 4 }), { minLength: 1, maxLength: 4 }),
     plans: fc.oneof(
-      // Anything against anything: another time, amount, loans, or no bid at all.
+      // Anything against anything: another time, amount, or no bid at all.
       fc.tuple(fc.option(act), fc.option(act)),
       // The same choice at another time.
       fc.tuple(act, at).map(([x, later]): [Act, Act] => [x, { ...x, at: later }]),
       // A $0 bid against the timeout default ($0, R-AUC-2).
       fc
-        .integer({ min: 0, max: AGENT_MS - 1 })
+        .integer({ min: 0, max: WINDOW_MS - 1 })
         .map((t): [Act, null] => [{ at: t, pick: "zero" }, null]),
     ),
   })
   .map(({ players, seed, human, round, target, others, plans }) => ({
     players,
     seed,
-    // At most one human seat (no deadline), as in a real game; often none.
+    // At most one human seat (no deadline but in sealed rounds), as in a real game; often none.
     kinds: Array.from({ length: players }, (_, s): SeatKind => (s === human ? "human" : "agent")),
     round,
     target,
@@ -325,12 +357,12 @@ const caseArb: fc.Arbitrary<Case> = fc
   }));
 
 describe("sealed status: non-interference over the server (R-AUC-7)", () => {
-  it("another seat's bid, its timing, its loans or its timeout change nothing others observe while the round is open", () => {
+  it("another seat's bid, its timing, its amount or its timeout change nothing others observe, bidders included, until the round's fixed close", () => {
     fc.assert(fc.property(caseArb, check), {
       numRuns: 60,
       examples: [
-        // 3 players, all agents: one bidder bids $0 at once, the other times out; the remaining
-        // bidder (seat order) closes the round at the deadline in both runs.
+        // 3 players, all agents: one bidder bids $0 at once, the other times out; the round
+        // closes at the window end in both runs, and nothing differs, the close included.
         [
           {
             players: 3,
@@ -343,9 +375,8 @@ describe("sealed status: non-interference over the server (R-AUC-7)", () => {
             b: null,
           },
         ],
-        // Two submissions at the same instant: in run a the other bidder's bid closes the round,
-        // in run b the target's (later in seat order) does. Same point in time, different closing
-        // moments: seat 1 may tell them apart after the close (its own bid was the last, or not).
+        // Before the fixed close this was the counterexample of commit 7bd1e82: two submissions
+        // at the same instant, the round closing on one or the other. Now neither closes it.
         [
           {
             players: 4,
@@ -353,19 +384,35 @@ describe("sealed status: non-interference over the server (R-AUC-7)", () => {
             kinds: ["human", "agent", "agent", "agent"],
             round: "deliveryBid",
             target: 2,
-            others: [{ at: 89_999, pick: "zero" }],
+            others: [{ at: WINDOW_MS - 1, pick: "zero" }],
             a: { at: 0, pick: "zero" },
-            b: { at: 89_999, pick: "zero" },
+            b: { at: WINDOW_MS - 1, pick: "zero" },
+          },
+        ],
+        // Every other bidder bids at once; T bids in one run only: with close-on-last-bid its
+        // bid would close the round, telling the others it had not bid before.
+        [
+          {
+            players: 3,
+            seed: 7_340_918_273_650,
+            kinds: ["agent", "agent", "agent"],
+            round: "deliveryBid",
+            target: 1,
+            others: [{ at: 0, pick: "zero" }],
+            a: { at: 5, pick: 7 },
+            b: null,
           },
         ],
       ],
     });
     expect(coverage.cases).toBeGreaterThan(40);
     expect(coverage.openDiffering).toBeGreaterThan(0);
+    expect(coverage.bidderObserved).toBeGreaterThan(0);
+    expect(coverage.allInOpen).toBeGreaterThan(0);
     expect(coverage.closedTimeoutVsBid).toBeGreaterThan(0);
-    expect(coverage.closedOtherAction).toBeGreaterThan(0);
+    expect(coverage.closedOtherTime).toBeGreaterThan(0);
     expect(coverage.runoffs).toBeGreaterThan(0);
-    expect(coverage.loans).toBeGreaterThan(0);
+    expect(coverage.humanBidders).toBeGreaterThan(0);
   });
 
   it("each seat's seq counts only its own visible events, without gaps", () => {
@@ -381,7 +428,7 @@ describe("sealed status: non-interference over the server (R-AUC-7)", () => {
     });
     assert(opened, "a delivery auction");
     const { server, clock } = opened;
-    clock.advance(10 * AGENT_MS);
+    clock.advance(10 * WINDOW_MS);
     for (const { seat } of server.seatList()) {
       const events = allEvents(server, seat);
       expect(events.map((e) => e.seq)).toEqual(events.map((_, i) => i + 1));
@@ -444,8 +491,8 @@ async function wire(game: GameServer): Promise<Wire> {
 const settle = () => new Promise((r) => setTimeout(r, 60));
 
 describe("sealed status: non-interference over HTTP (R-AUC-7)", () => {
-  async function scenario(target: "bid" | "timeout" | "loan"): Promise<string[]> {
-    // Seat 1 is the human (no deadline), so the round closes when it bids, in both runs.
+  async function scenario(target: "bid" | "timeout" | "late"): Promise<string[]> {
+    // Seat 1 is the human (no deadline but the round's bid window). It bids last in every run.
     const kinds: SeatKind[] = ["agent", "human", "agent"];
     const clock = new ManualClock();
     const { server } = createServer(setup({ players: 3, seed: 21, kinds }), {
@@ -483,23 +530,26 @@ describe("sealed status: non-interference over HTTP (R-AUC-7)", () => {
           );
         }
       };
-      await observe("open");
-      clock.advanceTo(t0 + 1_000);
-      if (target !== "timeout") {
-        const me = server.stateFor(agent.seat).view;
-        const loans = target === "loan" && (me.players[agent.seat]?.loans ?? 2) < 2 ? 1 : 0;
+      const agentBids = async () => {
         const reply = await w.post(agent.seat, agent.decision.id, {
           kind: "deliveryBid",
-          amount: target === "loan" ? me.you.cash + 10 * loans : 0,
-          loans,
+          amount: 0,
         });
         expect(JSON.parse(reply).status).toBe("accepted");
-      }
+      };
+      await observe("open");
+      clock.advanceTo(t0 + 1_000);
+      if (target === "bid") await agentBids();
       await observe("after the agent's bid");
-      clock.advanceTo(t0 + AGENT_MS + 1); // the agent's deadline passes
-      await observe("after its deadline");
-      // The human closes the round.
-      await w.post(human.seat, human.decision.id, { kind: "deliveryBid", amount: 0 });
+      // The human's bid is the last: the round stays open until its window end.
+      clock.advanceTo(t0 + 2_000);
+      const mine = await w.post(human.seat, human.decision.id, { kind: "deliveryBid", amount: 0 });
+      expect(JSON.parse(mine).status).toBe("accepted");
+      await observe("after the human's bid");
+      clock.advanceTo(t0 + WINDOW_MS - 1);
+      if (target === "late") await agentBids();
+      await observe("just before the window end");
+      clock.advanceTo(t0 + WINDOW_MS); // the fixed close
       await observe("after the close");
       return out;
     } finally {
@@ -508,19 +558,22 @@ describe("sealed status: non-interference over HTTP (R-AUC-7)", () => {
     }
   }
 
-  it("the seller's and the other bidder's state, events, replies and stream are byte for byte the same", async () => {
+  it("the seller's and the other bidder's state, events, replies and stream are byte for byte the same, the close included", async () => {
     const bid = await scenario("bid");
     const timeout = await scenario("timeout");
-    const loan = await scenario("loan");
-    // Nothing differs at all between a $0 bid and a timeout, the reveal included.
+    const late = await scenario("late");
+    // Nothing differs at all between a $0 bid early, a $0 bid late and a timeout, the reveal
+    // included: not even the human bidder, whose bid was the last, can tell.
     expect(timeout).toEqual(bid);
-    // A bid with a loan differs only once the round is closed (its amount and loan are revealed).
-    const beforeClose = (x: string[]) => x.slice(0, (x.length * 3) / 4);
-    expect(beforeClose(loan)).toEqual(beforeClose(bid));
-    expect(loan).not.toEqual(bid);
-    // Before the close the streams carried nothing after the retry hint; the reveal came through.
+    expect(late).toEqual(bid);
+    // Before the close the streams carried nothing after the retry hint, the human's own bid
+    // aside; the reveal came through at the window end.
     const streams = bid.filter((_, i) => i % 5 === 4);
-    expect(streams.slice(0, 6)).toEqual(Array(6).fill("retry: 2000\n\n"));
-    expect(streams[6]).toContain("bidsRevealed");
+    const quiet = "retry: 2000\n\n";
+    expect([...streams.slice(0, 5), streams[6]]).toEqual(Array(6).fill(quiet));
+    expect(streams[5]).toContain("bidEscrowed");
+    expect(streams[7]).not.toContain("bidsRevealed");
+    expect(streams[8]).toContain("bidsRevealed");
+    expect(streams[9]).toContain("bidsRevealed");
   });
 });

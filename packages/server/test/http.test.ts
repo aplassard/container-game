@@ -43,7 +43,8 @@ async function boot(
   if (!existsSync(gamePath)) {
     const s = setup({
       seed: options.seed ?? SECRET_SEED,
-      deadlines: { agentMs: options.agentMs ?? 600_000 },
+      // A short bid window: sealed rounds close at a fixed time (R-AUC-7), on the real clock.
+      deadlines: { agentMs: options.agentMs ?? 600_000, bidWindowMs: 400 },
     });
     writeFileSync(gamePath, JSON.stringify(s));
     mkdirSync(join(staticDir, "assets"), { recursive: true });
@@ -525,7 +526,14 @@ describe("whole games over HTTP", () => {
     expect(f.server.game.phase).toBe("finished");
     const log = resolutionLogOf(f.server.game);
     expect(new Set(log.map((r) => r.decisionId)).size).toBe(log.length);
-    expect(stats.accepted).toBe(log.length);
+    // Every resolution was a client's, but the sealed rounds' fixed closes (and any bid that
+    // missed its window).
+    const server = log.filter((r) => r.by === "timeout");
+    expect(server.filter((r) => r.choice.kind === "roundClose").length).toBeGreaterThan(0);
+    expect(
+      server.every((r) => ["roundClose", "deliveryBid", "runoffBid"].includes(r.choice.kind)),
+    ).toBe(true);
+    expect(stats.accepted).toBe(log.length - server.length);
     const wire = observed.join("\n");
     expect(wire).not.toMatch(new RegExp(`\\b${SECRET_SEED}\\b`));
     expect(wire).not.toMatch(/"seed"|"prng"/);
@@ -568,8 +576,11 @@ describe("whole games over HTTP", () => {
     expect(scores[0]?.winners.length).toBeGreaterThan(0);
     const log = resolutionLogOf(current.game);
     expect(new Set(log.map((r) => r.decisionId)).size).toBe(log.length);
-    expect(log.every((r) => r.by === "player")).toBe(true);
-    expect(stats.accepted + stats.resolved).toBe(log.length);
+    const server = log.filter((r) => r.by === "timeout");
+    expect(
+      server.every((r) => ["roundClose", "deliveryBid", "runoffBid"].includes(r.choice.kind)),
+    ).toBe(true);
+    expect(stats.accepted + stats.resolved).toBe(log.length - server.length);
   });
 });
 
