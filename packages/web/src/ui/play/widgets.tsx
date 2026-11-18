@@ -422,13 +422,20 @@ export function AmountInput({
 }
 
 /** "Takes a $10 loan" made explicit, with the cost of carrying it. */
-export function LoanNote({ loans }: { loans: number }) {
+/**
+ * What the loans of a choice cost. `sealed`: the choice is a sealed bid, whose loans are public at
+ * once while the bid stays sealed (owner decision 2026-11-18, R-AUC-7).
+ */
+export function LoanNote({ loans, sealed = false }: { loans: number; sealed?: boolean }) {
   if (loans <= 0) return null;
   return (
     <p className="loan-note" data-testid="loan-note">
       <span className="loan-card">$10</span> Takes {loans === 1 ? "a loan" : `${loans} loans`}: +$
       {loans * 10} now, ${loans} interest at the start of each of your turns, −$11 each at the end
       if not repaid.
+      {sealed ? (
+        <> Everyone sees {loans === 1 ? "the loan" : "the loans"} at once; your bid stays sealed.</>
+      ) : null}
     </p>
   );
 }
