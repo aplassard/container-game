@@ -1,6 +1,14 @@
 // Sealed status over the server (R-AUC-7, owner decision 2026-11-18; specs/README.md obligation 8):
 // while a sealed round (the delivery bids, or the runoff) is open, nothing a seat other than the
-// bidder can observe depends on whether, when or how that bidder bids, or on whether it times out.
+// bidder can observe depends on whether, when or how that bidder bids, or on whether it times out,
+// except the loans it takes with its bid: those are public at once, like every loan card (pg. 16,
+// R-RULE-13, owner decision 2026-11-18), even though a loan suggests that the player is bidding.
+//
+// So every observation is first normalised by taking out exactly T's loans of the round: its
+// public `loanTaken` events (the later events' seqs, the seat's seq and its wake-up count shift
+// back accordingly) and the loans in T's public loan count. That the seat saw exactly the loans T
+// took (by its stored resolution) is asserted while normalising: a loan kept from the others, or
+// shown twice, fails. Everything else must then be the same.
 //
 // Each case plays one random game to a delivery auction twice, on two servers with manual clocks,
 // and runs the same schedule for every seat but one target bidder T, whose behaviour differs
@@ -33,7 +41,7 @@ import { chooseFor, type Seat } from "../../engine/test/driver.js";
 import { ManualClock } from "../src/clock.js";
 import { type GameServer, resolutionLogOf } from "../src/game-server.js";
 import { createHandler, listen, stop } from "../src/http.js";
-import type { OpenDecision, SeatKind, ServedEvent } from "../src/types.js";
+import type { EventsPage, OpenDecision, SeatKind, SeatState, ServedEvent } from "../src/types.js";
 import {
   AGENT_MS,
   allOpen,
@@ -77,6 +85,8 @@ interface Run {
   open: boolean[];
   /** Per point in time: whether T's decision was resolved. */
   targetResolved: boolean[];
+  /** Per point in time: the loans T had taken with its resolution so far. */
+  targetLoans: number[];
   /** T's stored resolution (JSON) and how, or null. */
   target: { choice: string; by: string } | null;
   /**
@@ -97,6 +107,37 @@ function allEvents(server: GameServer, seat: number): ServedEvent[] {
     after = page.seq;
     if (!page.more) return out;
   }
+}
+
+/**
+ * `seen`, everything seat `seat` observed, without the `loans` loans that the target `target` took
+ * with its bid (public at once, owner decision 2026-11-18): drops its `loanTaken` events after the
+ * seat's seq `base` (when the round opened), shifts the later seqs, the seat's seq and its
+ * wake-up count back, and takes the loans out of the target's public loan count. Throws unless the
+ * dropped events are exactly those loans.
+ */
+function withoutTargetLoans(
+  seen: { state: SeatState; events: ServedEvent[]; woken: number },
+  seat: number,
+  target: number,
+  base: number,
+  loans: number,
+): void {
+  const dropped = seen.events.filter(
+    (e) => e.type === "loanTaken" && e.player === target && !e.forced && e.seq > base,
+  );
+  const count = dropped.reduce((n, e) => n + (e.type === "loanTaken" ? e.count : 0), 0);
+  if (count !== loans) {
+    throw new Error(`seat ${seat} saw ${count} loans of seat ${target}'s bid, not its ${loans}`);
+  }
+  seen.events = seen.events
+    .filter((e) => !dropped.includes(e))
+    .map((e) => ({ ...e, seq: e.seq - dropped.filter((d) => d.seq < e.seq).length }));
+  seen.state = { ...seen.state, seq: seen.state.seq - dropped.length };
+  seen.woken -= dropped.length;
+  const shown = seen.state.view.players[target];
+  assert(shown, "the target's board");
+  shown.loans -= loans;
 }
 
 /** The choice `act` stands for, from the bidder's own state (the same in both runs). */
@@ -174,12 +215,14 @@ function play(c: Case, plan: Act | null, times: readonly number[]): Run | null {
       .seatList()
       .map((s) => s.seat)
       .filter((s) => s !== target.seat);
+    const base = new Map(observers.map((s) => [s, server.stateFor(s).seq]));
     const woken = new Map<number, number>(observers.map((s) => [s, 0]));
     for (const s of observers) server.subscribe(s, () => woken.set(s, (woken.get(s) ?? 0) + 1));
     const run: Run = {
       obs: [],
       open: [],
       targetResolved: [],
+      targetLoans: [],
       target: null,
       closedAt: null,
       bidders: round.map((o) => o.seat),
@@ -197,26 +240,28 @@ function play(c: Case, plan: Act | null, times: readonly number[]): Run | null {
         replies.set(s.seat, [...(replies.get(s.seat) ?? []), reply]);
         closing(`${i}:seat ${s.seat}`);
       }
+      const resolved = resolutionLogOf(server).find((r) => r.decisionId === target.decision.id);
+      const choice = resolved?.choice;
+      const loans =
+        typeof choice === "object" && choice !== null && "loans" in choice
+          ? Number(choice.loans ?? 0)
+          : 0;
       const point = new Map<number, string>();
       for (const s of observers) {
         const probe = server.submit(s, target.decision.id, { kind: c.round, amount: 0 });
-        point.set(
-          s,
-          JSON.stringify({
-            // The game id is random per game file, so the twin runs differ in it by design.
-            state: { ...server.stateFor(s), gameId: "the game" },
-            events: allEvents(server, s),
-            woken: woken.get(s),
-            replies: replies.get(s) ?? [],
-            probe,
-          }),
-        );
+        const seen = {
+          // The game id is random per game file, so the twin runs differ in it by design.
+          state: { ...server.stateFor(s), gameId: "the game" },
+          events: allEvents(server, s),
+          woken: woken.get(s) ?? 0,
+        };
+        withoutTargetLoans(seen, s, target.seat, base.get(s) ?? 0, loans);
+        point.set(s, JSON.stringify({ ...seen, replies: replies.get(s) ?? [], probe }));
       }
       run.obs.push(point);
       run.open.push(roundOpen());
-      run.targetResolved.push(
-        resolutionLogOf(server).some((r) => r.decisionId === target.decision.id),
-      );
+      run.targetResolved.push(resolved !== undefined);
+      run.targetLoans.push(loans);
     }
     const stored = resolutionLogOf(server).find((r) => r.decisionId === target.decision.id);
     run.target = stored ? { choice: JSON.stringify(stored.choice), by: stored.by } : null;
@@ -238,6 +283,8 @@ const coverage = {
   runoffs: 0,
   /** Cases where T took a loan with its bid in one of the runs. */
   loans: 0,
+  /** Points compared while open where T had taken loans in one run only. */
+  openLoanDiffering: 0,
 };
 
 function check(c: Case): void {
@@ -280,6 +327,7 @@ function check(c: Case): void {
       }
     }
     if (bothOpen && a.targetResolved[i] !== b.targetResolved[i]) coverage.openDiffering += 1;
+    if (bothOpen && a.targetLoans[i] !== b.targetLoans[i]) coverage.openLoanDiffering += 1;
     if (!bothOpen && same && a.target?.by !== b.target?.by) coverage.closedTimeoutVsBid += 1;
   }
 }
@@ -325,7 +373,7 @@ const caseArb: fc.Arbitrary<Case> = fc
   }));
 
 describe("sealed status: non-interference over the server (R-AUC-7)", () => {
-  it("another seat's bid, its timing, its loans or its timeout change nothing others observe while the round is open", () => {
+  it("another seat's bid, its timing or its timeout change nothing others observe while the round is open, but its loans", () => {
     fc.assert(fc.property(caseArb, check), {
       numRuns: 60,
       examples: [
@@ -366,6 +414,7 @@ describe("sealed status: non-interference over the server (R-AUC-7)", () => {
     expect(coverage.closedOtherAction).toBeGreaterThan(0);
     expect(coverage.runoffs).toBeGreaterThan(0);
     expect(coverage.loans).toBeGreaterThan(0);
+    expect(coverage.openLoanDiffering).toBeGreaterThan(0);
   });
 
   it("each seat's seq counts only its own visible events, without gaps", () => {
@@ -444,6 +493,9 @@ async function wire(game: GameServer): Promise<Wire> {
 const settle = () => new Promise((r) => setTimeout(r, 60));
 
 describe("sealed status: non-interference over HTTP (R-AUC-7)", () => {
+  /** The agent bidder's seat (the same in every scenario: the game and the schedule are). */
+  let agentSeat = -1;
+
   async function scenario(target: "bid" | "timeout" | "loan"): Promise<string[]> {
     // Seat 1 is the human (no deadline), so the round closes when it bids, in both runs.
     const kinds: SeatKind[] = ["agent", "human", "agent"];
@@ -460,6 +512,7 @@ describe("sealed status: non-interference over HTTP (R-AUC-7)", () => {
     const human = round.find((o) => o.seat === 1);
     const agent = round.find((o) => o.seat !== 1);
     assert(human && agent, "the human and one agent bid; the third seat sells");
+    agentSeat = agent.seat;
     const seller = [0, 1, 2].find((s) => !round.some((o) => o.seat === s));
     assert(seller !== undefined, "a seller");
     const t0 = clock.now();
@@ -487,7 +540,8 @@ describe("sealed status: non-interference over HTTP (R-AUC-7)", () => {
       clock.advanceTo(t0 + 1_000);
       if (target !== "timeout") {
         const me = server.stateFor(agent.seat).view;
-        const loans = target === "loan" && (me.players[agent.seat]?.loans ?? 2) < 2 ? 1 : 0;
+        const loans = target === "loan" ? 1 : 0;
+        expect(me.players[agent.seat]?.loans).toBeLessThan(2);
         const reply = await w.post(agent.seat, agent.decision.id, {
           kind: "deliveryBid",
           amount: target === "loan" ? me.you.cash + 10 * loans : 0,
@@ -514,9 +568,38 @@ describe("sealed status: non-interference over HTTP (R-AUC-7)", () => {
     const loan = await scenario("loan");
     // Nothing differs at all between a $0 bid and a timeout, the reveal included.
     expect(timeout).toEqual(bid);
-    // A bid with a loan differs only once the round is closed (its amount and loan are revealed).
-    const beforeClose = (x: string[]) => x.slice(0, (x.length * 3) / 4);
-    expect(beforeClose(loan)).toEqual(beforeClose(bid));
+    // A bid with a loan: the loan is public at once (owner decision 2026-11-18), nothing else
+    // of the bid is. Before the close, each body of the loan run is the bid run's plus exactly
+    // that loan: one more `loanTaken` event (the later seqs shift by one), one more loan in the
+    // state, one more stream frame; the probe replies are the same.
+    const quarter = loan.length / 4;
+    expect(loan.slice(0, quarter)).toEqual(bid.slice(0, quarter));
+    const isLoan = (e: ServedEvent) =>
+      e.type === "loanTaken" && e.player === agentSeat && e.count === 1 && !e.forced;
+    for (let i = quarter; i < 3 * quarter; i += 5) {
+      const [label, state, events, probe, stream] = loan.slice(i, i + 5);
+      const [label0, state0, events0, probe0, stream0] = bid.slice(i, i + 5);
+      expect([label, probe]).toEqual([label0, probe0]);
+      const page = JSON.parse(events ?? "") as EventsPage;
+      const page0 = JSON.parse(events0 ?? "") as EventsPage;
+      const loans = page.events.filter((e) => isLoan(e) && e.seq > page0.seq);
+      expect(loans).toHaveLength(1);
+      const at = loans[0]?.seq ?? 0;
+      const rest = page.events
+        .filter((e) => e.seq !== at)
+        .map((e) => ({ ...e, seq: e.seq > at ? e.seq - 1 : e.seq }));
+      expect({ ...page, events: rest, seq: page.seq - 1 }).toEqual(page0);
+      const seen = JSON.parse(state ?? "") as SeatState;
+      const board = seen.view.players[agentSeat];
+      assert(board, "the agent's board");
+      board.loans -= 1;
+      expect({ ...seen, seq: seen.seq - 1 }).toEqual(JSON.parse(state0 ?? ""));
+      const frames = (stream ?? "").split("\n\n").filter((f) => f !== "");
+      expect(frames.slice(0, 1)).toEqual(["retry: 2000"]);
+      expect(frames.slice(1)).toHaveLength(1);
+      expect(frames[1]).toContain('"type":"loanTaken"');
+      expect(stream0).toBe("retry: 2000\n\n");
+    }
     expect(loan).not.toEqual(bid);
     // Before the close the streams carried nothing after the retry hint; the reveal came through.
     const streams = bid.filter((_, i) => i % 5 === 4);
