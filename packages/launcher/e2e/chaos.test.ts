@@ -4,7 +4,7 @@
 
 import type { SeatState } from "@container/server";
 import { expect, it } from "vitest";
-import { alive, checkGameDb, playHuman, startLauncher } from "./harness.js";
+import { alive, catchesSigterm, checkGameDb, playHuman, startLauncher } from "./harness.js";
 
 it("survives repeated SIGKILLs of agents and the server", async () => {
   const launcher = startLauncher([
@@ -28,12 +28,23 @@ it("survives repeated SIGKILLs of agents and the server", async () => {
     const kills = { agent: 0, server: 0, term: 0 };
     let steps = 0;
     let seatTurn = 1;
+    /** Pids sent a SIGTERM: they must exit 0 by themselves, not be SIGKILLed meanwhile. */
+    const termed = new Set<number>();
     const kill = (name: string, signal: NodeJS.Signals = "SIGKILL"): boolean => {
       const pid = launcher.run()?.children[name];
-      if (pid === undefined || !alive(pid)) return false;
+      if (pid === undefined || !alive(pid) || termed.has(pid)) return false;
+      // An agent that is still starting (restarted after an earlier kill) has no SIGTERM handler
+      // yet and would die of the signal instead of exiting 0: wait until it is running.
+      if (signal === "SIGTERM" && !catchesSigterm(pid)) return false;
+      if (signal === "SIGTERM") termed.add(pid);
       process.kill(pid, signal);
       return true;
     };
+    /** The two SIGTERMs, each due from its step on and sent once its agent is running. */
+    const terms = [
+      { from: 15, agent: "agent-1", sent: false },
+      { from: 25, agent: "agent-2", sent: false },
+    ];
     const onStep = (state: SeatState): void => {
       if (state.phase !== "playing") return;
       steps += 1;
@@ -42,8 +53,12 @@ it("survives repeated SIGKILLs of agents and the server", async () => {
         if (kill("server")) kills.server += 1;
       }
       // A plain `kill` (SIGTERM): the agent exits 0, but the game is not over, so it comes back.
-      if ((steps === 15 || steps === 25) && kill(`agent-${steps === 15 ? 1 : 2}`, "SIGTERM")) {
-        kills.term += 1;
+      // The target may still be restarting after a SIGKILL: then it is tried again next step.
+      for (const term of terms) {
+        if (!term.sent && steps >= term.from && kill(term.agent, "SIGTERM")) {
+          term.sent = true;
+          kills.term += 1;
+        }
       }
       // An agent every few steps, alternating, a bounded number of times: each restart backs
       // off longer (250 ms, 500 ms, ...), and agents that are always down only ever pass.
