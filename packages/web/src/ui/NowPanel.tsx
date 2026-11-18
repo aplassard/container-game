@@ -9,23 +9,25 @@ import { useGame } from "./context.js";
 import { DECISION_DOING } from "./PlayerStatus.js";
 
 /**
- * The envelope text for one bidder. While a sealed round is open the server may withhold whether
- * other seats have bid yet (until the round's deadline or close), so "no tick yet" is shown as a
- * neutral sealed envelope, never as "has not bid".
+ * The envelope text for one bidder. While a sealed round is open, whether another bidder has bid
+ * is sealed too (R-AUC-7: its status is null), so it reads "in private" whether it has bid or
+ * not. Only your own status is shown.
  */
 function envelopeText(
   b: DeliveryBidderView,
   mine: { bid: number | null; runoffBid: number | null } | null,
 ): string {
   if (b.bid === null) {
-    if (mine?.bid != null) return `yours: $${mine.bid}`;
-    return b.hasBid ? "sealed ✓" : "no bid seen yet";
+    if (mine) return mine.bid != null ? `yours: $${mine.bid}` : "your bid";
+    if (b.hasBid === null) return "in private";
+    return b.hasBid ? "sealed ✓" : "no bid yet";
   }
   const base = `$${b.bid}`;
   if (b.runoffBid !== null) return `${base} + $${b.runoffBid}`;
   if (!b.inRunoff) return base;
-  if (mine?.runoffBid != null) return `${base} + yours $${mine.runoffBid}`;
-  return `${base} + sealed${b.hasRunoffBid ? " ✓" : ""}`;
+  if (mine)
+    return mine.runoffBid != null ? `${base} + yours $${mine.runoffBid}` : `${base} + yours?`;
+  return `${base} + ${b.hasRunoffBid === null ? "in private" : b.hasRunoffBid ? "sealed ✓" : "…"}`;
 }
 
 export function DeliveryStatus() {
@@ -64,7 +66,8 @@ export function DeliveryStatus() {
       </ul>
       {sealedRound ? (
         <p className="sealed-note" data-testid="sealed-note">
-          Bids are sealed: amounts show when the {d.phase === "runoff" ? "runoff" : "round"} closes.
+          Bids are sealed, and so is who has bid: all show when the{" "}
+          {d.phase === "runoff" ? "runoff" : "round"} closes.
         </p>
       ) : null}
     </div>

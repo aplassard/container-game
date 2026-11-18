@@ -2,6 +2,9 @@
 // (sealed, then flipped open on the reveal; the runoff adds a second amount), the seller's
 // decision, and the result — with subsidy coins when the cargo is sold. It lingers a few seconds
 // after the settlement so the outcome can be read, and can be tucked away to see the map.
+//
+// While a round is open, whether another bidder has bid is sealed too (R-AUC-7): its envelope is
+// "in private", one look whether it has bid or not. Only your own envelope shows your status.
 
 import type { DeliveryBidderView, DeliveryView } from "@container/engine";
 import { type CSSProperties, useEffect, useMemo, useRef, useState } from "react";
@@ -19,6 +22,45 @@ const PHASE_TEXT: Record<DeliveryView["phase"], string> = {
   sellerDecision: "The seller decides",
 };
 
+/** How an envelope is drawn: open (revealed), sealed, private (status hidden) or waiting. */
+type EnvelopeLook = "open" | "sealed" | "private" | "waiting";
+
+type OwnBid = { bid: number | null; runoffBid: number | null } | null;
+
+/**
+ * The look and words of one envelope. Yours shows your own status; another bidder's status is
+ * null while its round is open, and then its envelope is "private", never "waiting" or "sealed".
+ */
+export function envelopeLook(
+  b: DeliveryBidderView,
+  mine: boolean,
+  ownBid: OwnBid,
+): { look: EnvelopeLook; label: string; state: string } {
+  if (b.bid !== null) {
+    const total = b.bid + (b.runoffBid ?? 0);
+    return { look: "open", label: `bid $${total}`, state: " " };
+  }
+  if (mine) {
+    return ownBid?.bid != null
+      ? { look: "sealed", label: `your sealed bid: $${ownBid.bid}`, state: `yours: $${ownBid.bid}` }
+      : { look: "waiting", label: "your bid is not sealed yet", state: "your bid" };
+  }
+  if (b.hasBid === null) {
+    return { look: "private", label: "bidding in private until the reveal", state: "in private" };
+  }
+  return b.hasBid
+    ? { look: "sealed", label: "sealed bid", state: "sealed" }
+    : { look: "waiting", label: "no bid yet", state: "no bid yet" };
+}
+
+/** The runoff line of an open envelope: the addition once revealed, else whose it is. */
+function runoffText(b: DeliveryBidderView, mine: boolean, ownBid: OwnBid): string {
+  const total = (b.bid ?? 0) + (b.runoffBid ?? 0);
+  if (b.runoffBid !== null) return `+$${b.runoffBid} = $${total}`;
+  if (mine) return ownBid?.runoffBid != null ? `+ yours $${ownBid.runoffBid}` : "+ your add";
+  return "+ in private";
+}
+
 function Envelope({
   b,
   mine,
@@ -27,48 +69,38 @@ function Envelope({
 }: {
   b: DeliveryBidderView;
   mine: boolean;
-  ownBid: { bid: number | null; runoffBid: number | null } | null;
+  ownBid: OwnBid;
   top: boolean;
 }) {
   const { nameOf, colorOf } = useGame();
-  const open = b.bid !== null;
   const style = { "--pc": colorOf(b.player) } as CSSProperties;
-  const total = (b.bid ?? 0) + (b.runoffBid ?? 0);
+  const { look, label, state } = envelopeLook(b, mine, ownBid);
+  const runoffPrivate = b.inRunoff && b.runoffBid === null && !mine;
   return (
     <li
-      aria-label={`${mine ? "You" : nameOf(b.player)}: ${
-        open ? `bid $${total}` : b.hasBid || ownBid?.bid != null ? "sealed bid" : "no bid seen yet"
-      }`}
-      className={`env${open ? " env-open" : b.hasBid || ownBid?.bid != null ? " env-sealed" : ""}${top ? " env-top" : ""}`}
+      aria-label={`${mine ? "You" : nameOf(b.player)}: ${label}`}
+      className={`env${look === "waiting" ? "" : ` env-${look}`}${runoffPrivate ? " env-runoff-private" : ""}${top ? " env-top" : ""}`}
       style={style}
       data-testid={`stage-envelope-${b.player}`}
+      data-look={look}
     >
       <div className="env-card">
         <div className="env-back" aria-hidden="true">
           <span className="env-flap" />
           <span className="env-seal" />
         </div>
+        {look === "private" ? (
+          <div className="env-veil" aria-hidden="true">
+            <span className="env-veil-mark">?</span>
+          </div>
+        ) : null}
         <div className="env-front">
-          {open ? <span className="env-amount">${b.bid}</span> : null}
-          {b.inRunoff ? (
-            <span className="env-runoff">
-              {b.runoffBid !== null ? `+$${b.runoffBid} = $${total}` : "+ runoff"}
-            </span>
-          ) : null}
+          {look === "open" ? <span className="env-amount">${b.bid}</span> : null}
+          {b.inRunoff ? <span className="env-runoff">{runoffText(b, mine, ownBid)}</span> : null}
         </div>
       </div>
       <span className="env-name">{mine ? "You" : nameOf(b.player)}</span>
-      <span className="env-state">
-        {open
-          ? top
-            ? "highest"
-            : " "
-          : mine && ownBid?.bid != null
-            ? `yours: $${ownBid.bid}`
-            : b.hasBid
-              ? "sealed"
-              : "no bid seen yet"}
-      </span>
+      <span className="env-state">{look === "open" ? (top ? "highest" : " ") : state}</span>
     </li>
   );
 }
@@ -189,9 +221,11 @@ export function AuctionStage({ events }: { events: readonly SeqEvent[] }) {
           )}
         </p>
       ) : d.phase === "bidding" ? (
-        <p className="stage-note">Each bidder seals one amount; they open together.</p>
+        <p className="stage-note">
+          Each bidder seals one amount in private; they all open together.
+        </p>
       ) : d.phase === "runoff" ? (
-        <p className="stage-note">A tie: the tied bidders seal an amount to add.</p>
+        <p className="stage-note">A tie: the tied bidders seal an amount to add, in private.</p>
       ) : (
         <p className="stage-note">
           {d.seller === me ? "You" : nameOf(d.seller)}{" "}

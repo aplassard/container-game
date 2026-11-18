@@ -489,6 +489,61 @@
 .env-open .env-seal {
   transform: scale(1);
 }
+/*
+ * Another bidder while its round is open: whether it has bid is sealed too (R-AUC-7), so its
+ * envelope sits behind a privacy screen, one look whether it has bid or not: neither the waiting
+ * pulse nor a wax seal. A slow sheen crosses the screen so it reads as alive, not empty.
+ */
+.env-private .env-back {
+  animation: none;
+  opacity: 1;
+  border-style: solid;
+  filter: saturate(0.6) brightness(0.92);
+}
+.env-veil {
+  position: absolute;
+  inset: -3px;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--pc), transparent 45%);
+  background:
+    linear-gradient(105deg, transparent 35%, rgba(255, 255, 255, 0.34) 50%, transparent 65%) 0 0 /
+    260% 100% no-repeat,
+    repeating-linear-gradient(135deg, rgba(23, 34, 46, 0.16) 0 5px, rgba(23, 34, 46, 0.05) 5px 10px),
+    color-mix(in srgb, var(--pc), rgba(16, 26, 38, 0.72) 82%);
+  box-shadow:
+    inset 0 0 14px rgba(0, 0, 0, 0.35),
+    0 0 0 3px color-mix(in srgb, var(--pc), transparent 85%);
+  backdrop-filter: blur(2px);
+  animation: env-veil-sheen 3.6s ease-in-out infinite;
+}
+@keyframes env-veil-sheen {
+  0% {
+    background-position:
+      130% 0,
+      0 0,
+      0 0;
+  }
+  60%,
+  100% {
+    background-position:
+      -60% 0,
+      0 0,
+      0 0;
+  }
+}
+.env-veil-mark {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 1.5px dashed color-mix(in srgb, var(--pc), #fff 30%);
+  color: color-mix(in srgb, var(--pc), #fff 45%);
+  font: 800 13px / 1 var(--font-display);
+  background: rgba(10, 18, 28, 0.45);
+}
 .env-front {
   display: flex;
   flex-direction: column;
@@ -527,6 +582,21 @@
   min-height: 1em;
   font-size: 11px;
   color: var(--ink-faint);
+}
+.env-private .env-state {
+  color: color-mix(in srgb, var(--pc), var(--ink-faint) 55%);
+  font-style: italic;
+}
+/* A tied bidder's runoff addition, unknown until the runoff closes. */
+.env-runoff-private .env-runoff {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: repeating-linear-gradient(
+    135deg,
+    rgba(23, 34, 46, 0.14) 0 4px,
+    rgba(23, 34, 46, 0.04) 4px 8px
+  );
+  font-style: italic;
 }
 .stage-note,
 .stage-result {

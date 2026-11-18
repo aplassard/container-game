@@ -18,6 +18,7 @@ import {
   type Validation,
   validate,
   viewFor,
+  visibleTo,
 } from "@container/engine";
 import type {
   EventsPage,
@@ -221,8 +222,10 @@ export class LocalClient implements GameClient {
     const { state, events } = resolve(this.state, decision.id, choice);
     this.state = state;
     const at = new Date(this.now()).toISOString();
+    // Like the server, the seat's own sequence: only the events it may see are numbered, so the
+    // seq never tells it how many events it may not see (a bot's sealed bid, R-AUC-7).
     for (const event of events) {
-      this.log.push({ ...event, seq: this.log.length + 1, at });
+      if (visibleTo(event, this.human)) this.log.push({ ...event, seq: this.log.length + 1, at });
     }
     this.markOpened();
     for (const w of [...this.waiters]) w();
