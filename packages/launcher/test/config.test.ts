@@ -46,6 +46,7 @@ describe("parseOptions", () => {
       portFallForward: true,
       agentDeadlineMs: DEFAULT_AGENT_DEADLINE_MS,
       humanDeadlineMs: null,
+      bidWindowMs: null,
       data: null,
       fakeAgents: false,
       humanName: "You",
@@ -68,6 +69,8 @@ describe("parseOptions", () => {
       "4000",
       "--human-deadline-ms",
       "60000",
+      "--bid-window-ms",
+      "3000",
       "--data",
       "x/y",
       "--fake-agents",
@@ -87,6 +90,7 @@ describe("parseOptions", () => {
       portFallForward: false,
       agentDeadlineMs: 4000,
       humanDeadlineMs: 60000,
+      bidWindowMs: 3000,
       data: "x/y",
       fakeAgents: true,
       humanName: "Ann",
@@ -114,6 +118,8 @@ describe("parseOptions", () => {
     [["stray"], /invalid arguments/],
     [["--resume", "d", "--players", "4"], /--players cannot be combined with --resume/],
     [["--resume", "d", "--seed", "1"], /--seed cannot be combined/],
+    [["--resume", "d", "--bid-window-ms", "5000"], /--bid-window-ms cannot be combined/],
+    [["--bid-window-ms", "999"], /--bid-window-ms/],
     [["--resume", ""], /--resume needs/],
     [["--data", ""], /--data needs/],
   ])("refuses %j", (argv, message) => {
@@ -189,7 +195,16 @@ describe("game file", () => {
   it("seats the human first and agents after, with unique 32-byte hex tokens", () => {
     const g = createGameFile(options(["--players", "5", "--seed", String(SEED)]));
     expect(g.config).toEqual({ players: 5, length: "standard", seed: SEED });
-    expect(g.deadlines).toEqual({ agentMs: DEFAULT_AGENT_DEADLINE_MS, humanMs: null });
+    // The bid window defaults to min(60 s, the agent deadline) and is written out.
+    expect(g.deadlines).toEqual({
+      agentMs: DEFAULT_AGENT_DEADLINE_MS,
+      humanMs: null,
+      bidWindowMs: 60_000,
+    });
+    expect(createGameFile(options(["--agent-deadline-ms", "4000"])).deadlines.bidWindowMs).toBe(
+      4000,
+    );
+    expect(createGameFile(options(["--bid-window-ms", "7000"])).deadlines.bidWindowMs).toBe(7000);
     expect(g.seats.map((s) => [s.seat, s.kind, s.name])).toEqual([
       [0, "human", "Ann"],
       [1, "agent", AGENT_NAMES[0]],
@@ -238,10 +253,14 @@ describe("game file", () => {
   it("round-trips through parseGameFile and refuses broken files by field name only", () => {
     const g = createGameFile(options(["--seed", String(SEED)]));
     expect(parseGameFile(JSON.stringify(g))).toEqual(g);
+    // A game file written before the bid window existed still reads.
+    const old = { ...g, deadlines: { agentMs: g.deadlines.agentMs, humanMs: null } };
+    expect(parseGameFile(JSON.stringify(old))).toEqual(old);
     const broken: [unknown, RegExp][] = [
       [{ ...g, config: { ...g.config, seed: "x" } }, /config\.seed/],
       [{ ...g, config: { ...g.config, players: 7 } }, /config\.players/],
       [{ ...g, deadlines: { agentMs: 0, humanMs: null } }, /deadlines\.agentMs/],
+      [{ ...g, deadlines: { ...g.deadlines, bidWindowMs: 0 } }, /deadlines\.bidWindowMs/],
       [{ ...g, seats: g.seats.slice(1) }, /seats/],
       [{ ...g, seats: [g.seats[0], g.seats[0], g.seats[2]] }, /seats\[1\]/],
       [{ ...g, seats: g.seats.map((s) => ({ ...s, token: "short" })) }, /seats\[0\]/],

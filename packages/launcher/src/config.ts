@@ -58,6 +58,11 @@ export interface Options {
   portFallForward: boolean;
   agentDeadlineMs: number;
   humanDeadlineMs: number | null;
+  /**
+   * How long a sealed delivery round stays open, for every bidder, you included (R-AUC-7); null:
+   * the default, min(60 s, the agent deadline).
+   */
+  bidWindowMs: number | null;
   /** null: `.container-game/<timestamp>` under the current directory. */
   data: string | null;
   fakeAgents: boolean;
@@ -95,6 +100,9 @@ Advanced:
   --seed <int>               deal a specific game (never printed)
   --agent-deadline-ms <n>    time each computer player has per decision (default ${DEFAULT_AGENT_DEADLINE_MS})
   --human-deadline-ms <n>    give yourself a deadline too (default: none)
+  --bid-window-ms <n>        how long each sealed round of a delivery auction stays open, for every
+                             bidder, you included; it closes then, never earlier (default: the
+                             agent deadline, at most 60000)
   --agent-margin-ms <n>      how long before its deadline an agent falls back to the default move
                              (default: the agent's own, scaled down for short deadlines)
   --agent-max-restarts <n>   crashes per minute after which an agent is left down (default ${DEFAULT_AGENT_MAX_RESTARTS})
@@ -128,6 +136,7 @@ export function parseOptions(argv: readonly string[]): Options {
         port: { type: "string" },
         "agent-deadline-ms": { type: "string" },
         "human-deadline-ms": { type: "string" },
+        "bid-window-ms": { type: "string" },
         data: { type: "string" },
         "fake-agents": { type: "boolean" },
         "human-name": { type: "string" },
@@ -157,6 +166,7 @@ export function parseOptions(argv: readonly string[]): Options {
       "seed",
       "agent-deadline-ms",
       "human-deadline-ms",
+      "bid-window-ms",
       "data",
       "human-name",
     ]) {
@@ -185,6 +195,7 @@ export function parseOptions(argv: readonly string[]): Options {
     ? int(str("agent-deadline-ms") ?? "", "--agent-deadline-ms", MIN_AGENT_DEADLINE_MS)
     : DEFAULT_AGENT_DEADLINE_MS;
   const humanRaw = str("human-deadline-ms");
+  const windowRaw = str("bid-window-ms");
   const marginRaw = str("agent-margin-ms");
   const data = str("data");
   if (data === "") throw new UsageError("--data needs a directory");
@@ -198,6 +209,7 @@ export function parseOptions(argv: readonly string[]): Options {
     portFallForward: portRaw === undefined,
     agentDeadlineMs,
     humanDeadlineMs: humanRaw === undefined ? null : int(humanRaw, "--human-deadline-ms", 1_000),
+    bidWindowMs: windowRaw === undefined ? null : int(windowRaw, "--bid-window-ms", 1_000),
     data: data ?? null,
     fakeAgents: values["fake-agents"] === true,
     humanName,
@@ -243,7 +255,21 @@ export interface SeatEntry {
 export interface GameFile {
   config: { players: 3 | 4 | 5; length: Length; seed: number };
   seats: SeatEntry[];
-  deadlines: { agentMs: number; humanMs: number | null };
+  /** `bidWindowMs` is missing in game files written before it existed: then the default. */
+  deadlines: { agentMs: number; humanMs: number | null; bidWindowMs?: number };
+}
+
+/** The bid window when none is given: min(60 s, the agent deadline), as the server's default. */
+export function defaultBidWindowMs(agentMs: number): number {
+  return Math.min(60_000, agentMs);
+}
+
+/** The shortest time an agent gets for a decision: its deadline, or a sealed round's window. */
+export function shortestAgentTimeMs(deadlines: GameFile["deadlines"]): number {
+  return Math.min(
+    deadlines.agentMs,
+    deadlines.bidWindowMs ?? defaultBidWindowMs(deadlines.agentMs),
+  );
 }
 
 export type RandomBytes = (n: number) => Buffer;
@@ -274,7 +300,11 @@ export function createGameFile(options: Options, random: RandomBytes = randomByt
       seed: options.seed ?? randomSeed(random),
     },
     seats,
-    deadlines: { agentMs: options.agentDeadlineMs, humanMs: options.humanDeadlineMs },
+    deadlines: {
+      agentMs: options.agentDeadlineMs,
+      humanMs: options.humanDeadlineMs,
+      bidWindowMs: options.bidWindowMs ?? defaultBidWindowMs(options.agentDeadlineMs),
+    },
   };
 }
 
@@ -343,6 +373,9 @@ export function parseGameFile(text: string): GameFile {
   if (!Number.isSafeInteger(d.agentMs) || d.agentMs < 1) bad("deadlines.agentMs");
   if (d.humanMs !== null && (!Number.isSafeInteger(d.humanMs) || d.humanMs < 1)) {
     bad("deadlines.humanMs");
+  }
+  if (d.bidWindowMs !== undefined && (!Number.isSafeInteger(d.bidWindowMs) || d.bidWindowMs < 1)) {
+    bad("deadlines.bidWindowMs");
   }
   if (!Array.isArray(g.seats) || g.seats.length !== c.players) return bad("seats");
   const tokens = new Set<string>();

@@ -19,12 +19,14 @@ import {
   agentDbName,
   agentMargin,
   createGameFile,
+  defaultBidWindowMs,
   defaultDataDir,
   GAME_DB,
   GAME_FILE,
   type GameFile,
   loadGame,
   type Options,
+  shortestAgentTimeMs,
   UsageError,
   writeNewGame,
 } from "./config.js";
@@ -186,7 +188,11 @@ export async function run(options: Options, deps: RunDeps): Promise<number> {
     game = createGameFile(options);
     dir = writeNewGame(options.data ?? defaultDataDir(io.cwd, new Date()), game);
   }
-  const { marginMs, adjusted } = agentMargin(game.deadlines.agentMs, options.agentMarginMs);
+  // The margin must fit the shortest time an agent gets: a sealed round's window, if shorter.
+  const { marginMs, adjusted } = agentMargin(
+    shortestAgentTimeMs(game.deadlines),
+    options.agentMarginMs,
+  );
   const releaseLock = takeLock(dir);
   try {
     return await play(options, deps, paths, dir, game, port, marginMs, adjusted);
@@ -367,6 +373,7 @@ async function play(
     `  │  You:        ${human.name}`,
     `  │  Opponents:  ${agents.map((s) => s.name).join(", ")}`,
     `  │              ${live ? "played by the language model" : "SCRIPTED STAND-INS (not the language model)"}; ${seconds(game.deadlines.agentMs)} per move`,
+    `  │  Bids:       each sealed round closes ${seconds(game.deadlines.bidWindowMs ?? defaultBidWindowMs(game.deadlines.agentMs))} after it opens, for everyone`,
     `  │  Data:       ${where}`,
     `  │  Resume:     npm start -- --resume ${where}`,
     "  │  Stop:       Ctrl-C",
@@ -388,7 +395,7 @@ async function play(
   }
   if (marginAdjusted && marginMs !== null) {
     lines.push(
-      `  Note: agents fall back ${seconds(marginMs)} before their ${seconds(game.deadlines.agentMs)} deadline (their default ${seconds(AGENT_DEFAULT_MARGIN_MS)} would not fit).`,
+      `  Note: agents fall back ${seconds(marginMs)} before their ${seconds(shortestAgentTimeMs(game.deadlines))} deadline (their default ${seconds(AGENT_DEFAULT_MARGIN_MS)} would not fit).`,
       "",
     );
   }
