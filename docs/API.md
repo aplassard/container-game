@@ -110,7 +110,8 @@ type OpenDecision = OwnDecision & { deadline: string | null };
   until the round closes: the auction reads as waiting on all of its bidders. The one exception is
   a loan taken with a sealed bid: like every loan it is public at once (owner decision 2026-11-18,
   R-AUC-7, R-RULE-13), as a public `loanTaken` event and in that player's `loans`; the reveal event
-  names it again (`bidsRevealed.bids[].loans`, `runoffRevealed.bids[].loans`). Apart from its loans,
+  names it again (`bidsRevealed.bids[].loans`, `runoffRevealed.bids[].loans`). What such a loan
+  shows about the bid is listed under "Known limits". Apart from its loans,
   another seat's bid changes nothing in the caller's state, `seq`, events, long-polls or stream
   until the round closes.
 - `decisions` are the same decisions as `view.decisions` plus their `deadline`: `{ id, kind,
@@ -178,9 +179,9 @@ such a game always ended by the supply.
 A game saved by a build from before who has bid was sealed (R-AUC-7, 2026-11-18) reopens with its
 events as they were stored: the sealed bids it already had keep their public `decisionResolved` and
 `bidPlaced` / `runoffBidPlaced` events, and its `bidsRevealed` / `runoffRevealed` events have no
-`loans`. (Their `loanTaken` events were public, as they are now.) Every seat sees those public events, so its own sequence counts them;
-everything resolved after the reopen follows the current rules. Replay accepts exactly these two
-differences and refuses any other.
+`loans`. (Their `loanTaken` events were public, as they are now.) Every seat sees those public
+events, so its own sequence counts them; everything resolved after the reopen follows the current
+rules. Replay accepts exactly these two differences and refuses any other.
 
 A game saved by the build that kept a sealed bid's loans hidden until the reveal (main 6dbd2e4,
 before the owner decided on 2026-11-18 that they are public at once) reopens likewise: the loans
@@ -273,15 +274,25 @@ malformed paths).
     seq already includes the reveal);
   - beyond that, nothing: which of several other bidders are still deciding, and in what order the
     others bid, are never shown.
-  The seller, and in a runoff the bidders not in it, learn nothing at all until the close. Hiding
+  The seller, and in a runoff the bidders not in it, learn nothing at all until the close (apart
+  from what a loan taken with a bid shows, below). Hiding
   this from the bidders would need rounds that close only at a fixed time, which is a different
   rule; the owner's decision is implemented within close-on-the-last-bid.
 - **Loans taken with a sealed bid are public at once** (owner decision 2026-11-18). A loan during
-  an open round can only be taken with a bid or runoff bid (R-AUC-6), so a public `loanTaken` of a
-  bidder while its round is open shows that it has bid, and that its bid may use the loan's $10.
-  The owner accepts this: at the table the loan card goes next to the player's board at once
-  (pg. 16). Nothing else of the bid (amount, escrow, whether a bid without a loan was made, its
-  timing) is shown before the close.
+  an open round can only be taken with a bid or runoff bid (R-AUC-6). The owner accepts what a
+  public `loanTaken` of a bidder then shows to every seat, the seller included (at the table the
+  loan card goes next to the player's board at once, pg. 16):
+  - that it has bid, and when (the event comes at the moment of the bid);
+  - partial order: if the round stays open after the loan, the borrower was not the last to bid;
+    if the loan comes in the same commit (the same wake-up, page or stream write) as the reveal,
+    it was the last;
+  - a range for the amount: cash can be derived from the public log, and the web client and the
+    agent take the fewest loans that cover the bid, so a 1-loan bid is, by inference, between
+    cash + $1 and cash + $10, and a 2-loan bid between cash + $11 and cash + $20. An inference,
+    not a certainty: validation accepts more loans than needed (a $0 bid with a loan is legal).
+
+  The amount, the escrow, and everything about a bid taken without a loan (whether it was made,
+  and when) are not shown before the close.
 - **The closing moment.** If a round closes exactly at the shared agent deadline, an observer can
   guess that the last bid timed out ($0, R-AUC-2). The amounts are revealed at that moment anyway;
   the `by` stays hidden, and a timed-out bid is otherwise indistinguishable from a $0 bid.
