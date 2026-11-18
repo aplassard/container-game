@@ -45,10 +45,13 @@ import {
 
 type RoundKind = "deliveryBid" | "runoffBid";
 
-/** A submission `at` ms after the round opened: $0, or a random legal choice from `pick`. */
+/**
+ * A submission `at` ms after the round opened: $0, all the cash in hand plus one loan (if one is
+ * still available, else all the cash), or a random legal choice from `pick`.
+ */
 interface Act {
   at: number;
-  pick: number | "zero";
+  pick: number | "zero" | "loan";
 }
 
 interface Case {
@@ -104,6 +107,10 @@ function choiceFor(
   const { view } = server.stateFor(seat);
   const me = view.players[seat];
   assert(me, "own board");
+  if (act.pick === "loan") {
+    const loans = me.loans < 2 ? 1 : 0;
+    return { kind, amount: view.you.cash + 10 * loans, loans };
+  }
   const s: Seat = {
     me,
     borrower: act.pick % 2 === 0,
@@ -237,7 +244,7 @@ function check(c: Case): void {
   if (!a || !b) return; // the game ended before any delivery auction
   coverage.cases += 1;
   if (c.round === "runoffBid") coverage.runoffs += 1;
-  if (a.target?.choice.includes('"loans"') || b.target?.choice.includes('"loans"')) {
+  if (/"loans":[1-9]/.test(`${a.target?.choice}${b.target?.choice}`)) {
     coverage.loans += 1;
   }
   const same =
@@ -265,7 +272,10 @@ const at = fc.oneof(
   fc.constantFrom(0, 1, AGENT_MS - 1, AGENT_MS, AGENT_MS + 1),
   fc.integer({ min: 0, max: 2 * AGENT_MS }),
 );
-const act = fc.record({ at, pick: fc.oneof(fc.constant<"zero">("zero"), fc.nat(1_000_000)) });
+const act = fc.record({
+  at,
+  pick: fc.oneof(fc.constantFrom<"zero" | "loan">("zero", "loan"), fc.nat(1_000_000)),
+});
 
 const caseArb: fc.Arbitrary<Case> = fc
   .record({
