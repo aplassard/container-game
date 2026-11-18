@@ -247,8 +247,10 @@ malformed paths).
 - **Timing side channel.** While a sealed round is open, a bid or a timeout changes nothing
   another seat can observe (no event, no `seq` change, no wake-up). The moment the round closes is
   observable: if it closes exactly at the shared agent deadline, an observer can guess that the
-  last bid timed out ($0, R-AUC-2). The amounts are revealed at that moment anyway; the `by` stays
-  hidden, and a timed-out bid is otherwise indistinguishable from a $0 bid.
+  last bid timed out ($0, R-AUC-2). Likewise a bidder whose own bid closes the round learns that it
+  was the last (its `accepted` seq already includes the reveal). The amounts are revealed at that
+  moment anyway; the `by` stays hidden, and a timed-out bid is otherwise indistinguishable from a
+  $0 bid.
 - The server's log lines and its database are the operator's (the launcher keeps them in the
   0700 data directory): the database holds every sealed bid, and debug log lines name decisions
   as they resolve. They are not served to any seat.

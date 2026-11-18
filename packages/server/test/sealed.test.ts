@@ -10,7 +10,14 @@
 // seqs and times), how often its subscriptions (long-polls, streams) were woken, the replies to its
 // own submissions, and a probe submission for T's decision id. They must be the same in both runs
 // at every point where the round is open in both, and at every point at all when T's resolution is
-// the same choice and the round closed at the same time (for example a $0 bid against a timeout).
+// the same choice and the round closed at the same moment (for example a $0 bid against a timeout).
+//
+// "The same moment" is the action that closed the round: the deadline timers of a point in time, or
+// one seat's submission. Several submissions can share a point in time; they are applied one by one,
+// so the round can close on different ones in the two runs. The closing moment is observable by
+// design (R-AUC-7, docs/API.md "Known limits"): the bidder whose submission closes the round learns
+// from its own reply that it was the last, so two runs that close on different submissions are not
+// compared after the close, even at the same point in time.
 //
 // The last test does the same over HTTP, byte for byte: the state and events bodies and the SSE
 // stream of the seller and of the other bidder.
@@ -67,8 +74,11 @@ interface Run {
   targetResolved: boolean[];
   /** T's stored resolution (JSON) and how, or null. */
   target: { choice: string; by: string } | null;
-  /** Index of the first point at which the round was closed, or null. */
-  closedAt: number | null;
+  /**
+   * The moment the round closed: the point in time's index and the action that closed it (the
+   * deadline timers, or a seat's submission), or null.
+   */
+  closedAt: string | null;
 }
 
 function allEvents(server: GameServer, seat: number): ServedEvent[] {
@@ -156,12 +166,18 @@ function play(c: Case, plan: Act | null, times: readonly number[]): Run | null {
     const woken = new Map<number, number>(observers.map((s) => [s, 0]));
     for (const s of observers) server.subscribe(s, () => woken.set(s, (woken.get(s) ?? 0) + 1));
     const run: Run = { obs: [], open: [], targetResolved: [], target: null, closedAt: null };
+    const roundOpen = () => allOpen(server).some((o) => o.decision.kind === c.round);
+    const closing = (moment: string) => {
+      if (run.closedAt === null && !roundOpen()) run.closedAt = moment;
+    };
     for (const [i, t] of times.entries()) {
       clock.advanceTo(t0 + t);
+      closing(`${i}:timers`);
       const replies = new Map<number, unknown[]>();
       for (const s of schedule.filter((x) => x.at === t).sort((x, y) => x.seat - y.seat)) {
         const reply = server.submit(s.seat, s.id, s.choice);
         replies.set(s.seat, [...(replies.get(s.seat) ?? []), reply]);
+        closing(`${i}:seat ${s.seat}`);
       }
       const point = new Map<number, string>();
       for (const s of observers) {
@@ -179,9 +195,7 @@ function play(c: Case, plan: Act | null, times: readonly number[]): Run | null {
         );
       }
       run.obs.push(point);
-      const open = allOpen(server).some((o) => o.decision.kind === c.round);
-      run.open.push(open);
-      if (!open && run.closedAt === null) run.closedAt = i;
+      run.open.push(roundOpen());
       run.targetResolved.push(
         resolutionLogOf(server).some((r) => r.decisionId === target.decision.id),
       );
@@ -301,6 +315,21 @@ describe("sealed status: non-interference over the server (R-AUC-7)", () => {
             others: [null],
             a: { at: 1, pick: "zero" },
             b: null,
+          },
+        ],
+        // Two submissions at the same instant: in run a the other bidder's bid closes the round,
+        // in run b the target's (later in seat order) does. Same point in time, different closing
+        // moments: seat 1 may tell them apart after the close (its own bid was the last, or not).
+        [
+          {
+            players: 4,
+            seed: 1,
+            kinds: ["human", "agent", "agent", "agent"],
+            round: "deliveryBid",
+            target: 2,
+            others: [{ at: 89_999, pick: "zero" }],
+            a: { at: 0, pick: "zero" },
+            b: { at: 89_999, pick: "zero" },
           },
         ],
       ],
