@@ -15,9 +15,10 @@
 //                   (pg. 14, 16; R-BANK-1) and keeps the cargo. Every other escrow goes back to
 //                   its bidder's hand (R-AUC-1). The seller's turn then ends at once (R-RULE-6).
 //
-// Bids are sealed: the public events say only who has bid (R-AUC-7, R-RULE-13). A bidder's own
-// amount goes to that bidder alone (`bidEscrowed`); amounts become public only in the reveal
-// events, emitted when the round closes.
+// Bids are sealed, and so is who has bid (R-AUC-7, owner decision 2026-11-18): every event of a
+// bid or runoff bid that does not close its round is private to the bidder (`decisionResolved`,
+// `loanTaken`, `bidPlaced` / `runoffBidPlaced`, `bidEscrowed`). Amounts, and the loans taken with
+// them, become public only in the reveal events, emitted when the round closes.
 //
 // Every function here works on a draft the caller owns, except the read-only checks, which the
 // move helpers in legal.ts share with validate and resolve.
@@ -261,7 +262,7 @@ function openDecision(
   draft: GameState,
   kind: "deliveryBid" | "runoffBid" | "sellerDecision",
   player: PlayerId,
-): GameEventBody {
+): Extract<GameEventBody, { type: "decisionOpened" }> {
   const decision = { id: draft.nextDecisionId, kind, player };
   draft.nextDecisionId += 1;
   draft.openDecisions.push(decision);
@@ -278,22 +279,31 @@ export function openDeliveryAuction(draft: GameState, seller: PlayerId): GameEve
   const cargo = playerAt(draft, seller).ship.cargo;
   if (sumCounts(cargo) === 0) throw new Error("a delivery auction needs cargo (R-RULE-4)");
   const bidders = turnOrderAfter(draft, seller);
+  const opened = bidders.map((p) => openDecision(draft, "deliveryBid", p));
   draft.delivery = {
     seller,
     phase: "bidding",
-    bidders: bidders.map((player) => ({ player, bid: null, runoffBid: null, escrow: 0 })),
+    bidders: opened.map(({ decision }) => ({
+      player: decision.player,
+      bidDecision: decision.id,
+      bid: null,
+      bidLoans: 0,
+      runoffDecision: null,
+      runoffBid: null,
+      runoffLoans: 0,
+      escrow: 0,
+    })),
     runoffBidders: [],
     finalists: [],
   };
-  return [
-    { type: "deliveryStarted", seller, cargo: cloneJson(cargo), bidders },
-    ...bidders.map((p) => openDecision(draft, "deliveryBid", p)),
-  ];
+  return [{ type: "deliveryStarted", seller, cargo: cloneJson(cargo), bidders }, ...opened];
 }
 
 /**
- * Applies one accepted sealed amount: loans first (public: loan cards are public, R-RULE-13), then
- * the amount from hand into escrow (R-AUC-1). Public: only that the player has bid.
+ * Applies one accepted sealed amount: loans first, then the amount from hand into escrow
+ * (R-AUC-1). Every event is private to the bidder, the loans included: until the round closes the
+ * other seats may not even learn that the player has bid (R-AUC-7). The loans are recorded on the
+ * bidder and made public by the reveal event.
  */
 function escrowSealed(
   draft: GameState,
@@ -302,21 +312,27 @@ function escrowSealed(
   loans: number,
   round: "initial" | "runoff",
 ): GameEvent[] {
-  const events = takeLoans(draft, playerId, loans, false).map(publicEvent);
+  const own = (body: GameEventBody): GameEvent => privateEvent(body, playerId);
+  const events = takeLoans(draft, playerId, loans, false).map(own);
   const player = playerAt(draft, playerId);
   const bidder = bidderOf(deliveryOf(draft), playerId);
   if (amount > player.cash) throw new Error(`player ${playerId} cannot cover a $${amount} bid`);
   player.cash -= amount;
   bidder.escrow += amount;
-  if (round === "initial") bidder.bid = amount;
-  else bidder.runoffBid = amount;
+  if (round === "initial") {
+    bidder.bid = amount;
+    bidder.bidLoans = loans;
+  } else {
+    bidder.runoffBid = amount;
+    bidder.runoffLoans = loans;
+  }
   events.push(
-    publicEvent(
+    own(
       round === "initial"
         ? { type: "bidPlaced", player: playerId }
         : { type: "runoffBidPlaced", player: playerId },
     ),
-    privateEvent({ type: "bidEscrowed", player: playerId, round, amount }, playerId),
+    own({ type: "bidEscrowed", player: playerId, round, amount }),
   );
   return events;
 }
@@ -345,7 +361,11 @@ export function applyDeliveryBid(
   const events = escrowSealed(draft, decision.player, choice.amount, choice.loans ?? 0, "initial");
   if (stillOpen(draft, "deliveryBid")) return events;
   const delivery = deliveryOf(draft);
-  const bids = delivery.bidders.map((b) => ({ player: b.player, amount: b.bid ?? 0 }));
+  const bids = delivery.bidders.map((b) => ({
+    player: b.player,
+    amount: b.bid ?? 0,
+    loans: b.bidLoans,
+  }));
   events.push(publicEvent({ type: "bidsRevealed", seller: delivery.seller, bids }));
   const tied = top(delivery.bidders, (b) => b.bid ?? 0);
   if (tied.length < 2) {
@@ -355,10 +375,12 @@ export function applyDeliveryBid(
   // A tie for the highest bid, $0 included: the one runoff (pg. 16, R-RULE-5a, R-RULE-5c).
   delivery.phase = "runoff";
   delivery.runoffBidders = tied;
-  events.push(
-    publicEvent({ type: "runoffStarted", seller: delivery.seller, players: [...tied] }),
-    ...tied.map((p) => publicEvent(openDecision(draft, "runoffBid", p))),
-  );
+  events.push(publicEvent({ type: "runoffStarted", seller: delivery.seller, players: [...tied] }));
+  for (const p of tied) {
+    const opened = openDecision(draft, "runoffBid", p);
+    bidderOf(delivery, p).runoffDecision = opened.decision.id;
+    events.push(publicEvent(opened));
+  }
   return events;
 }
 
@@ -376,7 +398,7 @@ export function applyRunoffBid(
   const delivery = deliveryOf(draft);
   const bids = delivery.runoffBidders.map((p) => {
     const b = bidderOf(delivery, p);
-    return { player: p, amount: b.runoffBid ?? 0, total: totalOf(b) };
+    return { player: p, amount: b.runoffBid ?? 0, loans: b.runoffLoans, total: totalOf(b) };
   });
   events.push(
     publicEvent({ type: "runoffRevealed", seller: delivery.seller, bids }),

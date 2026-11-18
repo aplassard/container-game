@@ -126,10 +126,21 @@ export interface TurnState {
 
 export interface DeliveryBidder {
   player: PlayerId;
+  /** Id of the bidder's `deliveryBid` decision. */
+  bidDecision: number;
   /** Sealed initial bid; null until the bidder's decision is resolved. */
   bid: number | null;
+  /**
+   * Loans taken with the initial bid (R-AUC-6); 0 until it is placed. Like the bid itself, hidden
+   * from the other seats until the bidding round closes (R-AUC-7): a loan would show who has bid.
+   */
+  bidLoans: number;
+  /** Id of the bidder's `runoffBid` decision; null unless it is a runoff bidder. */
+  runoffDecision: number | null;
   /** Sealed runoff addition; null unless the bidder is a runoff bidder and has resolved it. */
   runoffBid: number | null;
+  /** Loans taken with the runoff bid; 0 until it is placed. Hidden until the runoff closes. */
+  runoffLoans: number;
   /** Cash moved out of hand by the accepted bids: always bid + runoffBid (R-AUC-1). */
   escrow: number;
 }
@@ -385,6 +396,10 @@ export interface ChoiceByDecisionKind {
  * obligation 8). Such values go only in events visible to the one player they belong to. That is
  * why `decisionResolved` carries no choice: what a choice did is told by the events that follow
  * it, each with its own visibility.
+ *
+ * Sealed rounds: resolving a `deliveryBid` or `runoffBid` decision emits no event visible to
+ * anyone but the bidder until the event that closes the round (`bidsRevealed` /
+ * `runoffRevealed`), so the other seats cannot tell who has bid (R-AUC-7).
  */
 export type Visibility = { to: "all" } | { to: "player"; player: PlayerId };
 
@@ -429,7 +444,9 @@ export type GameEventBody =
   | { type: "loaded"; player: PlayerId; containers: ColorCounts }
   /**
    * Loans taken: $10 each from the supply (pg. 16). `forced`: taken in the interest step because
-   * the player could not pay interest (pg. 17, R-RULE-12a). Loan cards are public (R-RULE-13).
+   * the player could not pay interest (pg. 17, R-RULE-12a). Loan cards are public (R-RULE-13),
+   * except loans taken with a sealed bid or runoff bid: that event is private to the bidder, and
+   * the loans become public with the round's reveal event (R-AUC-7).
    */
   | { type: "loanTaken"; player: PlayerId; count: number; forced: boolean }
   /** Loans repaid: $10 each from hand to the supply (pg. 17). */
@@ -498,24 +515,37 @@ export type GameEventBody =
    * open sealed `deliveryBid` decision (R-RULE-28).
    */
   | { type: "deliveryStarted"; seller: PlayerId; cargo: ColorCounts; bidders: PlayerId[] }
-  /** `player` has made its sealed initial bid. Public, without the amount (R-AUC-7). */
+  /**
+   * Private to `player`: it has made its sealed initial bid. Whether a bidder has bid is not
+   * shown to the other seats until the round closes (R-AUC-7, owner decision 2026-11-18).
+   */
   | { type: "bidPlaced"; player: PlayerId }
-  /** `player` has made its sealed runoff bid. Public, without the amount (R-AUC-7). */
+  /** Private to `player`: it has made its sealed runoff bid (R-AUC-7). */
   | { type: "runoffBidPlaced"; player: PlayerId }
   /**
    * Private to `player`: its own accepted sealed amount, moved from hand into escrow (R-AUC-1).
    * Never public: other parties learn amounts only from the reveal events.
    */
   | { type: "bidEscrowed"; player: PlayerId; round: "initial" | "runoff"; amount: number }
-  /** The bidding round closed: every initial bid, in turn order after the seller (pg. 15). */
-  | { type: "bidsRevealed"; seller: PlayerId; bids: { player: PlayerId; amount: number }[] }
+  /**
+   * The bidding round closed: every initial bid, in turn order after the seller (pg. 15), with
+   * the loans taken with it (R-AUC-6; public from now on, R-AUC-7).
+   */
+  | {
+      type: "bidsRevealed";
+      seller: PlayerId;
+      bids: { player: PlayerId; amount: number; loans: number }[];
+    }
   /** The bidders tied for the highest bid hold the one runoff (pg. 16, R-RULE-5c). */
   | { type: "runoffStarted"; seller: PlayerId; players: PlayerId[] }
-  /** The runoff closed: each runoff bid and the bidder's new total (pg. 16). */
+  /**
+   * The runoff closed: each runoff bid, the loans taken with it, and the bidder's new total
+   * (pg. 16).
+   */
   | {
       type: "runoffRevealed";
       seller: PlayerId;
-      bids: { player: PlayerId; amount: number; total: number }[];
+      bids: { player: PlayerId; amount: number; loans: number; total: number }[];
     }
   /**
    * The seller accepted the winner's total (`price`): the escrow went to the seller with an equal

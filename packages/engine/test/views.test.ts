@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import {
   checkInvariants,
   createGame,
+  emptyCounts,
   eventsFor,
   finalScores,
   type GameEvent,
@@ -200,21 +201,32 @@ describe("viewFor: the delivery auction (R-AUC-7)", () => {
     return openOnly(state, { id: 2, kind: "deliveryBid", player: 2 });
   }
 
-  it("while bidding: others see who has bid, never the amount or the escrow", () => {
+  it("while bidding: others see neither who has bid nor any amount or escrow", () => {
     const state = bidding();
     for (const viewer of [0, 2]) {
       const view = viewFor(state, viewer);
       expect(bidderView(view, 1)).toEqual({
         player: 1,
-        hasBid: true,
+        hasBid: null,
         bid: null,
         inRunoff: false,
         hasRunoffBid: false,
         runoffBid: null,
       });
-      expect(bidderView(view, 2)?.hasBid).toBe(false);
       expect(JSON.stringify(view.delivery)).not.toContain("4");
+      // Player 1 is still waited for, as if it had not bid (owner decision 2026-11-18).
+      expect(view.waitingFor.filter((d) => d.player === 1)).toEqual([
+        { id: 1, kind: "deliveryBid", player: 1 },
+      ]);
     }
+    // The seller does not see whether player 2 has bid either; player 2 sees its own status.
+    expect(bidderView(viewFor(state, 0), 2)?.hasBid).toBeNull();
+    expect(bidderView(viewFor(state, 2), 2)?.hasBid).toBe(false);
+    expect(bidderView(viewFor(state, 1), 1)?.hasBid).toBe(true);
+    expect(viewFor(state, 0).waitingFor).toEqual([
+      { id: 1, kind: "deliveryBid", player: 1 },
+      { id: 2, kind: "deliveryBid", player: 2 },
+    ]);
     // The bidder sees its own bid and escrow.
     expect(viewFor(state, 1).you.delivery).toEqual({ bid: 4, runoffBid: null, escrow: 4 });
     expect(viewFor(state, 2).you.delivery).toEqual({ bid: null, runoffBid: null, escrow: 0 });
@@ -222,22 +234,56 @@ describe("viewFor: the delivery auction (R-AUC-7)", () => {
     expect(viewFor(state, 0).delivery?.cargo).toEqual(player(state, 0).ship.cargo);
   });
 
-  it("in the runoff: initial bids are revealed, runoff bids are not", () => {
+  it("a bid, with or without loans, changes nothing the other seats see until the round closes", () => {
+    const none = withDelivery(game());
+    const zero = bidding();
+    const borrowed = withDelivery(game());
+    setBids(borrowed, [14, null]);
+    player(borrowed, 1).loans += 1;
+    player(borrowed, 1).cash += 10;
+    borrowed.supply.cash -= 10;
+    const b = borrowed.delivery?.bidders[0];
+    if (!b) throw new Error("no bidder");
+    b.bidLoans = 1;
+    openOnly(borrowed, { id: 2, kind: "deliveryBid", player: 2 });
+    for (const state of [none, zero, borrowed]) checkInvariants(state);
+    for (const viewer of [0, 2]) {
+      expect(viewFor(zero, viewer)).toEqual(viewFor(none, viewer));
+      expect(viewFor(borrowed, viewer)).toEqual(viewFor(none, viewer));
+    }
+    // The bidder itself sees its loan, its bid and its status.
+    expect(viewFor(borrowed, 1).players[1]?.loans).toBe(1);
+    expect(bidderView(viewFor(borrowed, 1), 1)?.hasBid).toBe(true);
+    expect(viewFor(borrowed, 1).you.delivery).toEqual({ bid: 14, runoffBid: null, escrow: 14 });
+  });
+
+  it("in the runoff: initial bids are revealed, runoff bids and who has made one are not", () => {
     const state = withDelivery(game());
     setBids(state, [5, 5], [2, null]);
     if (!state.delivery) throw new Error("no delivery");
     state.delivery.phase = "runoff";
     state.delivery.runoffBidders = [1, 2];
-    openOnly(state, { id: 2, kind: "runoffBid", player: 2 });
+    const first = state.delivery.bidders[0];
+    if (first) first.runoffDecision = 3;
+    openOnly(state, { id: 4, kind: "runoffBid", player: 2 });
+    checkInvariants(state);
     const view = viewFor(state, 2);
     expect(bidderView(view, 1)).toEqual({
       player: 1,
       hasBid: true,
       bid: 5,
       inRunoff: true,
-      hasRunoffBid: true,
+      hasRunoffBid: null,
       runoffBid: null,
     });
+    expect(view.waitingFor).toEqual([{ id: 3, kind: "runoffBid", player: 1 }]);
+    expect(viewFor(state, 0).waitingFor).toEqual([
+      { id: 3, kind: "runoffBid", player: 1 },
+      { id: 4, kind: "runoffBid", player: 2 },
+    ]);
+    expect(bidderView(viewFor(state, 0), 2)?.hasRunoffBid).toBeNull();
+    expect(bidderView(viewFor(state, 1), 1)?.hasRunoffBid).toBe(true);
+    expect(bidderView(viewFor(state, 2), 2)?.hasRunoffBid).toBe(false);
     expect(viewFor(state, 0).delivery?.bidders.map((b) => b.runoffBid)).toEqual([null, null]);
     expect(viewFor(state, 1).you.delivery).toEqual({ bid: 5, runoffBid: 2, escrow: 7 });
     // Player 2's runoff decision lists the revealed bids only.
@@ -261,6 +307,11 @@ describe("viewFor: the delivery auction (R-AUC-7)", () => {
     ]);
     expect(view.delivery?.finalists).toEqual([1]);
     expect(keysOf(view.delivery).has("escrow")).toBe(false);
+    // Once both rounds have closed, everyone's status is shown again.
+    expect(view.delivery?.bidders.map((b) => [b.hasBid, b.hasRunoffBid])).toEqual([
+      [true, true],
+      [true, true],
+    ]);
   });
 });
 
@@ -289,7 +340,13 @@ describe("viewFor: a finished game", () => {
 
 describe("eventsFor / visibleTo (obligation 8)", () => {
   const events: GameEvent[] = [
-    { type: "bidPlaced", player: 1, visibility: { to: "all" } },
+    {
+      type: "deliveryStarted",
+      seller: 0,
+      cargo: emptyCounts(),
+      bidders: [1, 2],
+      visibility: { to: "all" },
+    },
     {
       type: "bidEscrowed",
       player: 1,
@@ -309,7 +366,7 @@ describe("eventsFor / visibleTo (obligation 8)", () => {
 
   it("keeps public events and the viewer's own private events, in order", () => {
     expect(eventsFor(fixture(), events, 0).map((e) => e.type)).toEqual([
-      "bidPlaced",
+      "deliveryStarted",
       "turnStarted",
     ]);
     expect(eventsFor(fixture(), events, 1)).toEqual([events[0], events[1], events[3]]);
@@ -319,7 +376,7 @@ describe("eventsFor / visibleTo (obligation 8)", () => {
 
   it("visibleTo is total: a non-seat sees public events only (eventsFor validates the seat)", () => {
     expect(events.filter((e) => visibleTo(e, 7)).map((e) => e.type)).toEqual([
-      "bidPlaced",
+      "deliveryStarted",
       "turnStarted",
     ]);
   });

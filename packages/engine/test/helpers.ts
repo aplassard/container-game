@@ -77,9 +77,20 @@ export function withContainerBid(state: GameState): GameState {
 }
 
 /** Replaces every open decision with `decisions` and moves the id counter past them. */
+/**
+ * Sets the open decisions. A delivery bidder's recorded decision id follows its open `deliveryBid`
+ * or `runoffBid` decision (the invariants tie the two together).
+ */
 export function openOnly(state: GameState, ...decisions: GameState["openDecisions"]): GameState {
   state.openDecisions = decisions;
   state.nextDecisionId = Math.max(0, ...decisions.map((d) => d.id)) + 1;
+  for (const d of decisions) {
+    const bidder = state.delivery?.bidders.find((b) => b.player === d.player);
+    if (bidder && d.kind === "deliveryBid") bidder.bidDecision = d.id;
+    if (bidder && d.kind === "runoffBid" && state.delivery?.runoffBidders.includes(d.player)) {
+      bidder.runoffDecision = d.id;
+    }
+  }
   return state;
 }
 
@@ -97,7 +108,17 @@ export function withDelivery(state: GameState): GameState {
   state.delivery = {
     seller: 0,
     phase: "bidding",
-    bidders: opponents.map((id) => ({ player: id, bid: null, runoffBid: null, escrow: 0 })),
+    // Each bidder's decision id is its player id (see `openOnly` below).
+    bidders: opponents.map((id) => ({
+      player: id,
+      bidDecision: id,
+      bid: null,
+      bidLoans: 0,
+      runoffDecision: null,
+      runoffBid: null,
+      runoffLoans: 0,
+      escrow: 0,
+    })),
     runoffBidders: [],
     finalists: [],
   };

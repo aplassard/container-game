@@ -6,6 +6,11 @@
 // - cash in hand (`PlayerState.cash`) and the scoring card, until the game is finished (pg. 18);
 // - a delivery bidder's sealed bid until the bidding phase closes, its runoff bid until the runoff
 //   closes, and its escrow (= bid + runoff bid) until both are revealed (R-AUC-7);
+// - while a sealed round (the bids, or the runoff) is open, whether another bidder has made its
+//   bid in it, and the loans it took with that bid (R-AUC-7, owner decision 2026-11-18): every
+//   other seat, the seller included, sees exactly the same view whether, when and how another
+//   bidder bids or times out, until the round closes. Its open decision stays in `waitingFor`;
+//   `hasBid` / `hasRunoffBid` are null; its loan count leaves out the sealed loans;
 // - the seed and the PRNG state, always (obligation 16): the seed would also reveal the undealt
 //   scoring cards (R-RULE-31).
 // The supply's cash ledger is not shown either: the cash supply is unlimited (R-RULE-20), so the
@@ -88,13 +93,19 @@ export interface PublicSupply {
 /** A delivery bidder as everyone sees it. Escrow is never shown for others. */
 export interface DeliveryBidderView {
   player: PlayerId;
-  /** Public from its `bidPlaced` event. */
-  hasBid: boolean;
+  /**
+   * Whether it has made its initial bid. For another bidder: null (sealed, not shown) while the
+   * bidding round is open, true once it has closed (R-AUC-7). The viewer's own is always shown.
+   */
+  hasBid: boolean | null;
   /** Null until the bidding phase closes (pg. 15, R-AUC-7). */
   bid: number | null;
   inRunoff: boolean;
-  /** Public from its `runoffBidPlaced` event. */
-  hasRunoffBid: boolean;
+  /**
+   * Whether it has made its runoff bid. For another runoff bidder: null while the runoff is open,
+   * true once it has closed. False for a bidder not (yet) in a runoff.
+   */
+  hasRunoffBid: boolean | null;
   /** Null until the runoff closes (pg. 16, R-AUC-7). */
   runoffBid: number | null;
 }
@@ -151,7 +162,11 @@ export interface PlayerViewBase {
   you: YouView;
   /** The viewer's own open decisions. */
   decisions: OwnDecision[];
-  /** Every other open decision. */
+  /**
+   * Every other open decision, by id. While a sealed round is open, every other bidder of that
+   * round is listed with its bid decision until the round closes, whether it has bid or not
+   * (R-AUC-7): the view never shows who is still deciding.
+   */
   waitingFor: OtherDecision[];
 }
 
@@ -164,7 +179,7 @@ export type PlayerView =
    */
   | (PlayerViewBase & { phase: "finished"; scores: Scores });
 
-function publicPlayer(p: PlayerState): PublicPlayer {
+function publicPlayer(p: PlayerState, sealedLoans: number): PublicPlayer {
   return {
     id: p.id,
     factories: [...p.factories],
@@ -177,26 +192,44 @@ function publicPlayer(p: PlayerState): PublicPlayer {
     ship: cloneJson(p.ship),
     holdingArea: { ...p.holdingArea },
     scoringArea: { ...p.scoringArea },
-    loans: p.loans,
+    loans: p.loans - sealedLoans,
   };
 }
 
-/** The delivery auction as everyone sees it: amounts only once their round is revealed. */
-function deliveryView(state: GameState): DeliveryView | null {
+/**
+ * Loans `player` took with a sealed bid of the round that is open now: not shown to the other
+ * seats until the round closes (R-AUC-7). The reveal event makes them public.
+ */
+function sealedLoansOf(state: GameState, player: PlayerId): number {
+  const d = state.delivery;
+  const b = d?.bidders.find((x) => x.player === player);
+  if (!d || !b) return 0;
+  if (d.phase === "bidding") return b.bidLoans;
+  if (d.phase === "runoff") return b.runoffLoans;
+  return 0;
+}
+
+/**
+ * The delivery auction as `viewer` sees it: amounts only once their round is revealed, and whether
+ * another bidder has bid only once its round has closed (R-AUC-7).
+ */
+function deliveryView(state: GameState, viewer: PlayerId): DeliveryView | null {
   const d = state.delivery;
   if (!d) return null;
   const bidsRevealed = d.phase !== "bidding";
   const runoffRevealed = d.phase === "sellerDecision";
-  const bidders = d.bidders.map(
-    (b): DeliveryBidderView => ({
+  const bidders = d.bidders.map((b): DeliveryBidderView => {
+    const mine = b.player === viewer;
+    const inRunoff = d.runoffBidders.includes(b.player);
+    return {
       player: b.player,
-      hasBid: b.bid !== null,
+      hasBid: mine || bidsRevealed ? b.bid !== null : null,
       bid: bidsRevealed ? b.bid : null,
-      inRunoff: d.runoffBidders.includes(b.player),
-      hasRunoffBid: b.runoffBid !== null,
+      inRunoff,
+      hasRunoffBid: mine || runoffRevealed || !inRunoff ? b.runoffBid !== null : null,
       runoffBid: runoffRevealed ? b.runoffBid : null,
-    }),
-  );
+    };
+  });
   const seller = state.players[d.seller];
   return {
     seller: d.seller,
@@ -260,26 +293,46 @@ export function viewFor(state: GameState, player: PlayerId): PlayerView {
     config: { players: state.config.players, length: state.config.length },
     firstPlayer: state.firstPlayer,
     turn: { ...state.turn },
-    players: state.players.map(publicPlayer),
+    players: state.players.map((p) =>
+      publicPlayer(p, p.id === player ? 0 : sealedLoansOf(state, p.id)),
+    ),
     supply: {
       containers: { ...state.supply.containers },
       factories: { ...state.supply.factories },
       warehouses: state.supply.warehouses,
     },
     bank: cloneJson(state.bank),
-    delivery: deliveryView(state),
+    delivery: deliveryView(state, player),
     you: you(state, me),
     decisions: state.openDecisions
       .filter((d) => d.player === player)
       .map((d) => ownDecision(state, d)),
-    // Ids, kinds and owners of open decisions are public: every one was announced by a public
-    // `decisionOpened` event.
-    waitingFor: state.openDecisions
-      .filter((d) => d.player !== player)
-      .map((d) => ({ id: d.id, kind: d.kind, player: d.player })),
+    waitingFor: waitingFor(state, player),
   };
   if (state.phase === "finished") return { ...base, phase: "finished", scores: finalScores(state) };
   return { ...base, phase: state.phase };
+}
+
+/**
+ * The other seats' open decisions, by id. Ids, kinds and owners are public: every one was
+ * announced by a public `decisionOpened` event. A sealed round's decisions are listed for every
+ * other bidder of the round until it closes, resolved or not: their resolution is the bidder's own
+ * business until then (R-AUC-7).
+ */
+function waitingFor(state: GameState, viewer: PlayerId): OtherDecision[] {
+  const out: OtherDecision[] = state.openDecisions
+    .filter((d) => d.player !== viewer && d.kind !== "deliveryBid" && d.kind !== "runoffBid")
+    .map((d) => ({ id: d.id, kind: d.kind, player: d.player }));
+  const d = state.delivery;
+  for (const b of d?.bidders ?? []) {
+    if (b.player === viewer) continue;
+    if (d?.phase === "bidding")
+      out.push({ id: b.bidDecision, kind: "deliveryBid", player: b.player });
+    if (d?.phase === "runoff" && b.runoffDecision !== null) {
+      out.push({ id: b.runoffDecision, kind: "runoffBid", player: b.player });
+    }
+  }
+  return out.sort((a, b) => a.id - b.id);
 }
 
 /**
