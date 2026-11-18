@@ -30,7 +30,7 @@ describe("LoanNote", () => {
   it("says a sealed bid's loans are public at once, and the bid is not (R-AUC-7)", () => {
     const sealed = render(<LoanNote loans={1} sealed />);
     expect(sealed.getByTestId("loan-note").textContent).toMatch(
-      /Everyone sees the loan at once; your bid stays sealed\./,
+      /Everyone sees the loan at once, so the others can tell you have bid; your amount stays sealed\./,
     );
     sealed.unmount();
     const turn = render(<LoanNote loans={2} />);
