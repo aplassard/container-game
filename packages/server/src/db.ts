@@ -7,8 +7,8 @@
 // - decisions:   every decision ever opened, with its owner, deadline and, once resolved, the
 //                stored resolution (choice and by) that is echoed to its owner (R-PROTO-2);
 // - resolutions: the ordered resolution log, the replay source; a decision id appears at most once;
-// - events:      the event log with its global seq; `audience` is null for public events, else the
-//                one seat that may see it.
+// - events:      the event log with its global seq (internal: each seat is served its own
+//                sequence); `audience` is null for public events, else the one seat that may see it.
 
 import { chmodSync, existsSync } from "node:fs";
 import { DatabaseSync, type SQLInputValue, type SQLOutputValue } from "node:sqlite";
