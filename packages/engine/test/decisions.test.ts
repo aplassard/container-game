@@ -15,27 +15,32 @@ describe("game phases", () => {
   it("accepts a finished game with no open decisions", () => {
     const state = openOnly(game());
     state.phase = "finished";
+    state.turn.gameEndTriggered = true;
     expectValid(state);
   });
 
   it("rejects a finished game with an open decision", () => {
     const state = game();
     state.phase = "finished";
+    state.turn.gameEndTriggered = true;
     expectOnly(state, "decisions");
   });
 
   it("accepts the game-end sequence waiting for a Bank placement", () => {
     const state = openOnly(withContainerBid(game()), { id: 1, kind: "bankPlacement", player: 2 });
     state.phase = "ending";
+    state.turn.gameEndTriggered = true;
     expectValid(state);
   });
 
   it("rejects the game-end sequence with a turn decision or with nothing open", () => {
     const withTurn = game();
     withTurn.phase = "ending";
+    withTurn.turn.gameEndTriggered = true;
     expectOnly(withTurn, "decisions");
     const empty = openOnly(game());
     empty.phase = "ending";
+    empty.turn.gameEndTriggered = true;
     expectOnly(empty, "decisions");
   });
 });
@@ -221,6 +226,7 @@ describe("turn-start steps", () => {
   it("do not apply once the game is over", () => {
     const state = openOnly(game());
     state.phase = "finished";
+    state.turn.gameEndTriggered = true;
     state.turn.step = "interest";
     expectValid(state);
   });

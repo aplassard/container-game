@@ -3,6 +3,7 @@
 // `checkInvariants` throws if there is any.
 
 import { sumCounts, sumLots } from "./counts.js";
+import { deadEconomyFacts, gameEndReason } from "./dead-economy.js";
 import {
   ACTIONS_PER_TURN,
   COLORS,
@@ -40,7 +41,8 @@ export type InvariantName =
   | "bankAuctions"
   | "deliveryAuction"
   | "turn"
-  | "decisions";
+  | "decisions"
+  | "gameEnd";
 
 export interface Violation {
   invariant: InvariantName;
@@ -131,6 +133,7 @@ export function findViolations(state: GameState): Violation[] {
   checkDelivery(state, fail);
   checkTurn(state, fail);
   checkDecisions(state, fail);
+  checkGameEnd(state, fail);
   return violations;
 }
 
@@ -660,6 +663,20 @@ function checkDeliveryDecisions(state: GameState, fail: Fail): void {
     fail(
       "decisions",
       `in the ${delivery.phase} phase the open decisions must be [${expected}], not [${actual}]`,
+    );
+  }
+}
+
+/**
+ * A game ends only for one of its two reasons: the game-end trigger (pg. 18), or a dead economy
+ * (R-RULE-36), whose facts then still hold, since the game end and scoring move nothing.
+ */
+function checkGameEnd(state: GameState, fail: Fail): void {
+  if (state.phase === "playing") return;
+  if (gameEndReason(state) === "deadEconomy" && !deadEconomyFacts(state)) {
+    fail(
+      "gameEnd",
+      `a game in phase ${state.phase} without the game-end trigger is not a dead economy (pg. 18, R-RULE-36)`,
     );
   }
 }
