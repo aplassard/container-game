@@ -13,7 +13,8 @@ const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 const MAIN = join(ROOT, "packages/launcher/dist/main.js");
 // The fixed opening below (produce, build, end the turn, then auto-pass) is known to work with
 // seed 1. Another UI_SEED may allow neither a produce nor a build in the opening, and a passive
-// human among scripted agents can then stall the game (see docs/RULINGS.md R-RULE-36).
+// human among scripted agents can then stall the game. A human who only passes keeps its cash, so
+// that is not the dead economy that ends a game (docs/RULINGS.md R-RULE-36).
 const SEED = process.env.UI_SEED ?? "1";
 
 interface Scores {

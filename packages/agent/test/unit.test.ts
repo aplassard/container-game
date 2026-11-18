@@ -11,7 +11,7 @@ import type { RunOutcome } from "../src/durable.js";
 import { decisionIdOf } from "../src/faux.js";
 import { createLogger, redact, silentLogger } from "../src/log.js";
 import { buildMenu, expandPick, intParam } from "../src/options.js";
-import { decisionPrompt, systemPrompt } from "../src/prompt.js";
+import { decisionPrompt, eventText, systemPrompt } from "../src/prompt.js";
 import { type StubOptions, StubServer } from "../src/testing/stub-server.js";
 import { autoplayer } from "./helpers.js";
 
@@ -192,6 +192,16 @@ describe("prompt rendering", () => {
     const system = systemPrompt(view.you.scoringCard);
     expect(system).toContain(`${view.you.scoringCard.ten} $10`);
     expect(system.length).toBeLessThan(4000);
+  });
+  it("says why the game ended", () => {
+    const scores = { players: [], ranking: [], winners: [] };
+    const finished = (reason: "supplyExhausted" | "deadEconomy") =>
+      eventText(
+        { seq: 1, at: "", type: "gameFinished", reason, scores, visibility: { to: "all" } },
+        0,
+      );
+    expect(finished("supplyExhausted")).toBe("the game is over: the supply ran out");
+    expect(finished("deadEconomy")).toContain("no one could act any more");
   });
 });
 

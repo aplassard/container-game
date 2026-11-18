@@ -51,4 +51,30 @@ describe("the final-scoring ceremony", () => {
     await user.tab({ shift: true });
     expect(document.activeElement).toBe(last);
   });
+
+  it("says in one line when the game ended because no one could act any more", async () => {
+    const client = fixtureClient("finished", 0);
+    if (!client) throw new Error("no finished fixture");
+    client.close();
+    const s = await client.getState();
+    if (!s.scores) throw new Error("no scores");
+    const scores = s.scores;
+    const { unmount } = render(
+      <GameProvider value={makeGameInfo(s)}>
+        <Ceremony scores={scores} instant onClose={() => {}} />
+      </GameProvider>,
+    );
+    await act(async () => {});
+    expect(screen.queryByTestId("end-reason")).toBeNull();
+    unmount();
+    render(
+      <GameProvider value={makeGameInfo(s)}>
+        <Ceremony scores={scores} endReason="deadEconomy" instant onClose={() => {}} />
+      </GameProvider>,
+    );
+    await act(async () => {});
+    expect(screen.getByTestId("end-reason").textContent).toBe(
+      "The game ended early: no one could act any more.",
+    );
+  });
 });

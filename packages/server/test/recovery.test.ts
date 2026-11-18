@@ -3,12 +3,13 @@
 // duplicate nothing, and a database that does not replay to what it recorded is refused loudly.
 
 import { DatabaseSync } from "node:sqlite";
-import type { Choice } from "@container/engine";
+import type { Choice, GameEvent, Scores } from "@container/engine";
 import { describe, expect, it } from "vitest";
 import { ManualClock } from "../src/clock.js";
 import {
   type ApplyStage,
   GameServer,
+  matchesStoredEvent,
   ReplayMismatchError,
   resolutionLogOf,
 } from "../src/game-server.js";
@@ -159,6 +160,62 @@ describe("replay verification on boot", () => {
       expect(() => new DatabaseSync(path).close()).not.toThrow();
     });
   }
+
+  it("opens a game finished by an earlier build, whose gameFinished has no reason", () => {
+    const { path, clock } = finishedGame();
+    const before = GameServer.open(path, { clock });
+    const expected = observable(before);
+    before.close();
+    // Store the event as builds before R-RULE-36 was decided wrote it.
+    const db = new DatabaseSync(path);
+    const row = db
+      .prepare("SELECT seq, json FROM events WHERE json LIKE '%\"gameFinished\"%'")
+      .get();
+    const event = JSON.parse(String(row?.json)) as Extract<GameEvent, { type: "gameFinished" }>;
+    expect(event.reason).toBe("supplyExhausted");
+    const { reason: _, ...old } = event;
+    db.prepare("UPDATE events SET json = ? WHERE seq = ?").run(
+      JSON.stringify(old),
+      Number(row?.seq),
+    );
+    db.close();
+    const server = GameServer.open(path, { clock });
+    try {
+      expect(server.phase).toBe("finished");
+      const now = observable(server);
+      // The same finished state; the event log serves the event as it was stored.
+      expect(now.map((o) => o.state)).toEqual(expected.map((o) => o.state));
+      expect(now[0]?.state.scores).toBeDefined();
+    } finally {
+      server.close();
+    }
+  });
+
+  it("matches a stored gameFinished without a reason only to an end by the supply", () => {
+    const scores: Scores = { players: [], ranking: [], winners: [] };
+    const finished = (reason: "supplyExhausted" | "deadEconomy"): GameEvent => ({
+      type: "gameFinished",
+      reason,
+      scores,
+      visibility: { to: "all" },
+    });
+    const old = JSON.stringify({ type: "gameFinished", scores, visibility: { to: "all" } });
+    expect(matchesStoredEvent(old, finished("supplyExhausted"))).toBe(true);
+    expect(matchesStoredEvent(old, finished("deadEconomy"))).toBe(false);
+    expect(
+      matchesStoredEvent(JSON.stringify(finished("deadEconomy")), finished("deadEconomy")),
+    ).toBe(true);
+    // A stored reason must match the replay's exactly.
+    const stored = JSON.stringify(finished("deadEconomy"));
+    expect(matchesStoredEvent(stored, finished("supplyExhausted"))).toBe(false);
+    // Any other difference is still a mismatch.
+    const otherScores = JSON.stringify({
+      type: "gameFinished",
+      scores: { ...scores, winners: [0] },
+      visibility: { to: "all" },
+    });
+    expect(matchesStoredEvent(otherScores, finished("supplyExhausted"))).toBe(false);
+  });
 
   it("refuses a changed seed or config even before the first resolution (setup digest)", () => {
     for (const sql of [

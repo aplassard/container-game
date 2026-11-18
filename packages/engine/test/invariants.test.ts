@@ -195,6 +195,7 @@ describe("checkInvariants on corrupted states", () => {
   it("detects an active auction in a finished game (ResolveAtEnd, pg. 18)", () => {
     const state = openOnly(withContainerBid(game()));
     state.phase = "finished";
+    state.turn.gameEndTriggered = true;
     expectOnly(state, "bankAuctions");
   });
 

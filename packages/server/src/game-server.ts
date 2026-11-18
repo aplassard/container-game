@@ -926,6 +926,20 @@ function errorName(error: unknown): string {
 }
 
 /**
+ * Whether a persisted event is the replayed `event`: byte for byte, with one exception. Builds
+ * before R-RULE-36 was decided wrote `gameFinished` without `reason`, and every game they finished
+ * ended by the supply; such an event matches a replayed `gameFinished` whose reason is
+ * `supplyExhausted` and that is otherwise identical. A stored event without `reason` never matches
+ * a `deadEconomy` end: those builds never ended a game that way.
+ */
+export function matchesStoredEvent(storedJson: string, event: GameEvent): boolean {
+  if (storedJson === JSON.stringify(event)) return true;
+  if (event.type !== "gameFinished" || event.reason !== "supplyExhausted") return false;
+  const { reason: _, ...withoutReason } = event;
+  return storedJson === JSON.stringify(withoutReason);
+}
+
+/**
  * Rebuilds the state from `createGame(config)` and the resolution log, checking it against the
  * persisted events and decision table. Throws ReplayMismatchError on any difference.
  */
@@ -982,7 +996,7 @@ function replay(
         int(stored, "seq") !== e + 1 ||
         int(stored, "resolution") !== n ||
         intOrNull(stored, "audience") !== audienceOf(event) ||
-        text(stored, "json") !== JSON.stringify(event)
+        !matchesStoredEvent(text(stored, "json"), event)
       ) {
         fail(`event ${e + 1} differs from the replay`);
       }

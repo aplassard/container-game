@@ -27,6 +27,7 @@ import {
   type GameConfig,
   type GameEvent,
   type GameState,
+  gameEndReason,
   PLAYER_COUNTS,
   type PlayerView,
   resolve,
@@ -238,8 +239,12 @@ function checkEvents(
         `${where}: seat ${p} sees an event private to another`,
       );
       assert(!hasKey(e, ["seed", "prng"]), `${where}: seed or prng in an event`);
+      // The game ends after the trigger's turn (pg. 18), or in a dead economy (R-RULE-36).
       assert(
-        e.type !== "gameFinished" || before.turn.gameEndTriggered || before.phase === "ending",
+        e.type !== "gameFinished" ||
+          before.turn.gameEndTriggered ||
+          before.phase === "ending" ||
+          e.reason === "deadEconomy",
         `${where}: gameFinished outside the game end`,
       );
     }
@@ -325,6 +330,7 @@ describe("player views over random games", () => {
         finished.push(`${players}p ${length}${loans ? "" : " no loans"}`);
         const last = viewFor(state, 0);
         expect(last.phase === "finished" && last.scores).toEqual(finalScores(state));
+        expect(last.phase === "finished" && last.endReason).toBe(gameEndReason(state));
       }
     }
     await annotate(`finished: ${finished.join(", ")}; coverage ${JSON.stringify(coverage)}`);

@@ -28,7 +28,8 @@ section.
 
 ## Owner decisions
 
-The repo owner decided these on 2026-11-11.
+The repo owner decided these on 2026-11-11, except where an entry gives
+another date.
 
 - **R-RULE-7a: Produce that would end the game after a Call Bank.**
   Decided by owner, 2026-11-11. A Produce that would trigger the game end is
@@ -54,6 +55,12 @@ The repo owner decided these on 2026-11-11.
     forever. TLC confirms this in `ActionSubmit_nodeadline.cfg`, which
     `scripts/tlc.sh` requires to fail its liveness check. Safety holds either
     way.
+- **R-RULE-36: a dead economy that cannot reach the game end.** Decided by
+  owner, 2026-11-18. When no player can ever again act toward the game end
+  (every hand empty, every player at the loan limit, no container on any
+  board outside the scoring areas, no Bank or delivery auction), the game
+  ends at once and is scored normally. Only that state ends the game: a
+  stalled game that someone could still restart plays on.
 
 There are no open owner decisions.
 
@@ -658,7 +665,7 @@ See R-RULE-26 (purchases) and R-RULE-8a (Bank bids). Delivery bids may be $0 (R-
 ### R-RULE-36: A dead economy that cannot reach the game end
 - **Question:** What happens when no player can do anything that moves the game toward its end?
 - **Rulebook:** not addressed. The only end condition is the supply running out of 2 colours (pg. 18); unpaid interest with nothing left to seize is forgiven "for the current turn only" (pg. 17).
-- **Status:** Open. Flagged to the owner as a non-blocking question.
+- **Status:** Decided by the owner (2026-11-18).
 - **Facts:**
   - The state, during play (no delivery auction in progress):
     - every player has $0 in hand and is at 2 loans (anyone below 2 can borrow $10 at any time, pg. 16, then pay the wage and produce);
@@ -666,9 +673,15 @@ See R-RULE-26 (purchases) and R-RULE-8a (Bank bids). Delivery bids may be $0 (R-
     - no Bank auction is active: no bid tile is held (the holder of a container bid on a cash lot would win that lot's cash at its turn start and restart the economy).
   - Interest then goes unpaid, any scoring-area containers are seized, and from then on the interest is forgiven every turn (pg. 17).
   - From there no Produce ($1 wage), purchase (no seller has containers), Call Bank (the minimum opening bid is $1 or 1 container, R-RULE-8a, and nobody has either), or Build (no cash) is possible, so the supply never empties and the game cannot reach its end condition.
-  - The protocol is never stuck: a pass is always legal, so turns keep passing (R-RULE-25).
-  - It requires every player, the human included, to be bankrupt. Random play in the engine's property tests reaches it in about 0.5% of games (9 of 2000 in one measured run).
-- **Ruling:** None. No rule has been invented; the engine keeps passing turns. The full-game property tests require any game that hits their step cap to be in this state.
+  - The protocol is never stuck: a pass is always legal, so turns would keep passing (R-RULE-25).
+  - It requires every player, the human included, to be bankrupt. Random play in the engine's property tests reaches it in about 0.2–0.5% of games.
+  - The check is exact, not complete: a state where every hand is $0, every player is at the loan limit and the Bank cash lots are empty, but containers are still on boards, also cannot reach the game end (nobody can pay for them, and a container bid wins no cash), yet it is not detected at once. The interest defaults then seize those containers turn by turn until the boards are empty and the check fires.
+- **Ruling:**
+  - When the game reaches that state, it ends at once and goes to the normal final scoring (pg. 18-19, R-RULE-14). Scoring-area containers still there are scored; they are not seized first. "At once" is read as the next turn boundary, before the next interest step.
+  - The engine checks the state at every turn boundary: when a turn ends (before the next turn's interest), and when a turn's start steps (interest, a default and its seizure, a Bank win) are done, before its first move. The check is `isDeadEconomy` in `packages/engine/src/dead-economy.ts`.
+  - Only that state ends the game. A stalled game that someone could still restart (a player with $1, a loan left to take, a container on a board, a held bid tile, a delivery auction) plays on.
+  - The `gameFinished` event says why the game ended: `reason` is `supplyExhausted` or `deadEconomy`. A finished player view carries the same `endReason`. The event log and the final scoring ceremony say that no one could act any more.
+- **Rationale:** Nothing can change any more except seizures of scoring-area containers and wasted moves, so passing turns forever only keeps the players from their scores.
 
 ---
 

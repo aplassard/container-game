@@ -4,6 +4,7 @@
 
 import { resolveAuctionsAtEnd, winBankAuctions } from "./bank-auctions.js";
 import { nextPlayer } from "./board.js";
+import { gameEndReason, isDeadEconomy } from "./dead-economy.js";
 import { payLoanInterest } from "./interest.js";
 import { finalScores } from "./scoring.js";
 import type { GameEvent, GameEventBody, GameState, PlayerId, TurnStep } from "./types.js";
@@ -64,6 +65,12 @@ function runTurnStart(draft: GameState, from: number): GameEvent[] {
     if (draft.openDecisions.length > 0) return events;
   }
   draft.turn.step = "actions";
+  // The turn start (interest, a default, a Bank win) may have left an economy where no one can act
+  // any more: the game ends now, before the turn's first move (R-RULE-36).
+  if (isDeadEconomy(draft)) {
+    events.push(...endGame(draft));
+    return events;
+  }
   events.push(openTurnDecision(draft));
   return events;
 }
@@ -82,13 +89,14 @@ export function resumeTurnStart(draft: GameState, again = false): GameEvent[] {
 
 /**
  * Ends the active player's turn (R-RULE-25). After the game-end trigger the game ends now: the
- * triggering player has completed their turn (pg. 18, R-RULE-15). Otherwise the next player in
- * turn order starts.
+ * triggering player has completed their turn (pg. 18, R-RULE-15). So it does in a dead economy,
+ * where no one can act toward that end any more (R-RULE-36), before the next turn's interest.
+ * Otherwise the next player in turn order starts.
  */
 export function endTurn(draft: GameState): GameEvent[] {
   const { activePlayer, actionsUsed, gameEndTriggered } = draft.turn;
   const events = [publicEvent({ type: "turnEnded", player: activePlayer, actionsUsed })];
-  if (gameEndTriggered) {
+  if (gameEndTriggered || isDeadEconomy(draft)) {
     events.push(...endGame(draft));
   } else {
     events.push(...startTurn(draft, nextPlayer(draft, activePlayer)));
@@ -100,8 +108,9 @@ export function endTurn(draft: GameState): GameEvent[] {
  * The game-end sequence (pg. 18, R-RULE-15): no further turns and no interest; every active Bank
  * auction goes to its holder, in turn order from the active player (R-BANK-4). While a winner's
  * `bankPlacement` decision is open the game is in phase "ending"; resolving it calls this again.
- * Then the game is "finished" (the terminal phase) and the `gameFinished` event carries the final
- * scoring (pg. 18-19, R-RULE-14), which reads the finished state without changing it.
+ * Then the game is "finished" (the terminal phase) and the `gameFinished` event carries why it
+ * ended and the final scoring (pg. 18-19, R-RULE-14), which reads the finished state without
+ * changing it. A dead economy (R-RULE-36) has no active auction, so it finishes at once.
  */
 export function endGame(draft: GameState): GameEvent[] {
   draft.phase = "ending";
@@ -109,5 +118,6 @@ export function endGame(draft: GameState): GameEvent[] {
   if (draft.openDecisions.length > 0) return events;
   // Every decision of the sequence is resolved (and the turn decision was closed by resolve).
   draft.phase = "finished";
-  return [...events, publicEvent({ type: "gameFinished", scores: finalScores(draft) })];
+  const reason = gameEndReason(draft);
+  return [...events, publicEvent({ type: "gameFinished", reason, scores: finalScores(draft) })];
 }

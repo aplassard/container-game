@@ -13,17 +13,17 @@ import {
   checkInvariants,
   createGame,
   type GameState,
+  gameEndReason,
   type PlayerCount,
   resolve,
   viewFor,
 } from "@container/engine";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { deadEconomy } from "../../engine/test/dead-economy.js";
 import { ManualClock } from "../src/clock.js";
 import { type ApplyStage, GameServer, resolutionLogOf } from "../src/game-server.js";
 import type { SeatKind } from "../src/types.js";
-import { allOpen, assert, chooseFromState, Rng, setup, tempDb } from "./helpers.js";
+import { allOpen, chooseFromState, Rng, setup, tempDb } from "./helpers.js";
 
 const OPS = [
   "submit",
@@ -243,7 +243,7 @@ class Harness {
   }
 }
 
-/** One adversarial game; returns whether it finished (else it is a dead economy, R-RULE-36). */
+/** One adversarial game; returns whether it ended by a dead economy (R-RULE-36). */
 function runCase(players: PlayerCount, seed: number, driverSeed: number, ops: Op[]): boolean {
   const h = new Harness(players, seed, new Rng(driverSeed));
   try {
@@ -260,27 +260,22 @@ function runCase(players: PlayerCount, seed: number, driverSeed: number, ops: Op
     h.check();
     const ids = resolutionLogOf(h.server).map((r) => r.decisionId);
     expect(ids.length).toBe(new Set(ids).size);
-    if (h.server.phase === "finished") {
-      // Every decision ever opened was resolved, and no deadline is left armed.
-      expect(allOpen(h.server)).toEqual([]);
-      expect(h.clock.pending()).toBe(0);
-      return true;
-    }
-    // Never stuck: the only unfinished outcome is the R-RULE-36 dead economy, where a deadline
-    // is always armed and turns keep passing.
-    assert(deadEconomy(h.shadow), "the game neither finished nor is a dead economy");
-    const n = resolutionLogOf(h.server).length;
-    h.run("timeout");
-    expect(resolutionLogOf(h.server).length).toBe(n + 1);
-    return false;
+    // Never stuck: every game finishes, a dead economy included (R-RULE-36). Every decision ever
+    // opened was resolved, and no deadline is left armed.
+    expect(h.server.phase).toBe("finished");
+    expect(allOpen(h.server)).toEqual([]);
+    expect(h.clock.pending()).toBe(0);
+    return gameEndReason(h.shadow) === "deadEconomy";
   } finally {
     h.server.close();
   }
 }
 
 describe("random interleavings (ActionSubmit adversary)", () => {
-  it("each decision is resolved at most once, the state is the replay of the log, the game always finishes", () => {
-    let finished = 0;
+  it("each decision is resolved at most once, the state is the replay of the log, the game always finishes", async ({
+    annotate,
+  }) => {
+    let dead = 0;
     let runs = 0;
     fc.assert(
       fc.property(
@@ -290,17 +285,17 @@ describe("random interleavings (ActionSubmit adversary)", () => {
         fc.array(fc.constantFrom(...OPS), { minLength: 20, maxLength: 120 }),
         (players, seed, driverSeed, ops) => {
           runs += 1;
-          if (runCase(players, seed, driverSeed, ops)) finished += 1;
+          if (runCase(players, seed, driverSeed, ops)) dead += 1;
         },
       ),
       {
         numRuns: 12,
-        // A dead economy (once mis-reported as stuck by this test's own timer check).
+        // Once a dead economy (R-RULE-36), with an earlier random player.
         examples: [[3, 517_562_980_426, 13, ["crash", "submit", "timeout", "restart"]]],
       },
     );
-    // Dead economies are rare (R-RULE-36); most games finish.
-    expect(finished).toBeGreaterThanOrEqual(runs - 3);
+    // Every game finished (runCase checks it); a dead economy is rare here (R-RULE-36).
+    await annotate(`${runs} games finished, ${dead} by a dead economy`);
   });
 
   it("obligation 13: in every turn, interest comes before the Bank auction win, which comes before any action", () => {

@@ -6,6 +6,7 @@ import {
   checkInvariants,
   type GameEvent,
   type GameState,
+  gameEndReason,
   LOAN_AMOUNT,
   openDecisions,
   resolve,
@@ -18,7 +19,8 @@ import { playRandomGame, type Step } from "./driver.js";
 import { deepFreeze } from "./fixtures.js";
 import { privateEventProblems, sealedRoundLeaks } from "./sealed.js";
 
-const MAX_STEPS = 600;
+/** Several times the longest random game seen (about 500 steps, see full-games.test.ts). */
+const MAX_STEPS = 2500;
 
 /**
  * Throws unless `value` is plain JSON data: so JSON.parse(JSON.stringify(value)) is deep-equal to
@@ -502,6 +504,7 @@ describe("random games", () => {
   }) => {
     let runs = 0;
     let finished = 0;
+    let dead = 0;
     const counts = emptyLoanCounts();
     fc.assert(
       fc.property(configArb, seedArb, (config, driverSeed) => {
@@ -511,15 +514,16 @@ describe("random games", () => {
         );
         runs += 1;
         if (state.phase === "finished") finished += 1;
+        if (state.phase === "finished" && gameEndReason(state) === "deadEconomy") dead += 1;
       }),
       { numRuns: 30 },
     );
     await annotate(
-      `${finished}/${runs} random games finished within ${MAX_STEPS} steps; loans: ${JSON.stringify(counts)}`,
+      `${finished}/${runs} random games finished within ${MAX_STEPS} steps (${dead} by a dead economy); loans: ${JSON.stringify(counts)}`,
     );
-    // Nearly all finish: games end when Produce empties a second colour of the supply, and
-    // delivery subsidies and won Bank cash lots keep money coming into the hands.
-    expect(finished).toBeGreaterThanOrEqual(25);
+    // Every game finishes: when Produce empties a second colour of the supply (pg. 18), or in the
+    // rare dead economy where no one can act any more (R-RULE-36).
+    expect(finished).toBe(runs);
     // The random players exercise every loan rule.
     expect(counts.loansTaken).toBeGreaterThan(0);
     expect(counts.repaid).toBeGreaterThan(0);
@@ -549,8 +553,9 @@ describe("random games", () => {
       }
     }
     await annotate(`short games finished out of 10, by player count: ${JSON.stringify(finished)}`);
-    for (const players of [3, 4, 5] as const) expect(finished[players]).toBeGreaterThanOrEqual(8);
-    // No loan at all: so no interest, default or seizure either.
+    for (const players of [3, 4, 5] as const) expect(finished[players]).toBe(10);
+    // No loan at all (none of these games stalls, see `stalled` in driver.ts): so no interest,
+    // default or seizure either.
     expect({ ...counts, bankPlacementResumes: 0 }).toEqual(emptyLoanCounts());
   }, 60_000);
 
