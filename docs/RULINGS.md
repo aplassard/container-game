@@ -55,6 +55,15 @@ another date.
     forever. TLC confirms this in `ActionSubmit_nodeadline.cfg`, which
     `scripts/tlc.sh` requires to fail its liveness check. Safety holds either
     way.
+- **R-AUC-7: who has bid is sealed too.** Decided by owner, 2026-11-18.
+  During a delivery auction's sealed bidding, and during its runoff, the
+  other seats (the seller included) do not see whether a player has
+  already bid, until the round closes. A seat still sees its own bid and
+  its own status. After the round closes (the reveal), everything is as
+  before. See R-AUC-7 for what this means in the views, the events and
+  the server. Delaying a loan taken with a sealed bid until the reveal is
+  not part of the owner's decision: it is a derived ruling (R-AUC-7),
+  awaiting the owner's confirmation.
 - **R-RULE-36: a dead economy that cannot reach the game end.** Decided by
   owner, 2026-11-18. When no player can ever again act toward the game end
   (every hand empty, every player at the loan limit, no container on any
@@ -166,7 +175,7 @@ There are no open owner decisions.
   - A bid is an integer ≥ 0 resolved through a `bid` decision.
   - When accepted, the amount moves at once from the bidder's hand into escrow. A runoff bid is validated against what is left in the hand.
   - Escrow goes back to the hand at settlement, except an accepted winner's.
-  - Other parties see only "has bid / has not bid" until the phase closes (R-AUC-7).
+  - Other parties see nothing of a bid until the phase closes, not even whether it was made (R-AUC-7).
 - **Rationale:** Without escrow, a runoff bid can exceed the bidder's cash (SPEC_NOTES DA-F6).
 - **Note (timing of the return):** the rulebook has the losers return their bids at the reveal ("Everyone except the highest bidder returns their bid to their hand", pg. 15, step 2). Returning them at settlement instead changes nothing a player can do: a bidder who is not tied for the highest bid has no decision before settlement, and the tied bidders keep their bids for the runoff ("Without returning their initial bid", pg. 16). The amounts are public from the reveal on (R-AUC-7).
 
@@ -215,16 +224,26 @@ There are no open owner decisions.
 - **Rulebook:** bids are face down until "All opponents reveal their bids" (pg. 15). The runoff bid is "facedown" until revealed (pg. 16).
 - **Ruling:**
   - Every party, the seller included, sees the following:
-    - its own amounts, always;
-    - whether each other bidder has bid;
-    - every initial bid, once the bid phase closes (every bid decision resolved, by submission or timeout);
+    - its own amounts and its own status (whether it has bid), always;
+    - every initial bid, and that every bidder has bid, once the bid phase closes (every bid decision resolved, by submission or timeout);
     - every runoff bid, once the runoff closes.
   - Nothing else about amounts. The seller has no special access.
+  - **Who has bid is sealed too** (owner decision, 2026-11-18). Until a round closes, nothing another party can observe changes when a bidder bids in it or times out:
+    - views: another bidder's `hasBid` (in the runoff, `hasRunoffBid`) is `null`, "not shown", rather than true or false; its decision of the round stays in `waitingFor` until the round closes, resolved or not. So `waitingFor` lists every other bidder of an open round: it never shows who is still deciding;
+    - events: every event of a bid or runoff bid that does not close its round (`decisionResolved`, `loanTaken`, `bidPlaced` / `runoffBidPlaced`, `bidEscrowed`) is private to the bidder;
+    - loans (**derived ruling**, not the owner's decision itself; to be confirmed by the owner): a loan taken with a bid or runoff bid is left out of the bidder's public loan count until the round closes, and the reveal event names it (`bidsRevealed` / `runoffRevealed` carry each bid's `loans`). At the table a loan is visible at once: on pg. 16 the loan card goes next to the player's board as soon as it is taken, and the example there has a player take a loan before bidding; the earlier ruling kept such a loan public at once for that reason. In the digital game a loan during an auction can only be taken together with a bid or runoff bid (R-AUC-6), so a loan shown at once would show that the player has bid, which the owner's decision forbids. The loan is therefore delayed until the reveal, not hidden for good: every loan is public from its round's close on;
+    - the server: each seat's events are numbered in its own sequence (1, 2, 3, ... over the events it may see), so another seat's private events never move a seat's `seq` or leave gaps it could count; deadlines that pass at the same moment (a round's bids share one deadline) fire in one batch, waking each seat once; a submission for another seat's decision is `not_owner` whether it is open or resolved (R-PROTO-2).
+  - What remains observable: the round's own state. A round closes on its last bid (R-AUC-8), and the close is public, so a bidder can infer:
+    - while the round stays open after its own bid, that at least one other bidder has not bid yet. With two bidders in the round (every 3-player auction, most runoffs) this names the other bidder;
+    - when its own bid closes the round, that it was the last to bid (the reveal comes with its reply);
+    - nothing else: not which of several others are still deciding, nor the order of their bids.
+  - The seller, and in a runoff the bidders not in it, learn nothing until the close.
+  - If the last bid of a round is a timeout, the reveal comes at the shared deadline; the amounts are revealed then anyway, and `by: timeout` is not.
+  - This falls short of the decision's wording for the bidders themselves ("other seats do not see whether a player has already bid"): hiding it from them too would need rounds that close only at a fixed time instead of on the last bid, which is a different rule and is left to the owner.
   - Escrow movements are not public events until the reveal (see R-RULE-13).
   - A stored resolution is echoed only to its owner (R-PROTO-2).
-  - Whether a bid or runoff bid was resolved by timeout (`by: timeout`) is hidden from everyone but its owner until that round closes: a timed-out bid is known to be $0 (R-AUC-2), so revealing the timeout would reveal the amount. Others see only "has bid".
-  - A loan taken with a bid or runoff bid is public at once: loan cards are public (R-RULE-13), and pg. 16 shows it ("Blue takes a loan before bidding"). It reveals nothing about the amount, since a loan may accompany any bid, $0 included.
-- **Rationale:** Checked as `SealedBids`. Both naive variants leaked: showing running totals during the runoff (DA-F3), and echoing a stored bid to a non-owner (DA-F1).
+  - Whether a bid or runoff bid was resolved by timeout (`by: timeout`) is hidden from everyone but its owner: a timed-out bid is known to be $0 (R-AUC-2), so revealing the timeout would reveal the amount. A timeout and a $0 bid look the same to the others, before and after the reveal.
+- **Rationale:** Checked as `SealedBids` (`SealedAmounts` and `SealedStatus`). The naive variants leaked: showing running totals during the runoff (DA-F3), echoing a stored bid to a non-owner (DA-F1), showing who has bid (DA-F8), and showing a loan taken with a bid at once (DA-F9). Event counts, sequence numbers and wake-ups are outside the specs; the server's non-interference property test (`packages/server/test/sealed.test.ts`) compares everything a seat observes over the API in runs that differ only in another bidder's bid.
 
 ### R-AUC-8: Phase boundaries
 - **Question:** When does the bid phase or the runoff close?
@@ -490,7 +509,7 @@ These rulings come from the rulebook audit. Pages are printed pages.
 - **Status:** Settled for what is secret; digital adaptation for derivability. **Decided by owner, 2026-11-11.**
 - **Public:**
   - all board contents (factory and harbor lots with prices, ships and cargo, holding areas, scoring areas, Bank lots);
-  - loans per player;
+  - loans per player (a loan taken with a sealed bid becomes public when its round closes, R-AUC-7);
   - bid tiles (cash bids are face up);
   - buildings;
   - revealed delivery bids.
@@ -505,8 +524,8 @@ These rulings come from the rulebook audit. Pages are printed pages.
   - What a player's view (`viewFor`) contains (digital adaptation, no new rule):
     - the public items above, the turn state, and the supply's containers, factories and warehouses. The supply's cash ledger is left out: the cash supply is unlimited (R-RULE-20), so the ledger is not a game component, and with the Bank lots and bid tiles it would give the sum of all hands at a glance;
     - the viewer's own cash, scoring card, sealed bids and escrow;
-    - for each delivery bidder, whether it has bid (public through `bidPlaced` / `runoffBidPlaced`), and its amounts only once revealed; never another bidder's escrow;
-    - the viewer's own open decisions with their legal moves, and the id, kind and owner of every other open decision (already public through `decisionOpened`);
+    - for each delivery bidder, its amounts only once revealed, and whether it has bid only once its round has closed (the viewer's own status always, R-AUC-7); never another bidder's escrow;
+    - the viewer's own open decisions with their legal moves, and the id, kind and owner of every other open decision (already public through `decisionOpened`); during an open sealed round, every other bidder's decision of that round, resolved or not (R-AUC-7);
     - once the game is finished, the final scores, which reveal every scoring card and cash total (pg. 18, R-RULE-14). The scoring areas still hold the discarded containers (scoring moves nothing); a client shows the discards from `scores.players[i].island.discard`;
     - never the seed or the PRNG state, not even after the game ends (they would reveal the undealt scoring cards, R-RULE-31).
 - **Rationale:** At the table, every transfer is visible and starting cash is known. Note: with a public log, LLM agents can derive cash exactly, while a human usually cannot.

@@ -143,6 +143,23 @@ export function startLauncher(
   return new Launcher(proc, dir);
 }
 
+/**
+ * True once process `pid` is alive and catches SIGTERM, i.e. has installed its SIGTERM handler
+ * (Linux: bit 15 of `SigCgt` in /proc/<pid>/status). A process SIGTERMed before that is killed by
+ * the signal instead of stopping cleanly. Where /proc is missing, whether it is alive.
+ */
+export function catchesSigterm(pid: number): boolean {
+  if (!alive(pid)) return false;
+  let status: string;
+  try {
+    status = readFileSync(`/proc/${pid}/status`, "utf8");
+  } catch {
+    return true;
+  }
+  const mask = /^SigCgt:\s*([0-9a-f]+)$/im.exec(status)?.[1];
+  return mask !== undefined && (BigInt(`0x${mask}`) & (1n << 14n)) !== 0n;
+}
+
 /** True while `pid` exists (and is not a zombie). */
 export function alive(pid: number): boolean {
   try {

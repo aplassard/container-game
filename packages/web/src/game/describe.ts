@@ -101,6 +101,9 @@ export function describeEvent(event: GameEvent, nameOf: NameOf, me: PlayerId): L
       .sort((a, b) => (a === me ? -1 : b === me ? 1 : 0))
       .map((p, i) => (i === 0 ? n(p) : o(p)))
       .join(" and ");
+  /** Loans taken with a sealed bid: public only once its round is revealed (R-AUC-7). */
+  const withLoans = (loans: number | undefined) =>
+    loans ? ` with ${loans === 1 ? "a $10 loan" : `${loans} loans`}` : "";
   switch (event.type) {
     case "decisionOpened":
     case "decisionResolved":
@@ -264,7 +267,7 @@ export function describeEvent(event: GameEvent, nameOf: NameOf, me: PlayerId): L
     case "bidsRevealed":
       return line(
         "auction",
-        `Bids revealed: ${event.bids.map((b) => `${o(b.player)} $${b.amount}`).join(", ")}.`,
+        `Bids revealed: ${event.bids.map((b) => `${o(b.player)} $${b.amount}${withLoans(b.loans)}`).join(", ")}.`,
         event.bids.map((b) => b.player),
         true,
       );
@@ -273,7 +276,7 @@ export function describeEvent(event: GameEvent, nameOf: NameOf, me: PlayerId): L
     case "runoffRevealed":
       return line(
         "auction",
-        `Runoff: ${event.bids.map((b) => `${o(b.player)} +$${b.amount} (total $${b.total})`).join(", ")}.`,
+        `Runoff: ${event.bids.map((b) => `${o(b.player)} +$${b.amount}${withLoans(b.loans)} (total $${b.total})`).join(", ")}.`,
         event.bids.map((b) => b.player),
         true,
       );

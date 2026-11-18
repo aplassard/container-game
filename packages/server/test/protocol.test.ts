@@ -602,13 +602,25 @@ describe("events and waiting", () => {
     const bids = allOpen(server).filter((o) => o.decision.kind === "deliveryBid");
     const [first, second] = bids;
     assert(first && second, "two bidders");
-    // `second` waits; `first` bids: public bidPlaced → wake.
+    assert(bids.length === 2, "two bidders (3 players)");
+    // `second` waits; `first` bids: nothing `second` may see (R-AUC-7), so no wake.
     const hw = server.stateFor(second.seat).seq;
-    const waiting = server.waitForEvents(second.seat, hw, 10_000);
+    let woke = false;
+    const waiting = server.waitForEvents(second.seat, hw, 10_000).then((p) => {
+      woke = true;
+      return p;
+    });
     server.submit(first.seat, first.decision.id, { kind: "deliveryBid", amount: 0 });
-    const page = await waiting;
-    expect(page.events.map((e) => e.type)).toContain("bidPlaced");
-    expect(page.events.every((e: GameEvent) => e.type !== "bidEscrowed")).toBe(true);
+    await new Promise((r) => setImmediate(r));
+    expect(woke).toBe(false);
+    clock.advance(10_000);
+    expect(await waiting).toEqual({ events: [], seq: hw, more: false });
+    // `first` waits; `second`'s bid closes the round: the reveal wakes it.
+    const waking = server.waitForEvents(first.seat, server.stateFor(first.seat).seq, 10_000);
+    server.submit(second.seat, second.decision.id, { kind: "deliveryBid", amount: 0 });
+    const page = await waking;
+    expect(page.events[0]?.type).toBe("bidsRevealed");
+    expect(page.events.every((e: GameEvent) => e.visibility.to === "all")).toBe(true);
     // Timeout: resolves empty with the high-water mark.
     const quiet = server.waitForEvents(first.seat, server.stateFor(first.seat).seq, 1000);
     clock.advance(1000);

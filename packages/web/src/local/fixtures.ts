@@ -5,7 +5,12 @@
 import type { DecisionKind, PlayerCount } from "@container/engine";
 import { LocalClient } from "./local-client.js";
 
-export type FixtureName = "returnPlacement" | "bankPlacement" | "seizure" | "finished";
+export type FixtureName =
+  | "returnPlacement"
+  | "bankPlacement"
+  | "seizure"
+  | "deliveryBid"
+  | "finished";
 
 interface FixtureSpec {
   /** Seeds known (from a scan) to reach the situation; tried in order. */
@@ -19,6 +24,8 @@ export const FIXTURES: Record<FixtureName, FixtureSpec> = {
   returnPlacement: { seeds: [50, 149], players: 3, length: "standard", kind: "returnPlacement" },
   bankPlacement: { seeds: [18], players: 3, length: "standard", kind: "bankPlacement" },
   seizure: { seeds: [226], players: 3, length: "standard", kind: "seizure" },
+  // A delivery auction with three bidders: the others bid in private (R-AUC-7).
+  deliveryBid: { seeds: [1, 2, 3, 4], players: 4, length: "short", kind: "deliveryBid" },
   finished: { seeds: [5], players: 3, length: "short", kind: "finished" },
 };
 

@@ -13,7 +13,10 @@
 //   change it (so the check is not vacuous); another player's cash set to a sentinel never
 //   appears in p's view before the game is finished (and does after);
 // - the events of the step that p may see (eventsFor) are public or p's own, never carry the seed
-//   or PRNG state, and never another bidder's amount before its round is revealed.
+//   or PRNG state, and never another bidder's amount before its round is revealed;
+// - sealed status (R-AUC-7, owner decision 2026-11-18): a bid or runoff bid that leaves its round
+//   open changes nothing at all for any other seat, the seller included: the same view before and
+//   after, and no event; `waitingFor` keeps listing every other bidder of an open round.
 
 import { describe, expect, it } from "vitest";
 import {
@@ -85,6 +88,10 @@ interface Coverage {
   sealedBidVaried: number;
   runoffBidVaried: number;
   ownBidVaried: number;
+  /** Sealed bids that left their round open, checked to change nothing for the other seats. */
+  sealedSteps: number;
+  /** ...of them with loans taken with the bid. */
+  sealedLoanSteps: number;
   finishedViews: number;
   endingViews: number;
   /** Own decisions seen in views, by kind. */
@@ -141,7 +148,16 @@ function viewJson(state: GameState, p: number): string {
   return JSON.stringify(viewFor(state, p));
 }
 
-function checkViews(state: GameState, views: PlayerView[], coverage: Coverage, where: string) {
+/** A decision as `waitingFor` lists it. */
+type Listed = { id: number; kind: string; player: number };
+
+function checkViews(
+  state: GameState,
+  views: PlayerView[],
+  coverage: Coverage,
+  where: string,
+  sealedRound: readonly Listed[],
+) {
   const open = state.openDecisions;
   const owned: number[] = [];
   for (const [p, view] of views.entries()) {
@@ -153,7 +169,13 @@ function checkViews(state: GameState, views: PlayerView[], coverage: Coverage, w
     assert(view.you.player === p && view.phase === state.phase, `${at}: wrong viewer or phase`);
     // Own decisions are exactly the open decisions p owns; the rest are waited for.
     const mine = open.filter((d) => d.player === p).map((d) => `${d.id}:${d.kind}`);
-    const others = open.filter((d) => d.player !== p).map((d) => `${d.id}:${d.kind}:${d.player}`);
+    // Waited for: the others' open decisions, but a sealed round's decisions as opened (from the
+    // public events), resolved or not, until the round closes.
+    const sealedKind = (kind: string) => kind === "deliveryBid" || kind === "runoffBid";
+    const others = [...open.filter((d) => !sealedKind(d.kind)), ...sealedRound]
+      .filter((d) => d.player !== p)
+      .sort((a, b) => a.id - b.id)
+      .map((d) => `${d.id}:${d.kind}:${d.player}`);
     assert(
       JSON.stringify(view.decisions.map((d) => `${d.id}:${d.kind}`)) === JSON.stringify(mine),
       `${at}: own decisions ${JSON.stringify(view.decisions.map((d) => d.id))} vs ${mine}`,
@@ -273,12 +295,14 @@ function playFromViews(
   const rng = new Rng(driverSeed, { loans });
   let state = createGame(config);
   let steps = 0;
+  // The decisions of the sealed round open now, as the public `decisionOpened` events told.
+  let sealedRound: Listed[] = [];
   for (;;) {
     const where = `game ${JSON.stringify(config)}/${driverSeed} step ${steps}`;
     const snapshot = JSON.stringify(state);
     const views = state.players.map((p) => viewFor(state, p.id));
     assert(JSON.stringify(state) === snapshot, `${where}: viewFor changed the state`);
-    checkViews(state, views, coverage, where);
+    checkViews(state, views, coverage, where, sealedRound);
     if (state.phase === "finished" || steps >= maxSteps) return state;
     // The owner of a random open decision chooses from its own view only.
     const offers = views.flatMap((view) => view.decisions.map((decision) => ({ view, decision })));
@@ -294,6 +318,35 @@ function playFromViews(
     assert(verdict.ok, `${where}: a choice from the view was rejected: ${JSON.stringify(verdict)}`);
     const result = resolve(state, decision.id, choice);
     checkEvents(state, decision.id, result.events, where);
+    for (const e of result.events) {
+      if (e.type === "bidsRevealed" || e.type === "runoffRevealed") sealedRound = [];
+      if (
+        e.type === "decisionOpened" &&
+        (e.decision.kind === "deliveryBid" || e.decision.kind === "runoffBid")
+      ) {
+        sealedRound.push({ ...e.decision });
+      }
+    }
+    // Sealed status: a bid that leaves its round open is invisible to every other seat.
+    const kind = decision.kind;
+    if (
+      (kind === "deliveryBid" || kind === "runoffBid") &&
+      result.state.openDecisions.some((d) => d.kind === kind)
+    ) {
+      coverage.sealedSteps += 1;
+      if ("loans" in choice && (choice.loans ?? 0) > 0) coverage.sealedLoanSteps += 1;
+      for (const [p, before] of views.entries()) {
+        if (p === view.you.player) continue;
+        assert(
+          JSON.stringify(viewFor(result.state, p)) === JSON.stringify(before),
+          `${where}: seat ${p}'s view changed when seat ${view.you.player} sealed a bid`,
+        );
+        assert(
+          eventsFor(result.state, result.events, p).length === 0,
+          `${where}: seat ${p} saw an event of seat ${view.you.player}'s sealed bid`,
+        );
+      }
+    }
     state = result.state;
     steps += 1;
     coverage.steps += 1;
@@ -314,6 +367,8 @@ describe("player views over random games", () => {
       sealedBidVaried: 0,
       runoffBidVaried: 0,
       ownBidVaried: 0,
+      sealedSteps: 0,
+      sealedLoanSteps: 0,
       finishedViews: 0,
       endingViews: 0,
       kinds: {},
@@ -338,6 +393,8 @@ describe("player views over random games", () => {
     expect(coverage.sealedBidVaried).toBeGreaterThan(0);
     expect(coverage.runoffBidVaried).toBeGreaterThan(0);
     expect(coverage.ownBidVaried).toBeGreaterThan(0);
+    expect(coverage.sealedSteps).toBeGreaterThan(0);
+    expect(coverage.sealedLoanSteps).toBeGreaterThan(0);
     expect(coverage.endingViews).toBeGreaterThan(0);
     expect(Object.keys(coverage.kinds).sort()).toEqual([
       "bankPlacement",

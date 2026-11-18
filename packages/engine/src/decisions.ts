@@ -395,12 +395,17 @@ export function resolve(state: GameState, decisionId: unknown, choice: unknown):
   const draft = cloneJson(state);
   const { decision } = checked;
   draft.openDecisions = draft.openDecisions.filter((d) => d.id !== decision.id);
+  const resolved: GameEventBody = {
+    type: "decisionResolved",
+    decisionId: decision.id,
+    player: decision.player,
+  };
+  // A sealed bid's resolution is the bidder's own business until its round closes (R-AUC-7).
+  const sealed = decision.kind === "deliveryBid" || decision.kind === "runoffBid";
   const events: GameEvent[] = [
-    publicEvent({
-      type: "decisionResolved",
-      decisionId: decision.id,
-      player: decision.player,
-    }),
+    sealed
+      ? { ...resolved, visibility: { to: "player", player: decision.player } }
+      : publicEvent(resolved),
   ];
   switch (checked.kind) {
     case "seizure":

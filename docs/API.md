@@ -88,7 +88,7 @@ interface SeatState {
   gameId: string;            // random id of this game (not derived from the seed)
   you: PlayerId;             // the caller's seat
   seats: { seat: PlayerId; name: string; kind: "human" | "agent" }[];
-  seq: number;               // the caller's event high-water mark (see Events); 0 = none yet
+  seq: number;               // the caller's event high-water mark, in its own sequence (see Events); 0 = none yet
   phase: GamePhase;          // "playing" | "ending" | "finished"
   view: PlayerView;          // engine viewFor(state, you)
   decisions: OpenDecision[]; // the caller's own open decisions
@@ -101,6 +101,17 @@ type OpenDecision = OwnDecision & { deadline: string | null };
   its own open decisions with moves (`view.decisions`), and the id / kind / owner of everyone
   else's open decisions (`view.waitingFor`). It never contains another player's cash, scoring card
   or unrevealed bid, the seed or the PRNG state (R-RULE-13, obligation 16).
+- Sealed rounds (R-AUC-7, owner decision 2026-11-18): while a delivery auction's bidding round or
+  runoff is open, nothing served tells the caller whether another bidder has bid in it (a bidder
+  can still infer something from the round being open; see "Known limits"). In
+  `view.delivery.bidders`, another bidder's `hasBid` (in the runoff, `hasRunoffBid`) is `null`
+  (not shown) until the round closes, then `true`; the caller's own is always `true` / `false`.
+  `view.waitingFor` keeps listing every other bidder's decision of the open round, resolved or not,
+  until the round closes: the auction reads as waiting on all of its bidders. A loan taken with a
+  sealed bid is left out of that player's `loans` until the round closes (a derived ruling, R-AUC-7:
+  it would otherwise show the bid); the reveal event carries it (`bidsRevealed.bids[].loans`,
+  `runoffRevealed.bids[].loans`). Another seat's bid changes
+  nothing in the caller's state, `seq`, events, long-polls or stream until the round closes.
 - `decisions` are the same decisions as `view.decisions` plus their `deadline`: `{ id, kind,
   moves, deadline }`, where `moves` is the engine helper output for the kind (`TurnMoves`,
   `DeliveryBidMoves`, `RunoffBidMoves`, `SellerMoves`, `ReturnPlacementMoves`,
@@ -146,19 +157,29 @@ one was lost, else `already_resolved` with what was stored. Each decision is app
 ## Events
 
 ```ts
-type ServedEvent = GameEvent & { seq: number; at: string }; // engine event + global seq + commit time
+type ServedEvent = GameEvent & { seq: number; at: string }; // engine event + the seat's seq + commit time
 interface EventsPage { events: ServedEvent[]; seq: number; more: boolean }
 ```
 
-Every resolution appends the engine's events in one transaction. `seq` is a global, increasing
-sequence number; a seat sees only public events and events private to it (`visibility`), so the seqs
-it sees have gaps — that is normal. A seat's `seq` (in `/api/state`, `accepted`, and an empty page)
-is always the seq of the last event that seat can see, never a global count.
+Every resolution appends the engine's events in one transaction. A seat sees only public events
+and events private to it (`visibility`), and `seq` numbers them in the seat's own sequence: 1, 2,
+3, ... over the events that seat may see, without gaps. Two seats give the same event different
+seqs. A seat's `seq` (in `/api/state`, `accepted`, and an empty page) is the seq of the last event
+it can see, which is also how many it can see. A seat's seqs never depend on the events it cannot
+see: with a global number, the gaps would let it count another seat's private events (during a
+sealed round, whether another bidder has bid, R-AUC-7).
 
 The last event of a game is the public `{ type: "gameFinished", reason, scores }`. `reason` is the
 same as `view.endReason` (`"supplyExhausted"` or `"deadEconomy"`, R-RULE-36). A game that finished
 under a build from before R-RULE-36 was decided keeps its stored event, which has no `reason`;
 such a game always ended by the supply.
+
+A game saved by a build from before who has bid was sealed (R-AUC-7, 2026-11-18) reopens with its
+events as they were stored: the sealed bids it already had keep their public `decisionResolved`,
+`bidPlaced` / `runoffBidPlaced` and `loanTaken` events, and its `bidsRevealed` / `runoffRevealed`
+events have no `loans`. Every seat sees those public events, so its own sequence counts them;
+everything resolved after the reopen follows the current rules. Replay accepts exactly these two
+differences and refuses any other.
 
 ### `GET /api/events?after=<seq>&waitMs=<0..25000>`
 
@@ -193,6 +214,9 @@ it open. It ends when the server shuts down; reconnect with `after=<last id>`.
 
 - Every agent-owned decision gets `deadline = opened + agentMs`. Human-owned decisions get none
   unless `humanMs` is set (R-PROTO-3).
+- Deadlines that have passed at the same moment fire together: the server resolves all of them,
+  then wakes the long-polls and streams once (the bids of a delivery round share one deadline, and
+  separate wake-ups would show a seat that another bid was still open, R-AUC-7).
 - When a deadline passes, the server resolves the decision itself with the engine's
   `defaultChoice`, recorded `by: "timeout"` (R-PROTO-4, R-AUC-2..4, R-PROTO-8): a missed turn move
   is a pass (the turn ends), a missed bid or runoff bid is $0 with no loan, a missed seller
@@ -211,9 +235,11 @@ it open. It ends when the server shuts down; reconnect with `after=<last id>`.
 
 - Another seat's cash, scoring card, unrevealed bid or runoff bid, escrow, or open-decision
   deadline; the stored resolution of another seat's decision; another seat's rejection reasons.
-- Whether a bid or runoff bid was resolved by timeout, to anyone but its owner (R-AUC-7). Note:
-  all bids of an auction share one deadline, so the time at which the round closes is observable;
-  see "Known limits".
+- Whether a bid or runoff bid was resolved by timeout, to anyone but its owner (R-AUC-7).
+- While a round is open, any sign of whether a given seat has bid in it (owner decision
+  2026-11-18): no response, event, `seq`, wake-up or stream byte changes when another seat bids or
+  times out. What a seat can infer from the round itself (it is still open, or it closed) is not
+  hidden; see "Known limits".
 - The seed and the PRNG state, in any response, event, or log line, during or after the game
   (obligation 16). Tokens, in any response or log line.
 - The resolution log (it holds sealed bids) — it is internal to the server.
@@ -228,8 +254,25 @@ malformed paths).
 
 ## Known limits
 
-- **Timing side channel.** A missed deadline resolves at the deadline, so an observer of commit
-  times (`at`, or when its long-poll wakes) can guess that a bid timed out. This only matters
-  while the round stays open after the timeout, which needs a bidder without a deadline (the
-  human); the amounts and the `by` stay hidden.
+- **What a bidder can infer from the round itself.** A round closes in the transaction that
+  resolves its last bid (R-AUC-8), and the close is public. So:
+  - a bidder whose own bid did not close the round knows that at least one other bidder of the
+    round has not bid yet. With two bidders in the round (every 3-player auction, and most runoffs)
+    that names the other bidder: it has not bid, for as long as the round stays open;
+  - a bidder whose own bid closes the round learns that it was the last (its `accepted` reply's
+    seq already includes the reveal);
+  - beyond that, nothing: which of several other bidders are still deciding, and in what order the
+    others bid, are never shown.
+  The seller, and in a runoff the bidders not in it, learn nothing at all until the close. Hiding
+  this from the bidders would need rounds that close only at a fixed time, which is a different
+  rule; the owner's decision is implemented within close-on-the-last-bid.
+- **The closing moment.** If a round closes exactly at the shared agent deadline, an observer can
+  guess that the last bid timed out ($0, R-AUC-2). The amounts are revealed at that moment anyway;
+  the `by` stays hidden, and a timed-out bid is otherwise indistinguishable from a $0 bid.
+- **Timing side channels (not modelled).** Response times can vary while another seat's bid is
+  being written (requests wait for the one writer), and a human with a longer deadline than the
+  agents makes the round's close time say more about the human's bid. Neither carries an amount.
+- The server's log lines and its database are the operator's (the launcher keeps them in the
+  0700 data directory): the database holds every sealed bid, and debug log lines name decisions
+  as they resolve. They are not served to any seat.
 - One game per server process.

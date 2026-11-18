@@ -54,6 +54,21 @@ describe("event log text", () => {
     expect(seen.has("deliverySettled")).toBe(true);
   });
 
+  it("names the loans taken with a sealed bid once the bids are revealed (R-AUC-7)", () => {
+    const e: GameEvent = {
+      type: "bidsRevealed",
+      seller: 2,
+      bids: [
+        { player: 0, amount: 4, loans: 0 },
+        { player: 1, amount: 25, loans: 2 },
+      ],
+      visibility: { to: "all" },
+    };
+    expect(describeEvent(e, nameOf, 0)?.text).toBe(
+      "Bids revealed: you $4, Marlow $25 with 2 loans.",
+    );
+  });
+
   it("says why the game ended", () => {
     const scores = { players: [], ranking: [], winners: [] };
     const finished = (reason: "supplyExhausted" | "deadEconomy") =>

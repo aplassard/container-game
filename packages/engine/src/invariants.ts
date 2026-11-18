@@ -241,6 +241,8 @@ function checkNonNegative(state: GameState, fail: Fail): void {
     number(`delivery bidder ${b.player} escrow`, b.escrow);
     if (b.bid !== null) number(`delivery bidder ${b.player} bid`, b.bid);
     if (b.runoffBid !== null) number(`delivery bidder ${b.player} runoff bid`, b.runoffBid);
+    number(`delivery bidder ${b.player} bid loans`, b.bidLoans);
+    number(`delivery bidder ${b.player} runoff loans`, b.runoffLoans);
   }
 }
 
@@ -409,6 +411,12 @@ function checkDelivery(state: GameState, fail: Fail): void {
     }
     if (b.runoffBid !== null && !delivery.runoffBidders.includes(b.player)) {
       fail("deliveryAuction", `bidder ${b.player} has a runoff bid but was not in the runoff`);
+    }
+    if (b.runoffDecision !== null && !delivery.runoffBidders.includes(b.player)) {
+      fail("deliveryAuction", `bidder ${b.player} has a runoff decision but is not in the runoff`);
+    }
+    if ((b.bid === null && b.bidLoans !== 0) || (b.runoffBid === null && b.runoffLoans !== 0)) {
+      fail("deliveryAuction", `bidder ${b.player} has loans recorded for a bid not yet placed`);
     }
   }
 
@@ -650,15 +658,22 @@ function checkDeliveryDecisions(state: GameState, fail: Fail): void {
   }
   let expected: string[];
   if (delivery.phase === "bidding") {
-    expected = delivery.bidders.filter((b) => b.bid === null).map((b) => `deliveryBid:${b.player}`);
+    expected = delivery.bidders
+      .filter((b) => b.bid === null)
+      .map((b) => `deliveryBid:${b.player}:${b.bidDecision}`);
   } else if (delivery.phase === "runoff") {
     expected = delivery.bidders
       .filter((b) => delivery.runoffBidders.includes(b.player) && b.runoffBid === null)
-      .map((b) => `runoffBid:${b.player}`);
+      .map((b) => `runoffBid:${b.player}:${b.runoffDecision}`);
   } else {
     expected = [`sellerDecision:${delivery.seller}`];
   }
-  const actual = state.openDecisions.map((d) => `${d.kind}:${d.player}`);
+  // A bidder's recorded decision id is its open decision's id (the views list it, R-AUC-7).
+  const actual = state.openDecisions.map((d) =>
+    d.kind === "deliveryBid" || d.kind === "runoffBid"
+      ? `${d.kind}:${d.player}:${d.id}`
+      : `${d.kind}:${d.player}`,
+  );
   if ([...actual].sort().join() !== [...expected].sort().join()) {
     fail(
       "decisions",

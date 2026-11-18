@@ -17,6 +17,12 @@
 //
 // Secrets: the seed lives only in the meta table; tokens only as SHA-256 hashes. No method returns
 // the seed, the PRNG state, another seat's secrets, or a stored resolution to anyone but its owner.
+//
+// Sequence numbers: the event log has a global seq, but a seat is only ever shown its own sequence
+// (1, 2, 3, ... over the events it may see, without gaps). A global number would let a seat count
+// the events it cannot see: during a sealed round, that would tell it that another bidder has bid
+// (R-AUC-7). With per-seat numbers, an event private to another seat changes nothing a seat can
+// observe: not its seq, its events, its long-polls or its stream.
 
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, renameSync, rmSync } from "node:fs";
@@ -158,12 +164,18 @@ export class GameServer {
   private state: GameState;
   private lastSeq: number;
   private resolutionCount: number;
-  /** Per seat: the seq of the last event that seat may see. */
-  private readonly highWater: number[];
+  /**
+   * Per seat: the global seqs of the events that seat may see, in order. A seat's own sequence
+   * number for an event is its position here plus one; its high-water mark is the length.
+   */
+  private readonly visible: number[][];
   /** Open decision id → deadline (epoch ms) or null. */
   private readonly deadlines = new Map<number, number | null>();
   private readonly timers = new Map<number, Timer>();
   private readonly listeners = new Map<PlayerId, Set<() => void>>();
+  /** Seats with visible events not yet woken for, and the depth of `batch`. */
+  private readonly pendingWake = new Set<PlayerId>();
+  private batching = 0;
   private readonly stmts: Statements;
   private busy = false;
   /** Consecutive failed timeout attempts per decision. */
@@ -210,10 +222,22 @@ export class GameServer {
         "SELECT n, decision_id, choice_json, resolved_by, at FROM resolutions WHERE n > ? ORDER BY n",
       ),
     };
-    const hw = db.prepare(
-      "SELECT coalesce(max(seq), 0) AS seq FROM events WHERE audience IS NULL OR audience = ?",
-    );
-    this.highWater = seats.map((s) => int(hw.get(s.seat) ?? {}, "seq"));
+    this.visible = seats.map(() => []);
+    for (const r of db.prepare("SELECT seq, audience FROM events ORDER BY seq").all()) {
+      this.see(int(r, "seq"), intOrNull(r, "audience"));
+    }
+  }
+
+  /** Records that global event `seq` is visible to its audience (every seat if null). */
+  private see(seq: number, audience: PlayerId | null): void {
+    for (const s of this.seats) {
+      if (audience === null || audience === s.seat) this.visible[s.seat]?.push(seq);
+    }
+  }
+
+  /** `seat`'s high-water mark: its own sequence number of the last event it may see (0: none). */
+  private highWater(seat: PlayerId): number {
+    return this.visible[seat]?.length ?? 0;
   }
 
   // ---------------------------------------------------------------------------------------------
@@ -391,6 +415,56 @@ export class GameServer {
       this.arm(id, at);
       return;
     }
+    this.batch(() => {
+      this.fireTimeout(id);
+      // Every other deadline that has passed fires in the same batch, and the seats are woken
+      // once, after all of them. The bids of a delivery round share one deadline: were each
+      // timeout its own wake-up, a seat whose own bid timed out could tell from being woken
+      // twice that another bidder was still open at the deadline, i.e. that it timed out too
+      // (R-AUC-7). Decisions whose timeout failed wait for their own retry timer.
+      const tried = new Set([id]);
+      for (;;) {
+        const next = this.dueDeadline(tried);
+        if (next === null || this.closed || this.broken) break;
+        tried.add(next);
+        this.timers.get(next)?.cancel();
+        this.timers.delete(next);
+        this.fireTimeout(next);
+      }
+    });
+  }
+
+  /** The open decision whose deadline passed first (then the lowest id), not in `skip`. */
+  private dueDeadline(skip: ReadonlySet<number>): number | null {
+    const now = this.clock.now();
+    let best: { id: number; at: number } | null = null;
+    for (const [id, at] of this.deadlines) {
+      if (at === null || at > now || skip.has(id) || this.timeoutFailures.has(id)) continue;
+      if (!best || at < best.at || (at === best.at && id < best.id)) best = { id, at };
+    }
+    return best?.id ?? null;
+  }
+
+  /** Runs `body`, holding back the seats' wake-ups until it is done. */
+  private batch(body: () => void): void {
+    this.batching += 1;
+    try {
+      body();
+    } finally {
+      this.batching -= 1;
+      if (this.batching === 0) this.wake();
+    }
+  }
+
+  /** Wakes the seats with new visible events since the last wake-up. */
+  private wake(): void {
+    const seats = [...this.pendingWake];
+    this.pendingWake.clear();
+    for (const seat of seats) this.notify(seat);
+  }
+
+  /** One deadline timeout, retried with backoff if it fails. */
+  private fireTimeout(id: number): void {
     try {
       this.timeout(id);
       this.timeoutFailures.delete(id);
@@ -474,7 +548,7 @@ export class GameServer {
       if (!verdict.ok) return { status: "rejected", reason: verdict.reason };
       // 4. Apply.
       this.apply(this.openDecision(decisionId), plain.value as Choice, "player");
-      return { status: "accepted", seq: this.highWater[seat] ?? 0 };
+      return { status: "accepted", seq: this.highWater(seat) };
     });
   }
 
@@ -566,11 +640,10 @@ export class GameServer {
     this.lastSeq = firstSeq + result.events.length - 1;
     const woke: PlayerId[] = [];
     result.events.forEach((event, i) => {
+      const audience = audienceOf(event);
+      this.see(firstSeq + i, audience);
       for (const s of this.seats) {
-        if (audienceOf(event) === null || audienceOf(event) === s.seat) {
-          if (!woke.includes(s.seat)) woke.push(s.seat);
-          this.highWater[s.seat] = firstSeq + i;
-        }
+        if ((audience === null || audience === s.seat) && !woke.includes(s.seat)) woke.push(s.seat);
       }
     });
     this.deadlines.delete(decision.id);
@@ -584,7 +657,8 @@ export class GameServer {
     if (this.state.phase === "finished" && before.phase !== "finished") {
       this.log.info("game finished", { gameId: this.gameId, resolutions: n });
     }
-    for (const seat of woke) this.notify(seat);
+    for (const seat of woke) this.pendingWake.add(seat);
+    if (this.batching === 0) this.wake();
   }
 
   // ---------------------------------------------------------------------------------------------
@@ -601,7 +675,7 @@ export class GameServer {
       gameId: this.gameId,
       you: seat,
       seats: this.seatList(),
-      seq: this.highWater[seat] ?? 0,
+      seq: this.highWater(seat),
       phase: view.phase,
       view,
       decisions,
@@ -610,26 +684,32 @@ export class GameServer {
     return out;
   }
 
-  /** The events `seat` may see with seq > `after`, at most one page (`GET /api/events`). */
+  /**
+   * The events `seat` may see after its own sequence number `after`, at most one page
+   * (`GET /api/events`). Each is numbered in the seat's own sequence.
+   */
   eventsFor(seat: PlayerId, after: number, limit = EVENTS_PAGE_SIZE): EventsPage {
     this.usable();
     this.seatIndex(seat);
     if (!Number.isSafeInteger(after) || after < 0) {
       throw new RangeError("after must be a non-negative integer");
     }
-    const from = after;
+    const seen = this.visible[seat] ?? [];
+    if (after >= seen.length) return { events: [], seq: seen.length, more: false };
+    // The global seq of the seat's event number `after` (0 before its first one).
+    const from = after === 0 ? 0 : (seen[after - 1] ?? 0);
     const size = Math.max(1, Math.min(EVENTS_PAGE_SIZE, Math.floor(limit)));
     const rows = this.stmts.eventsAfter.all(from, seat, size + 1);
     const more = rows.length > size;
     const events = rows.slice(0, size).map(
-      (r): ServedEvent => ({
-        seq: int(r, "seq"),
+      (r, i): ServedEvent => ({
+        seq: after + i + 1,
         at: new Date(int(r, "at")).toISOString(),
         ...(JSON.parse(text(r, "json")) as GameEvent),
       }),
     );
     const last = events.at(-1);
-    return { events, seq: last ? last.seq : (this.highWater[seat] ?? 0), more };
+    return { events, seq: last ? last.seq : seen.length, more };
   }
 
   /**
@@ -934,9 +1014,54 @@ function errorName(error: unknown): string {
  */
 export function matchesStoredEvent(storedJson: string, event: GameEvent): boolean {
   if (storedJson === JSON.stringify(event)) return true;
+  // Builds before the owner's decision of 2026-11-18 (R-AUC-7) revealed a round's bids without
+  // the loans taken with them (those loans were public `loanTaken` events at once).
+  if (event.type === "bidsRevealed") {
+    const bids = event.bids.map(({ loans: _, ...bid }) => bid);
+    return storedJson === JSON.stringify({ ...event, bids });
+  }
+  if (event.type === "runoffRevealed") {
+    const bids = event.bids.map(({ loans: _, ...bid }) => bid);
+    return storedJson === JSON.stringify({ ...event, bids });
+  }
   if (event.type !== "gameFinished" || event.reason !== "supplyExhausted") return false;
   const { reason: _, ...withoutReason } = event;
   return storedJson === JSON.stringify(withoutReason);
+}
+
+/** The sealed-bid events that builds before 2026-11-18 made public (R-AUC-7). */
+const ONCE_PUBLIC: ReadonlySet<GameEvent["type"]> = new Set([
+  "decisionResolved",
+  "bidPlaced",
+  "runoffBidPlaced",
+  "loanTaken",
+]);
+
+/**
+ * Whether a persisted event row (its audience and JSON) is the replayed `event`, emitted by the
+ * resolution of a decision of kind `kind`: `matchesStoredEvent` with the same audience, with one
+ * more exception. Builds before the owner's decision of 2026-11-18 (R-AUC-7) made the events of
+ * a sealed bid public; now they are private to the bidder. So a stored public event matches a
+ * replayed event private to bidder p only when the resolution is a `deliveryBid` or `runoffBid`
+ * decision, the event is that decision's `decisionResolved`, its `bidPlaced` (initial round) or
+ * `runoffBidPlaced` (runoff), or a non-forced `loanTaken`, all about p, and the JSON is
+ * otherwise identical. Such old events stay public when served: they were public already.
+ */
+export function matchesStoredRow(
+  stored: { audience: PlayerId | null; json: string },
+  event: GameEvent,
+  kind: DecisionKind,
+): boolean {
+  if (stored.audience === audienceOf(event)) return matchesStoredEvent(stored.json, event);
+  if (stored.audience !== null || event.visibility.to !== "player") return false;
+  const bidder = event.visibility.player;
+  const sealedKind =
+    (kind === "deliveryBid" && event.type !== "runoffBidPlaced") ||
+    (kind === "runoffBid" && event.type !== "bidPlaced");
+  if (!sealedKind || !ONCE_PUBLIC.has(event.type)) return false;
+  if (!("player" in event) || event.player !== bidder) return false;
+  if (event.type === "loanTaken" && event.forced) return false;
+  return stored.json === JSON.stringify({ ...event, visibility: { to: "all" } });
 }
 
 /**
@@ -983,6 +1108,7 @@ function replay(
     ) {
       fail(`decision ${id} does not match its resolution`);
     }
+    const kind = state.openDecisions.find((d) => d.id === id)?.kind ?? "turn";
     let result: ReturnType<typeof resolve>;
     try {
       result = resolve(state, id, choice);
@@ -995,8 +1121,11 @@ function replay(
         !stored ||
         int(stored, "seq") !== e + 1 ||
         int(stored, "resolution") !== n ||
-        intOrNull(stored, "audience") !== audienceOf(event) ||
-        !matchesStoredEvent(text(stored, "json"), event)
+        !matchesStoredRow(
+          { audience: intOrNull(stored, "audience"), json: text(stored, "json") },
+          event,
+          kind,
+        )
       ) {
         fail(`event ${e + 1} differs from the replay`);
       }

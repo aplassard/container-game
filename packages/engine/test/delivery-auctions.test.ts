@@ -147,10 +147,16 @@ describe("Sail to Container Island (pg. 11, 15)", () => {
     expect(after.delivery).toEqual({
       seller: 0,
       phase: "bidding",
-      bidders: [
-        { player: 1, bid: null, runoffBid: null, escrow: 0 },
-        { player: 2, bid: null, runoffBid: null, escrow: 0 },
-      ],
+      bidders: after.openDecisions.map((d) => ({
+        player: d.player,
+        bidDecision: d.id,
+        bid: null,
+        bidLoans: 0,
+        runoffDecision: null,
+        runoffBid: null,
+        runoffLoans: 0,
+        escrow: 0,
+      })),
       runoffBidders: [],
       finalists: [],
     });
@@ -217,9 +223,19 @@ describe("sealed bids (pg. 15, R-AUC-1, R-AUC-6)", () => {
   it("moves an accepted bid from hand to escrow at once and tells only the bidder the amount", () => {
     const { state, events } = bid(sailed(atOcean()), 1, 7);
     expect(player(state, 1).cash).toBe(13);
-    expect(auction(state).bidders[0]).toEqual({ player: 1, bid: 7, runoffBid: null, escrow: 7 });
+    expect(auction(state).bidders[0]).toMatchObject({
+      player: 1,
+      bid: 7,
+      bidLoans: 0,
+      runoffBid: null,
+      escrow: 7,
+    });
+    // Every event is the bidder's own: the others cannot tell it has bid (R-AUC-7).
+    expect(events.every((e) => e.visibility.to === "player" && e.visibility.player === 1)).toBe(
+      true,
+    );
     expect(events.slice(1)).toEqual([
-      { type: "bidPlaced", player: 1, visibility: { to: "all" } },
+      { type: "bidPlaced", player: 1, visibility: { to: "player", player: 1 } },
       {
         type: "bidEscrowed",
         player: 1,
@@ -237,7 +253,12 @@ describe("sealed bids (pg. 15, R-AUC-1, R-AUC-6)", () => {
 
   it("accepts a $0 bid (R-RULE-5a)", () => {
     const { state } = bid(sailed(atOcean()), 2, 0);
-    expect(auction(state).bidders[1]).toEqual({ player: 2, bid: 0, runoffBid: null, escrow: 0 });
+    expect(auction(state).bidders[1]).toMatchObject({
+      player: 2,
+      bid: 0,
+      runoffBid: null,
+      escrow: 0,
+    });
   });
 
   it("rejects a bid above the cash in hand, taking no loan", () => {
@@ -269,14 +290,15 @@ describe("sealed bids (pg. 15, R-AUC-1, R-AUC-6)", () => {
       "bidPlaced",
       "bidEscrowed",
     ]);
-    // The loan card is public; the bid is not.
+    // The loan is the bidder's own until the round closes: it would show that it has bid.
     expect(events[1]).toEqual({
       type: "loanTaken",
       player: 1,
       count: 1,
       forced: false,
-      visibility: { to: "all" },
+      visibility: { to: "player", player: 1 },
     });
+    expect(auction(state).bidders[0]?.bidLoans).toBe(1);
     expect(sealedRoundLeaks(events, 1)).toEqual([]);
     const two = bid(sailed(atOcean()), 2, 40, 2).state;
     expect(player(two, 2)).toMatchObject({ cash: 0, loans: 2 });
@@ -360,8 +382,8 @@ describe("reveal and winner (pg. 15-16, R-AUC-8)", () => {
       type: "bidsRevealed",
       seller: 0,
       bids: [
-        { player: 1, amount: 7 },
-        { player: 2, amount: 4 },
+        { player: 1, amount: 7, loans: 0 },
+        { player: 2, amount: 4, loans: 0 },
       ],
       visibility: { to: "all" },
     });
@@ -446,10 +468,19 @@ describe("the runoff (pg. 16, R-RULE-5c)", () => {
       "runoff bid of $6 is more than the $5 in your hand",
     );
     const { state: after, events } = runoff(state, 1, 5);
-    expect(auction(after).bidders[0]).toEqual({ player: 1, bid: 15, runoffBid: 5, escrow: 20 });
+    expect(auction(after).bidders[0]).toMatchObject({
+      player: 1,
+      bid: 15,
+      runoffBid: 5,
+      runoffLoans: 0,
+      escrow: 20,
+    });
+    expect(auction(after).bidders.map((b) => b.runoffDecision)).toEqual(
+      state.openDecisions.map((d) => d.id),
+    );
     expect(player(after, 1).cash).toBe(0);
     expect(events.slice(1)).toEqual([
-      { type: "runoffBidPlaced", player: 1, visibility: { to: "all" } },
+      { type: "runoffBidPlaced", player: 1, visibility: { to: "player", player: 1 } },
       {
         type: "bidEscrowed",
         player: 1,
@@ -474,8 +505,8 @@ describe("the runoff (pg. 16, R-RULE-5c)", () => {
     ]);
     expect(events[4]).toMatchObject({
       bids: [
-        { player: 1, amount: 5, total: 20 },
-        { player: 2, amount: 12, total: 27 },
+        { player: 1, amount: 5, loans: 0, total: 20 },
+        { player: 2, amount: 12, loans: 1, total: 27 },
       ],
     });
     expect(auction(state)).toMatchObject({ phase: "sellerDecision", finalists: [2] });
@@ -1049,12 +1080,21 @@ describe("disclosure (R-AUC-7, R-RULE-13)", () => {
     state = record(runoff(state, 2, 4), 2);
     state = record(runoff(state, 1, 4, 1), 1);
     for (const [p, events] of steps) expect(sealedRoundLeaks(events, p)).toEqual([]);
-    // The scanner itself catches an amount in a public event and a private event to someone else.
+    // The scanner itself catches a public event (even one without an amount: it would show that
+    // the player has bid) and a private event to someone else.
     const [, first] = steps[0] ?? [0, []];
     const leaky = first.map((e) =>
-      e.type === "bidPlaced" ? { ...e, amount: 9 } : e,
+      e.type === "bidPlaced" ? { ...e, amount: 9, visibility: { to: "all" as const } } : e,
     ) as GameEvent[];
-    expect(sealedRoundLeaks(leaky, 1)).toEqual(["public bidPlaced carries event.amount = 9"]);
+    expect(sealedRoundLeaks(leaky, 1)).toEqual([
+      "public bidPlaced during a sealed round (event.amount = 9)",
+    ]);
+    const announced = first.map((e) =>
+      e.type === "decisionResolved" ? { ...e, visibility: { to: "all" as const } } : e,
+    );
+    expect(sealedRoundLeaks(announced, 1)).toEqual([
+      "public decisionResolved during a sealed round",
+    ]);
     const misdirected = first.map((e) =>
       e.type === "bidEscrowed" ? { ...e, visibility: { to: "player" as const, player: 2 } } : e,
     );

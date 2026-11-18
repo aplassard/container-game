@@ -346,6 +346,7 @@ describe("per-seat visibility over the wire", () => {
         const d = bidder.decisions.find((x) => x.kind === "deliveryBid");
         assert(d, "a bid decision");
         const before = await Promise.all([0, 1, 2].map((s) => state(f, s)));
+        assert(bidders.length === 2, "two bidders: the first bid leaves the round open");
         const amount = Math.min(bidder.view.you.cash, 3);
         expect((await post(f, bidder.you, d.id, { kind: "deliveryBid", amount })).body.status).toBe(
           "accepted",
@@ -357,9 +358,13 @@ describe("per-seat visibility over the wire", () => {
           const escrow = events.filter((e) => e.type === "bidEscrowed");
           expect(escrow.length).toBe(s === bidder.you ? 1 : 0);
           if (s !== bidder.you) {
+            // Not even that it has bid (R-AUC-7): the other seats' state is byte for byte the
+            // same, their seq included, and they have no new event.
+            expect(events).toEqual([]);
             const after = await state(f, s);
+            expect(JSON.stringify(after)).toBe(JSON.stringify(before[s]));
             const view = after.view.delivery?.bidders.find((b) => b.player === bidder.you);
-            expect(view).toMatchObject({ hasBid: true, bid: null });
+            expect(view).toMatchObject({ hasBid: null, bid: null });
           }
         }
         return;

@@ -184,13 +184,14 @@ export class StubServer {
     }, this.options.autoplayDelayMs ?? 0);
   }
 
-  /** The seq of the last event `seat` can see (docs/API.md: never a global count). */
+  /** The events `seat` can see, numbered in its own sequence (docs/API.md: 1, 2, 3, ...). */
+  private seen(seat: number): (GameEvent & { seq: number; at: string })[] {
+    return this.events.filter((e) => visibleTo(e, seat)).map((e, i) => ({ ...e, seq: i + 1 }));
+  }
+
+  /** The seq of the last event `seat` can see, in its own sequence (never a global count). */
   private highWater(seat: number): number {
-    for (let i = this.events.length - 1; i >= 0; i--) {
-      const e = this.events[i];
-      if (e && visibleTo(e, seat)) return e.seq;
-    }
-    return 0;
+    return this.seen(seat).length;
   }
 
   private seatOf(req: IncomingMessage): number | null {
@@ -243,7 +244,7 @@ export class StubServer {
       const after = Number(url.searchParams.get("after") ?? 0);
       const waitMs = Math.min(25_000, Number(url.searchParams.get("waitMs") ?? 0));
       const visible = (): (GameEvent & { seq: number })[] =>
-        this.events.filter((e) => e.seq > after && visibleTo(e, seat));
+        this.seen(seat).filter((e) => e.seq > after);
       if (visible().length === 0 && waitMs > 0 && !this.stopped) {
         await new Promise<void>((done) => {
           const timer = setTimeout(done, waitMs);

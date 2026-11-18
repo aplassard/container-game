@@ -181,6 +181,50 @@ very definition under test. So a mutated default (`MissedBid == $1`) still
 satisfied it. It now states the literal `[amt |-> 0, loan |-> FALSE]`. The
 same review added `SellerTimeoutDefault` for the seller's timeout default.
 
+### DA-F8: views showed who had bid (design-level, owner decision 2026-11-18)
+
+The owner decided that whether a bidder has bid is sealed too until its
+round closes (R-AUC-7). The view had only modelled amounts: its comment
+said "whether others have bid is public". I added to the view what the
+implementation shows (whether each other bidder has resolved its bid and
+runoff-bid decisions, every party's loan count, and the decisions the
+viewer waits for) and a new history `seen` of the part of each view about
+the other parties, recorded at each commit while a round is open (ground
+truth, like `roundOpen`). The new invariant `SealedStatus` (now a conjunct
+of `SealedBids`) requires every view a party gets during one round to show
+it the same about the others.
+
+With the status shown as before (public at once), `SealedBids` violated,
+2 states: (2) bidder 2's bid decision times out; the seller's and bidder
+3's views now show bidder 2 as having bid, and decision 1 is gone from
+the decisions they wait for, while bidder 3's decision is still open.
+Fix: another bidder's status is hidden (`HIDDEN`) until the phase moves
+past its round, and its decision of the round stays among the decisions
+the viewer waits for, resolved or not.
+
+### DA-F9: a loan taken with a bid showed that the bidder had bid (design-level, derived ruling)
+
+With DA-F8 fixed and loans still public at once (the old R-AUC-7 ruling),
+`SealedBids` violated, 3 states: (2)-(3) bidder 2 submits a $0 bid with a
+loan, which is accepted; the seller's and bidder 3's views show bidder 2's
+loan count go from 0 to 1 while bidder 3's decision is still open. Fix: a
+loan taken with a sealed bid or runoff bid is left out of the bidder's
+loan count in the others' views until its round closes; the reveal makes
+it public (in the implementation, the reveal event carries the loans).
+
+With both fixes, every property passes: 143,668 distinct states (3
+players) and 35,630 (4 players), the same as before the change, since
+`seen` is a function of the path while the invariant holds.
+
+What the spec does not show: event-log counts, sequence numbers and the
+timing of wake-ups. The specs have no event log (obligation 8). These are
+checked by the server's non-interference property test
+(`packages/server/test/sealed.test.ts`), which found one more leak of
+that kind: simultaneous deadline timeouts woke a seat once per timeout, so
+a seat whose own bid timed out could tell that another bid was still
+open at the deadline. The server now fires all due deadlines in one batch
+and wakes the seats once.
+
 ## BankAuction
 
 ### BA-F1: interest paid into the lot holding the token (implementation obligation)
@@ -267,6 +311,10 @@ name differ from the first round.
 | DA-10 | DeliveryAuction | buyout puts the containers nowhere | ContainersConserved | ContainersConserved | 6 |
 | DA-11 | DeliveryAuction | no fairness on the timer | AuctionResolves | temporal properties violated | 8 |
 | DA-12 | DeliveryAuction | missed seller decision picks the last tied bidder | SellerTimeoutDefault | SellerTimeoutDefault | 6 |
+| DA-13 | DeliveryAuction | views show whether others have bid during the bid phase (DA-F8) | SealedBids (SealedStatus) | SealedBids | 2 |
+| DA-14 | DeliveryAuction | a loan taken with a bid is shown at once (DA-F9) | SealedBids (SealedStatus) | SealedBids | 3 |
+| DA-15 | DeliveryAuction (4p) | waited-for decisions drop a bidder once it has bid | SealedBids (SealedStatus) | SealedBids | 2 |
+| DA-16 | DeliveryAuction (4p) | views show whether others have made their runoff bid | SealedBids (SealedStatus) | SealedBids | 5 |
 | BA-1 | BankAuction | outbid cash not returned | MoneyConserved | MoneyConserved | 12 |
 | BA-2 | BankAuction | outbid containers not returned | ContainersConserved | ContainersConserved | 12 |
 | BA-3 | BankAuction | outbid player's reserve tokens kept | ReserveTokensMatchTile | ReserveTokensMatchTile | 9 |

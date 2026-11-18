@@ -45,7 +45,10 @@ export interface StateSnapshot {
   scores?: Scores;
 }
 
-/** An event as served: the engine event plus its global sequence number and timestamp. */
+/**
+ * An event as served: the engine event plus its sequence number in this seat's own sequence
+ * (1, 2, 3, ... over the events it may see) and its timestamp.
+ */
 export type SeqEvent = GameEvent & { seq: number; at: string };
 
 /** `GET /api/events`. */

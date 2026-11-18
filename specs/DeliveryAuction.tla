@@ -27,7 +27,12 @@
 (* Privacy: `sent` records, for every server message (view or reply),     *)
 (* which other bidder's sealed amounts it disclosed, to whom, and whether *)
 (* a decision of that bidding round was still open at the time (ground    *)
-(* truth, not the spec's own `phase` variable).                            *)
+(* truth, not the spec's own `phase` variable). `seen` records, for every *)
+(* view sent while a round is open, the part of it about the other        *)
+(* parties, so that `SealedStatus` can require it to stay the same for    *)
+(* the whole round: nobody, the seller included, learns whether (or with  *)
+(* what loans) another bidder has bid before the round closes (R-AUC-7,   *)
+(* owner decision 2026-11-18).                                            *)
 (***************************************************************************)
 EXTENDS Naturals, Integers, FiniteSets, Sequences
 
@@ -81,12 +86,14 @@ VARIABLES
   outcome,  \* settlement record [mode, winner, price]; NONE until settled
   net,      \* history of submissions [from, id, choice]
   sends,    \* submissions sent so far (adversary budget)
-  sent      \* disclosures [to, about, kind, roundOpen]: `to` was shown bidder
+  sent,     \* disclosures [to, about, kind, roundOpen]: `to` was shown bidder
             \* `about`'s `kind` ("bid" or "runoff") amount while some
             \* decision of that kind was (roundOpen) or was not still open
+  seen      \* views sent while a round was open: [to, round, others], where
+            \* `others` is the part of `to`'s view about the other parties
 
 state == <<phase, dec, hand, held, loans, bid, extra, supply, bank, ship, scoring, outcome>>
-vars  == <<state, net, sends, sent>>
+vars  == <<state, net, sends, sent, seen>>
 
 -----------------------------------------------------------------------------
 RECURSIVE Sum(_, _)
@@ -102,13 +109,51 @@ IsOpen(d)   == d \in 1..Len(dec) /\ dec[d].res = NoRes
 \* that kind is still open (independent of the spec's `phase` variable).
 RoundOpen(kind) == \E d \in 1..Len(dec) : IsOpen(d) /\ dec[d].kind = kind
 LoanCash(c) == IF c.loan THEN LoanAmount ELSE 0
+\* The open round, by ground truth: "bid", "runoff" or "none".
+Round == IF RoundOpen("bid") THEN "bid" ELSE IF RoundOpen("runoff") THEN "runoff" ELSE "none"
+
+\* Whether b has resolved its decision of `kind`, and whether it has one.
+HasDecision(b, kind) == \E d \in 1..Len(dec) : dec[d].player = b /\ dec[d].kind = kind
+Resolved(b, kind) ==
+  \E d \in 1..Len(dec) : dec[d].player = b /\ dec[d].kind = kind /\ dec[d].res # NoRes
+\* The phase's sealed decision kind, if it is a sealed round.
+PhaseKind == IF phase = "bid" THEN "bid" ELSE IF phase = "runoff" THEN "runoff" ELSE NONE
+
+\* Loans p took with its sealed choice in the round of the current phase:
+\* not shown to the others until that round has closed (DA-F9).
+SealedLoans(p) ==
+  Cardinality({d \in 1..Len(dec) : /\ dec[d].player = p /\ dec[d].kind = PhaseKind
+                                   /\ dec[d].res # NoRes /\ dec[d].res.choice.loan})
 
 (* Party q's private view: its own amounts always; another bidder's      *)
 (* initial bid once the bid phase has closed; its runoff bid once the    *)
-(* runoff has closed. (Whether others have bid is public; amounts not.)   *)
+(* runoff has closed. Whether another bidder has bid in a round is shown  *)
+(* only once that round has closed; until then its decision of the round *)
+(* stays among those q waits for (DA-F8), and the loans it took with the *)
+(* bid are left out of its loan count (DA-F9).                            *)
 View(q) ==
   [bids   |-> [b \in Bidders |-> IF b = q \/ phase # "bid" THEN bid[b] ELSE HIDDEN],
-   extras |-> [b \in Bidders |-> IF b = q \/ phase \in {"seller", "done"} THEN extra[b] ELSE HIDDEN]]
+   extras |-> [b \in Bidders |-> IF b = q \/ phase \in {"seller", "done"} THEN extra[b] ELSE HIDDEN],
+   hasBid |-> [b \in Bidders |-> IF b = q \/ phase # "bid" THEN Resolved(b, "bid") ELSE HIDDEN],
+   hasRunoffBid |-> [b \in Bidders |->
+                      IF b = q \/ phase # "runoff" \/ ~HasDecision(b, "runoff")
+                        THEN Resolved(b, "runoff") ELSE HIDDEN],
+   loans  |-> [p \in Players |-> IF p = q THEN loans[p] ELSE loans[p] - SealedLoans(p)],
+   waiting |-> {d \in 1..Len(dec) :
+                  dec[d].player # q /\ (IsOpen(d) \/ dec[d].kind = PhaseKind)}]
+
+\* The part of view v of party q about the other parties.
+Others(q, v) ==
+  [bids |-> [b \in Bidders \ {q} |-> v.bids[b]],
+   extras |-> [b \in Bidders \ {q} |-> v.extras[b]],
+   hasBid |-> [b \in Bidders \ {q} |-> v.hasBid[b]],
+   hasRunoffBid |-> [b \in Bidders \ {q} |-> v.hasRunoffBid[b]],
+   loans |-> [p \in Players \ {q} |-> v.loans[p]],
+   waiting |-> v.waiting]
+
+\* What every party is shown now about the others, while a round is open.
+Seen == IF Round = "none" THEN {}
+        ELSE {[to |-> q, round |-> Round, others |-> Others(q, View(q))] : q \in Players}
 
 Disclosed(q, v) ==
   {[to |-> q, about |-> b, kind |-> "bid", roundOpen |-> RoundOpen("bid")] :
@@ -137,6 +182,7 @@ TypeOK ==
   /\ net \subseteq [from : Players, id : Ids, choice : AllChoices]
   /\ sends \in 0..SendBudget
   /\ sent \subseteq [to : Players, about : Bidders, kind : {"bid", "runoff"}, roundOpen : BOOLEAN]
+  /\ \A f \in seen : f.to \in Players /\ f.round \in {"bid", "runoff"}
 
 Init ==
   /\ phase = "bid"
@@ -153,6 +199,7 @@ Init ==
   /\ outcome = NONE
   /\ net = {} /\ sends = 0
   /\ sent = Broadcast                \* the initial views
+  /\ seen = Seen
 
 -----------------------------------------------------------------------------
 (* Rules validation of choice c for open decision d.                      *)
@@ -249,7 +296,7 @@ Send(p, d, c) ==
        ELSE c = MissedBid
   /\ net' = net \cup {[from |-> p, id |-> d, choice |-> c]}
   /\ sends' = sends + 1
-  /\ UNCHANGED <<state, sent>>
+  /\ UNCHANGED <<state, sent, seen>>
 
 \* Disclosure made by echoing the stored resolution of d to party q.
 EchoDisclosure(q, d) ==
@@ -264,15 +311,16 @@ Receive(m) ==
   /\ m \in net
   /\ LET d == m.id IN
      CASE m.from # dec[d].player ->                \* Rejected (not yours)
-            UNCHANGED <<state, sent>>
+            UNCHANGED <<state, sent, seen>>
        [] ~IsOpen(d) ->                            \* reply with the stored resolution
             /\ sent' = sent \cup EchoDisclosure(m.from, d)
-            /\ UNCHANGED state
+            /\ UNCHANGED <<state, seen>>
        [] Legal(d, m.choice) ->                    \* Accepted: apply atomically
             /\ Resolve(d, [by |-> m.from, choice |-> m.choice])
             /\ sent' = sent \cup Broadcast'
+            /\ seen' = seen \cup Seen'
        [] OTHER ->                                 \* Rejected; decision stays open
-            UNCHANGED <<state, sent>>
+            UNCHANGED <<state, sent, seen>>
   /\ UNCHANGED <<net, sends>>
 
 \* The deadline passes: the server resolves d with the default. (Atomic
@@ -283,6 +331,7 @@ Timeout(d) ==
   /\ Resolve(d, [by |-> TIMEOUT,
                  choice |-> IF dec[d].kind = "seller" THEN SellerDefault ELSE MissedBid])
   /\ sent' = sent \cup Broadcast'
+  /\ seen' = seen \cup Seen'
   /\ UNCHANGED <<net, sends>>
 
 Done == phase = "done" /\ UNCHANGED vars
@@ -334,7 +383,16 @@ SellerTimeoutDefault ==
 
 \* No message discloses a bidder's sealed amount to anyone else while any
 \* decision of that round (initial bids, resp. runoff bids) is still open.
-SealedBids == \A f \in sent : ~f.roundOpen
+SealedAmounts == \A f \in sent : ~f.roundOpen
+
+\* Nor whether it has bid: while a round is open, every view a party is
+\* sent shows it the same about the others (their amounts, whether they
+\* have bid, their loans, the decisions it waits for), whatever, whenever
+\* and however (submitted or timed out) they bid in that round.
+SealedStatus ==
+  \A f, g \in seen : (f.to = g.to /\ f.round = g.round) => f.others = g.others
+
+SealedBids == SealedAmounts /\ SealedStatus
 
 \* Only the bidders tied for the highest initial bid get runoff decisions.
 RunoffOnlyTied ==

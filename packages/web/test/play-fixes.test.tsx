@@ -192,9 +192,10 @@ describe("sealed envelopes", () => {
       seller: 1,
       phase: "bidding",
       cargo: { ...emptyCounts(), red: 1 },
+      // As the engine serves it: another bidder's status is sealed (null), ours is shown.
       bidders: [0, 2].map((p) => ({
         player: p,
-        hasBid: p === 2,
+        hasBid: p === 0 ? false : null,
         bid: null,
         inRunoff: false,
         hasRunoffBid: false,
@@ -210,9 +211,38 @@ describe("sealed envelopes", () => {
     );
     const env2 = r.getByTestId("stage-envelope-2");
     expect(env2.textContent).not.toMatch(/\$0/);
-    expect(env2.getAttribute("aria-label")).toMatch(/sealed bid/);
-    expect(r.getByTestId("stage-envelope-0").getAttribute("aria-label")).toMatch(/no bid seen yet/);
+    // The other bidder is "in private": neither waiting nor sealed (R-AUC-7).
+    expect(env2.dataset.look).toBe("private");
+    expect(env2.className).not.toMatch(/env-sealed/);
+    expect(env2.getAttribute("aria-label")).toMatch(/in private until the reveal/);
+    const mine = r.getByTestId("stage-envelope-0");
+    expect(mine.dataset.look).toBe("waiting");
+    expect(mine.getAttribute("aria-label")).toMatch(/your bid is not sealed yet/);
     r.unmount();
+  });
+
+  it("show your own sealed bid, and the others the same whatever they did", async () => {
+    const { envelopeLook } = await import("../src/ui/AuctionStage.js");
+    const other = {
+      player: 2,
+      hasBid: null,
+      bid: null,
+      inRunoff: false,
+      hasRunoffBid: false,
+      runoffBid: null,
+    };
+    // Another bidder's envelope depends on nothing but the (sealed) view.
+    expect(envelopeLook(other, false, null)).toEqual({
+      look: "private",
+      label: "bidding in private until the reveal",
+      state: "in private",
+    });
+    const me = { ...other, player: 0, hasBid: true };
+    expect(envelopeLook(me, true, { bid: 7, runoffBid: null })).toMatchObject({
+      look: "sealed",
+      state: "yours: $7",
+    });
+    expect(envelopeLook({ ...other, bid: 3 }, false, null).look).toBe("open");
   });
 });
 
