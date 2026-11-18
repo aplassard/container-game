@@ -319,6 +319,7 @@ describe("viewFor: a finished game", () => {
   it("adds the final scores, which reveal every card and cash total, but no seed", () => {
     const state = fixture();
     state.phase = "finished";
+    state.turn.gameEndTriggered = true;
     state.openDecisions = [];
     player(state, 2).cash = 777_777;
     state.supply.cash -= 777_777 - 20;

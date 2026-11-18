@@ -49,6 +49,7 @@ import {
 function finished(players: PlayerCount = 3, cards?: ScoringCardId[]): GameState {
   const state = createGame({ players, length: "extended", seed: 5 });
   state.phase = "finished";
+  state.turn.gameEndTriggered = true;
   state.openDecisions = [];
   for (const p of state.players) {
     giveFactoryLots(state, p.id, factory());
@@ -425,6 +426,7 @@ describe("finalScores and the finished state", () => {
     expect(() => finalScores(playing)).toThrow(/only known once the game is finished.*playing/);
     const ending = finished();
     ending.phase = "ending";
+    ending.turn.gameEndTriggered = true;
     expect(() => finalScores(ending)).toThrow(/phase ending/);
   });
 

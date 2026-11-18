@@ -18,6 +18,7 @@
 // hands at a glance (R-RULE-13).
 
 import { emptyCounts } from "./counts.js";
+import { gameEndReason } from "./dead-economy.js";
 import { factoryStorageLimit, harborStorageLimit } from "./invariants.js";
 import {
   type BankPlacementMoves,
@@ -45,6 +46,7 @@ import type {
   DeliveryAuctionState,
   FactoryLots,
   GameConfig,
+  GameEndReason,
   GameEvent,
   GameState,
   HarborLots,
@@ -175,9 +177,10 @@ export type PlayerView =
   /**
    * Finished: the final scores reveal every scoring card and cash total (pg. 18). Scoring moves
    * nothing, so `players[i].scoringArea` still holds the discarded containers; show the discards
-   * from `scores.players[i].island.discard` (R-RULE-14).
+   * from `scores.players[i].island.discard` (R-RULE-14). `endReason` says why the game ended
+   * (pg. 18, R-RULE-36).
    */
-  | (PlayerViewBase & { phase: "finished"; scores: Scores });
+  | (PlayerViewBase & { phase: "finished"; endReason: GameEndReason; scores: Scores });
 
 function publicPlayer(p: PlayerState, sealedLoans: number): PublicPlayer {
   return {
@@ -309,7 +312,14 @@ export function viewFor(state: GameState, player: PlayerId): PlayerView {
       .map((d) => ownDecision(state, d)),
     waitingFor: waitingFor(state, player),
   };
-  if (state.phase === "finished") return { ...base, phase: "finished", scores: finalScores(state) };
+  if (state.phase === "finished") {
+    return {
+      ...base,
+      phase: "finished",
+      endReason: gameEndReason(state),
+      scores: finalScores(state),
+    };
+  }
   return { ...base, phase: state.phase };
 }
 

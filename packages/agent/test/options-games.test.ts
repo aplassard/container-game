@@ -162,12 +162,13 @@ describe("options layer over whole games", () => {
       expect(checked).toBeGreaterThan(100);
     });
   }
-  // Debt-heavy games: they reach forced loans, defaults and seizure decisions (and may end in the
-  // engine's dead economy, R-RULE-36, so they are not required to finish).
+  // Debt-heavy games: they reach forced loans, defaults and seizure decisions, and finish like
+  // any other (a dead economy ends the game too, R-RULE-36).
   for (let seed = 101; seed <= 106; seed++) {
     const players = counts[seed % 3] ?? 3;
-    it(`borrower game seed ${seed}, ${players} players: every option is legal`, () => {
-      const { checked } = playGame(seed, players, "short", 1_500, true);
+    it(`borrower game seed ${seed}, ${players} players: every option is legal and the game finishes`, () => {
+      const { state, steps, checked } = playGame(seed, players, "short", 20_000, true);
+      expect(state.phase, `after ${steps} steps`).toBe("finished");
       expect(checked).toBeGreaterThan(100);
     });
   }

@@ -17,6 +17,7 @@
 // Loans: every player sometimes borrows (as a free action or attached to a payment) and repays.
 // Some players are "borrowers" (see `isBorrower`): they borrow to the limit, spend everything and
 // never repay, so random games reach forced loans, defaults, seizures and forgiven interest.
+// In the `loans: false` mode nobody borrows, except to break a stall (see `stalled`).
 
 import {
   type BankPlacementChoice,
@@ -57,6 +58,8 @@ import {
   seedPrng,
   seizureMoves,
   sellerMoves,
+  sumCounts,
+  sumLots,
   type TileContainers,
   type TurnChoice,
   type TurnMoves,
@@ -67,7 +70,7 @@ const COLOR_ORDER: readonly Color[] = ["red", "yellow", "green", "blue", "white"
 /**
  * A mutable PRNG cursor over the engine's pure mulberry32. `loans: false` makes the random player
  * never borrow (for tests about the game end, which without delivery income a loan economy
- * rarely reaches).
+ * rarely reaches), except in a stall (see `stalled`).
  */
 export class Rng {
   private state: PrngState;
@@ -190,6 +193,28 @@ export interface Seat {
   me: Pick<PlayerState, "factoryLots" | "harborLots" | "ship">;
   borrower: boolean;
   gameEndTriggered: boolean;
+  /** See `stalled`; a view-driven player cannot tell (other hands are hidden), so leaves it out. */
+  stalled?: boolean;
+}
+
+/**
+ * Every hand is empty and no container is on any board outside the scoring areas, with no auction
+ * active. If every player were at the loan limit that would be the engine's dead economy, which
+ * ends the game (R-RULE-36); below the limit a player can still borrow, produce and restart the
+ * economy. The `loans: false` mode borrows only here, so its games cannot stall forever.
+ */
+export function stalled(state: GameState): boolean {
+  return (
+    state.phase === "playing" &&
+    state.delivery === null &&
+    state.bank.auctions.length === 0 &&
+    state.players.every(
+      (p) =>
+        p.cash === 0 &&
+        sumLots(p.factoryLots) + sumLots(p.harborLots) === 0 &&
+        sumCounts(p.ship.cargo) + sumCounts(p.holdingArea) === 0,
+    )
+  );
 }
 
 function seatOf(state: GameState, player: number): Seat {
@@ -199,6 +224,7 @@ function seatOf(state: GameState, player: number): Seat {
     me,
     borrower: isBorrower(state, player),
     gameEndTriggered: state.turn.gameEndTriggered,
+    stalled: stalled(state),
   };
 }
 
@@ -222,7 +248,9 @@ function candidates(seat: Seat, moves: TurnMoves, rng: Rng): Candidate[] {
     borrower ? 40 : sellers.some(withinCash) ? weight : lend(2);
   if (moves.takeLoan) {
     const { max } = moves.takeLoan;
-    list.push([borrower ? 30 : lend(1), () => ({ kind: "takeLoan", count: rng.int(max) + 1 })]);
+    // In a stall even the `loans: false` mode borrows: nothing else can restart the economy.
+    const weight = seat.stalled && !rng.loans ? 100 : borrower ? 30 : lend(1);
+    list.push([weight, () => ({ kind: "takeLoan", count: rng.int(max) + 1 })]);
   }
   if (moves.repayLoan && !borrower) {
     const { max } = moves.repayLoan;

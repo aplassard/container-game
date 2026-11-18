@@ -1,6 +1,7 @@
 // Full-game property tests (specs/README.md obligation 12): random games from createGame to
 // "finished", for every player count and game length, with and without loans and with timeouts
-// (defaultChoice) mixed in. At every step: every invariant (money and per-colour container
+// (defaultChoice) mixed in. Every game finishes within the step cap: by the supply running out
+// (pg. 18) or by a dead economy (R-RULE-36), and the annotations count both. At every step: every invariant (money and per-colour container
 // conservation, storage limits, ...), purity of resolve, exactly-once resolution and strictly
 // increasing decision ids. At the end: well-formed final scores and a deterministic replay.
 //
@@ -24,7 +25,9 @@ import {
   type GameEvent,
   type GameLength,
   type GameState,
+  gameEndReason,
   IllegalMoveError,
+  MAX_LOANS,
   PLAYER_COUNTS,
   type PlayerCount,
   resolve,
@@ -35,8 +38,7 @@ import {
   validate,
 } from "../src/index.js";
 import { seedArb } from "./arbitraries.js";
-import { deadEconomy, deadForNonBorrowingDriver } from "./dead-economy.js";
-import { Rng, randomChoice } from "./driver.js";
+import { Rng, randomChoice, stalled } from "./driver.js";
 
 /** The engine's tsconfig has no Node types; tests only read two environment variables. */
 const env = (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env;
@@ -248,6 +250,22 @@ function checkFinished(game: PlayedGame): Scores {
   // The last event announces the end with exactly these scores, so the log alone can show them.
   const last = game.events.at(-1);
   assert(last?.type === "gameFinished", "the last event is not gameFinished");
+  assert(last.reason === gameEndReason(state), "gameFinished gives the wrong reason");
+  // Ended by the trigger after the supply ran out of 2 colours (pg. 18), or by a dead economy
+  // (R-RULE-36): no auction, every hand empty, every player at the loan limit, no container on a
+  // board outside the scoring areas. checkInvariants checks the same; this is independent of it.
+  if (last.reason === "supplyExhausted") {
+    assert(COLORS.filter((c) => state.supply.containers[c] === 0).length >= 2, "supply not out");
+  } else {
+    for (const p of state.players) {
+      const boards =
+        sumLots(p.factoryLots) +
+        sumLots(p.harborLots) +
+        sumCounts(p.ship.cargo) +
+        sumCounts(p.holdingArea);
+      assert(p.cash === 0 && p.loans === MAX_LOANS && boards === 0, `player ${p.id}: not dead`);
+    }
+  }
   assert(JSON.stringify(last.scores) === JSON.stringify(scores), "gameFinished scores differ");
   assert(last.visibility.to === "all", "gameFinished is not public");
   assert(game.events.filter((e) => e.type === "gameFinished").length === 1, "finished twice");
@@ -272,8 +290,9 @@ function checkFinished(game: PlayedGame): Scores {
 
 interface Tally {
   games: number;
-  finished: number;
-  /** Unfinished at the step cap, in a dead economy (R-RULE-36). */
+  /** Ended by the supply running out (pg. 18). */
+  supply: number;
+  /** Ended by a dead economy (R-RULE-36). */
   dead: number;
   steps: number;
   maxSteps: number;
@@ -281,31 +300,28 @@ interface Tally {
 }
 
 function newTally(): Tally {
-  return { games: 0, finished: 0, dead: 0, steps: 0, maxSteps: 0, sharedVictories: 0 };
+  return { games: 0, supply: 0, dead: 0, steps: 0, maxSteps: 0, sharedVictories: 0 };
 }
 
-function record(tally: Tally, game: PlayedGame, scores: Scores | null, behaviour: Behaviour): void {
+/** Every game must finish within the step cap, for either reason. */
+function record(tally: Tally, game: PlayedGame, scores: Scores | null): void {
   tally.games += 1;
   if (!scores) {
-    // A game that hits the step cap must be in the dead economy of R-RULE-36, never stuck for
-    // another reason. The `loans: false` driver never borrows, so for it a player below 2 loans
-    // is stuck too (dead only for that driver, R-RULE-36).
-    const dead = behaviour.loans ? deadEconomy(game.state) : deadForNonBorrowingDriver(game.state);
-    assert(dead, `unfinished after ${game.steps} steps, not a dead economy`);
-    tally.dead += 1;
-  } else {
-    tally.finished += 1;
-    tally.steps += game.steps;
-    tally.maxSteps = Math.max(tally.maxSteps, game.steps);
-    if (scores.winners.length > 1) tally.sharedVictories += 1;
+    const stuck = stalled(game.state) ? " (stalled: every hand and board empty)" : "";
+    throw new Error(`unfinished after ${game.steps} steps${stuck}`);
   }
+  if (gameEndReason(game.state) === "deadEconomy") tally.dead += 1;
+  else tally.supply += 1;
+  tally.steps += game.steps;
+  tally.maxSteps = Math.max(tally.maxSteps, game.steps);
+  if (scores.winners.length > 1) tally.sharedVictories += 1;
 }
 
 function summary(tallies: Record<string, Tally>): string {
   return Object.entries(tallies)
     .map(
       ([k, t]) =>
-        `${k}: ${t.finished}/${t.games} finished (${t.dead} dead economies), mean ${t.finished ? Math.round(t.steps / t.finished) : "-"} steps, max ${t.maxSteps}`,
+        `${k}: ${t.supply + t.dead}/${t.games} finished (${t.dead} by a dead economy), mean ${t.games ? Math.round(t.steps / t.games) : "-"} steps, max ${t.maxSteps}`,
     )
     .join("; ");
 }
@@ -334,7 +350,7 @@ describe("full random games", () => {
           checkReplay(config, game);
           const key = `${config.length}${behaviour.loans ? "" : " no loans"}`;
           tallies[key] ??= newTally();
-          record(tallies[key], game, scores, behaviour);
+          record(tallies[key], game, scores);
         }),
         { numRuns: NUM_RUNS, seed: FC_SEED },
       );
@@ -342,11 +358,10 @@ describe("full random games", () => {
       await annotate(`${NUM_RUNS} games in ${seconds} s (fc seed ${FC_SEED}): ${summary(tallies)}`);
       const all = Object.values(tallies);
       const games = all.reduce((n, t) => n + t.games, 0);
-      const finished = all.reduce((n, t) => n + t.finished, 0);
+      const finished = all.reduce((n, t) => n + t.supply + t.dead, 0);
       expect(games).toBe(NUM_RUNS);
-      // Games that hit the step cap are rare (about 0.5%, R-RULE-36), and each is a dead economy
-      // (checked by record). One is always tolerated, so small FC_NUM_RUNS values are not noisy.
-      expect(games - finished).toBeLessThanOrEqual(Math.max(1, Math.ceil(0.03 * games)));
+      // Every game finished (record throws otherwise); dead economies are rare (R-RULE-36).
+      expect(finished).toBe(games);
     },
     PROPERTY_TIMEOUT_MS,
   );
@@ -366,11 +381,11 @@ describe("full random games", () => {
           const scores = game.state.phase === "finished" ? checkFinished(game) : null;
           const key = `${players}p ${length}`;
           tallies[key] ??= newTally();
-          record(tallies[key], game, scores, behaviour);
+          record(tallies[key], game, scores);
         }
       }
     }
     await annotate(summary(tallies));
-    for (const [key, t] of Object.entries(tallies)) expect(t.finished, key).toBe(t.games);
+    for (const [key, t] of Object.entries(tallies)) expect(t.supply + t.dead, key).toBe(t.games);
   }, 120_000);
 });

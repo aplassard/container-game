@@ -119,6 +119,9 @@ type OpenDecision = OwnDecision & { deadline: string | null };
   placement) is open, the active player has no turn decision (R-PROTO-7).
 - The engine opens the first decision at creation without an event: read `/api/state` first, then
   follow the events.
+- When `phase` is `"finished"`, `view.endReason` says why the game ended: `"supplyExhausted"` (the
+  supply ran out of 2 colours and the last turn was completed, pg. 18) or `"deadEconomy"` (no
+  player could act toward the end any more, so the game ended at once, R-RULE-36).
 
 ## `POST /api/decisions/:id`
 
@@ -163,6 +166,11 @@ seqs. A seat's `seq` (in `/api/state`, `accepted`, and an empty page) is the seq
 it can see, which is also how many it can see. A seat's seqs never depend on the events it cannot
 see: with a global number, the gaps would let it count another seat's private events (during a
 sealed round, whether another bidder has bid, R-AUC-7).
+
+The last event of a game is the public `{ type: "gameFinished", reason, scores }`. `reason` is the
+same as `view.endReason` (`"supplyExhausted"` or `"deadEconomy"`, R-RULE-36). A game that finished
+under a build from before R-RULE-36 was decided keeps its stored event, which has no `reason`;
+such a game always ended by the supply.
 
 ### `GET /api/events?after=<seq>&waitMs=<0..25000>`
 

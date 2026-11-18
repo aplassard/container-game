@@ -302,6 +302,13 @@ export function describeEvent(event: GameEvent, nameOf: NameOf, me: PlayerId): L
         true,
       );
     case "gameFinished":
-      return line("end", "The game is over. Final scoring!", [], true);
+      return line(
+        "end",
+        event.reason === "deadEconomy"
+          ? "No one can act any more, so the game is over. Final scoring!"
+          : "The game is over. Final scoring!",
+        [],
+        true,
+      );
   }
 }

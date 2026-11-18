@@ -581,12 +581,19 @@ export type GameEventBody =
   /** The supply ran out of a second colour; the game ends after this turn (pg. 18). */
   | { type: "gameEndTriggered"; player: PlayerId; emptyColors: Color[] }
   /**
-   * The game is over (pg. 18): the game-end sequence is complete and nothing is open. `scores` is
-   * the final scoring (`finalScores`), so the event log alone can show the final scoring screen.
-   * It is the one public event that carries cash-in-hand totals and scoring cards: both are
-   * revealed at the game end (pg. 18, R-RULE-13, R-RULE-14).
+   * The game is over (pg. 18): the game-end sequence is complete and nothing is open. `reason` says
+   * why it ended. `scores` is the final scoring (`finalScores`), so the event log alone can show
+   * the final scoring screen. It is the one public event that carries cash-in-hand totals and
+   * scoring cards: both are revealed at the game end (pg. 18, R-RULE-13, R-RULE-14).
    */
-  | { type: "gameFinished"; scores: Scores };
+  | { type: "gameFinished"; reason: GameEndReason; scores: Scores };
+
+/**
+ * Why the game ended: `supplyExhausted`, the supply ran out of 2 colours and the triggering turn
+ * was completed (pg. 18, R-RULE-15); `deadEconomy`, no player could ever again act toward that end
+ * (R-RULE-36), so the game ended at once.
+ */
+export type GameEndReason = "supplyExhausted" | "deadEconomy";
 
 export type GameEvent = GameEventBody & { visibility: Visibility };
 
