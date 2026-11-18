@@ -33,7 +33,11 @@ function stranded(p: PlayerState): boolean {
   );
 }
 
-/** The dead-economy facts, whatever the phase: no auction of any kind, every player stranded. */
+/**
+ * The dead-economy facts, whatever the phase: no auction of any kind, every player stranded. (A
+ * delivery auction keeps the seller's cargo on its ship until it settles, so the ship condition
+ * already excludes one; the explicit check keeps the game end away from an open auction.)
+ */
 export function deadEconomyFacts(state: GameState): boolean {
   return (
     state.delivery === null && state.bank.auctions.length === 0 && state.players.every(stranded)
