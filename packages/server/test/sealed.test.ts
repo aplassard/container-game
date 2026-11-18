@@ -5,8 +5,9 @@
 // R-RULE-13, owner decision 2026-11-18), even though a loan suggests that the player is bidding.
 //
 // So every observation is first normalised by taking out exactly T's loans of the round: its
-// public `loanTaken` events (the later events' seqs, the seat's seq and its wake-up count shift
-// back accordingly) and the loans in T's public loan count. That the seat saw exactly the loans T
+// public `loanTaken` events (the later events' seqs, the seat's seq and the seq of each `accepted`
+// reply to its own submissions shift back accordingly), the wake-ups that carried nothing else,
+// and the loans in T's public loan count. That the seat saw exactly the loans T
 // took (by its stored resolution) is asserted while normalising: a loan kept from the others, or
 // shown twice, fails. Everything else must then be the same.
 //
@@ -27,7 +28,14 @@
 // from its own reply that it was the last, and the other bidders whether theirs closed it. So when
 // the round closes at the same point in time but on different submissions, only the seats with no
 // decision in the round (the seller, and in a runoff the bidders not in it) are compared after the
-// close: they must not learn who was last.
+// close: they must not learn who was last. Except when another bidder's submission at that point
+// in time took a loan: the loan is public at once (owner decision 2026-11-18), in its own commit
+// unless that submission closed the round, so the seats outside the round can tell from their
+// wake-ups (one commit or two) whether that borrower was last, hence whether T bid before it.
+// That follows from the loan being public at its own moment while the round is still open
+// (docs/API.md "Known limits"), so such cases are not compared after the close. T's own loans are
+// taken out by the normalisation instead, wake-ups included (a wake-up that carried nothing but
+// T's loans is not counted).
 //
 // The last test does the same over HTTP, byte for byte: the state and events bodies and the SSE
 // stream of the seller and of the other bidder.
@@ -94,6 +102,8 @@ interface Run {
    * deadline timers, or a seat's submission), or null.
    */
   closedAt: string | null;
+  /** Whether another bidder's submission at the point in time the round closed took a loan. */
+  loanAtClose: boolean;
   /** The seats with a decision in the round. */
   bidders: number[];
 }
@@ -109,32 +119,45 @@ function allEvents(server: GameServer, seat: number): ServedEvent[] {
   }
 }
 
+/** Whether `e` is a loan the target took with its bid in the round (after the seat's seq `base`). */
+function isTargetLoan(e: ServedEvent, target: number, base: number): boolean {
+  return e.type === "loanTaken" && e.player === target && !e.forced && e.seq > base;
+}
+
 /**
  * `seen`, everything seat `seat` observed, without the `loans` loans that the target `target` took
  * with its bid (public at once, owner decision 2026-11-18): drops its `loanTaken` events after the
- * seat's seq `base` (when the round opened), shifts the later seqs, the seat's seq and its
- * wake-up count back, and takes the loans out of the target's public loan count. Throws unless the
- * dropped events are exactly those loans.
+ * seat's seq `base` (when the round opened), shifts the later seqs, the seat's seq and the seq of
+ * its `accepted` replies back, and takes the loans out of the target's public loan count. Throws
+ * unless the dropped events are exactly those loans. (Wake-ups are counted without the target's
+ * loans as they happen: see `play`.)
+ *
+ * An `accepted` reply carries the seat's seq after its own commit, which counts every public event
+ * committed before it, so also the target's public loan when the target bid first (PR #20's CI
+ * counterexample below: the same choice at +0 ms, before the observer's own bid, and at +1 ms).
  */
 function withoutTargetLoans(
-  seen: { state: SeatState; events: ServedEvent[]; woken: number },
+  seen: { state: SeatState; events: ServedEvent[]; replies: unknown[] },
   seat: number,
   target: number,
   base: number,
   loans: number,
 ): void {
-  const dropped = seen.events.filter(
-    (e) => e.type === "loanTaken" && e.player === target && !e.forced && e.seq > base,
-  );
+  const dropped = seen.events.filter((e) => isTargetLoan(e, target, base));
   const count = dropped.reduce((n, e) => n + (e.type === "loanTaken" ? e.count : 0), 0);
   if (count !== loans) {
     throw new Error(`seat ${seat} saw ${count} loans of seat ${target}'s bid, not its ${loans}`);
   }
+  const before = (seq: number) => dropped.filter((d) => d.seq <= seq).length;
+  seen.replies = seen.replies.map((r) =>
+    typeof r === "object" && r !== null && "status" in r && r.status === "accepted" && "seq" in r
+      ? { ...r, seq: Number(r.seq) - before(Number(r.seq)) }
+      : r,
+  );
   seen.events = seen.events
     .filter((e) => !dropped.includes(e))
     .map((e) => ({ ...e, seq: e.seq - dropped.filter((d) => d.seq < e.seq).length }));
   seen.state = { ...seen.state, seq: seen.state.seq - dropped.length };
-  seen.woken -= dropped.length;
   const shown = seen.state.view.players[target];
   assert(shown, "the target's board");
   shown.loans -= loans;
@@ -218,6 +241,26 @@ function play(c: Case, plan: Act | null, times: readonly number[]): Run | null {
     const base = new Map(observers.map((s) => [s, server.stateFor(s).seq]));
     const woken = new Map<number, number>(observers.map((s) => [s, 0]));
     for (const s of observers) server.subscribe(s, () => woken.set(s, (woken.get(s) ?? 0) + 1));
+    // The wake-ups that carried something besides the target's loans, tallied after each action
+    // (a deadline batch, or one submission). A wake-up that carried only those loans is the
+    // loans' own moment, which is public by design; when the loans come in the same commit as
+    // other events (the target's loan bid closes the round), that wake-up counts like any other.
+    const wakes = new Map<number, number>(observers.map((s) => [s, 0]));
+    const tallied = new Map<number, number>(observers.map((s) => [s, 0]));
+    const heard = new Map(base);
+    const tally = () => {
+      for (const s of observers) {
+        const now = woken.get(s) ?? 0;
+        const before = tallied.get(s) ?? 0;
+        if (now === before) continue;
+        const fresh = allEvents(server, s).filter((e) => e.seq > (heard.get(s) ?? 0));
+        const onlyLoans =
+          fresh.length > 0 && fresh.every((e) => isTargetLoan(e, target.seat, base.get(s) ?? 0));
+        if (!onlyLoans) wakes.set(s, (wakes.get(s) ?? 0) + now - before);
+        tallied.set(s, now);
+        heard.set(s, server.stateFor(s).seq);
+      }
+    };
     const run: Run = {
       obs: [],
       open: [],
@@ -225,6 +268,7 @@ function play(c: Case, plan: Act | null, times: readonly number[]): Run | null {
       targetLoans: [],
       target: null,
       closedAt: null,
+      loanAtClose: false,
       bidders: round.map((o) => o.seat),
     };
     const roundOpen = () => allOpen(server).some((o) => o.decision.kind === c.round);
@@ -233,11 +277,13 @@ function play(c: Case, plan: Act | null, times: readonly number[]): Run | null {
     };
     for (const [i, t] of times.entries()) {
       clock.advanceTo(t0 + t);
+      tally();
       closing(`${i}:timers`);
       const replies = new Map<number, unknown[]>();
       for (const s of schedule.filter((x) => x.at === t).sort((x, y) => x.seat - y.seat)) {
         const reply = server.submit(s.seat, s.id, s.choice);
         replies.set(s.seat, [...(replies.get(s.seat) ?? []), reply]);
+        tally();
         closing(`${i}:seat ${s.seat}`);
       }
       const resolved = resolutionLogOf(server).find((r) => r.decisionId === target.decision.id);
@@ -253,16 +299,25 @@ function play(c: Case, plan: Act | null, times: readonly number[]): Run | null {
           // The game id is random per game file, so the twin runs differ in it by design.
           state: { ...server.stateFor(s), gameId: "the game" },
           events: allEvents(server, s),
-          woken: woken.get(s) ?? 0,
+          replies: replies.get(s) ?? [],
         };
         withoutTargetLoans(seen, s, target.seat, base.get(s) ?? 0, loans);
-        point.set(s, JSON.stringify({ ...seen, replies: replies.get(s) ?? [], probe }));
+        const { state, events, replies: own } = seen;
+        point.set(s, JSON.stringify({ state, events, woken: wakes.get(s), replies: own, probe }));
       }
       run.obs.push(point);
       run.open.push(roundOpen());
       run.targetResolved.push(resolved !== undefined);
       run.targetLoans.push(loans);
     }
+    const closePoint = run.closedAt === null ? -1 : Number(run.closedAt.split(":")[0]);
+    run.loanAtClose = schedule.some(
+      (x) =>
+        x.seat !== target.seat &&
+        x.at === times[closePoint] &&
+        "loans" in x.choice &&
+        (x.choice.loans ?? 0) > 0,
+    );
     const stored = resolutionLogOf(server).find((r) => r.decisionId === target.decision.id);
     run.target = stored ? { choice: JSON.stringify(stored.choice), by: stored.by } : null;
     return run;
@@ -309,9 +364,14 @@ function check(c: Case): void {
   }
   const sameChoice = a.target !== null && b.target !== null && a.target.choice === b.target.choice;
   const same = sameChoice && a.closedAt === b.closedAt;
-  // The same choice, closed at the same point in time, but by different actions.
+  // The same choice, closed at the same point in time, but by different actions, none of that
+  // point in time with a loan (whether the borrower was last is observable, see the header).
   const samePoint =
-    sameChoice && a.closedAt !== null && a.closedAt.split(":")[0] === b.closedAt?.split(":")[0];
+    sameChoice &&
+    a.closedAt !== null &&
+    a.closedAt.split(":")[0] === b.closedAt?.split(":")[0] &&
+    !a.loanAtClose &&
+    !b.loanAtClose;
   for (const [i, t] of times.entries()) {
     const bothOpen = a.open[i] === true && b.open[i] === true;
     const outsiders = !bothOpen && !same && samePoint;
@@ -404,6 +464,66 @@ describe("sealed status: non-interference over the server (R-AUC-7)", () => {
             others: [{ at: 89_999, pick: "zero" }],
             a: { at: 0, pick: "zero" },
             b: { at: 89_999, pick: "zero" },
+          },
+        ],
+        // CI counterexample of PR #20: the target's same choice, with a loan, at +1 ms and at
+        // +0 ms. In run b its loan is committed before seat 2's own bid at +0 ms, so seat 2's
+        // `accepted` reply counts it in its seq; the normalisation must take it out there too.
+        [
+          {
+            players: 5,
+            seed: 1,
+            kinds: ["human", "agent", "agent", "agent", "agent"],
+            round: "deliveryBid",
+            target: 0,
+            others: [{ at: 0, pick: 0 }, null],
+            a: { at: 1, pick: 18766 },
+            b: { at: 0, pick: 18766 },
+          },
+        ],
+        // From the review of PR #20: the target's loan bid at once against no bid at all; seat 2's
+        // own `accepted` reply at +0 ms comes after the loan (its seq counts it).
+        [
+          {
+            players: 4,
+            seed: 1,
+            kinds: ["human", "agent", "agent", "agent"],
+            round: "deliveryBid",
+            target: 0,
+            others: [null, { at: 0, pick: 0 }],
+            a: { at: 0, pick: "loan" },
+            b: null,
+          },
+        ],
+        // From the review of PR #20: the same loan bid closes the round in run a (after the other
+        // bidder's timeout; its loan and the reveal come in one wake-up) and comes alone at +0 ms
+        // in run b (the timeout closes the round). Beyond the loan's own moment, the seller must
+        // not learn which was last.
+        [
+          {
+            players: 3,
+            seed: 545_678_682_392,
+            kinds: ["agent", "agent", "human"],
+            round: "deliveryBid",
+            target: 3,
+            others: [null],
+            a: { at: 90_000, pick: "loan" },
+            b: { at: 0, pick: "loan" },
+          },
+        ],
+        // Found while checking that fix with more runs: seat 0's loan at +89,999 ms is its own
+        // commit when the target bids after it (run a), and shares the closing commit when the
+        // target bid at once (run b). The seller is woken twice or once: it learns who was last.
+        [
+          {
+            players: 3,
+            seed: 1,
+            kinds: ["human", "agent", "agent"],
+            round: "deliveryBid",
+            target: 1,
+            others: [{ at: 89_999, pick: "loan" }, null],
+            a: { at: 89_999, pick: 0 },
+            b: { at: 0, pick: 0 },
           },
         ],
       ],
