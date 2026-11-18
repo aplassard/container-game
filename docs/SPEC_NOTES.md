@@ -202,7 +202,7 @@ Fix: another bidder's status is hidden (`HIDDEN`) until the phase moves
 past its round, and its decision of the round stays among the decisions
 the viewer waits for, resolved or not.
 
-### DA-F9: a loan taken with a bid showed that the bidder had bid (design-level)
+### DA-F9: a loan taken with a bid showed that the bidder had bid (design-level, derived ruling)
 
 With DA-F8 fixed and loans still public at once (the old R-AUC-7 ruling),
 `SealedBids` violated, 3 states: (2)-(3) bidder 2 submits a $0 bid with a

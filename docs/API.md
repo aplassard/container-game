@@ -108,8 +108,9 @@ type OpenDecision = OwnDecision & { deadline: string | null };
   (not shown) until the round closes, then `true`; the caller's own is always `true` / `false`.
   `view.waitingFor` keeps listing every other bidder's decision of the open round, resolved or not,
   until the round closes: the auction reads as waiting on all of its bidders. A loan taken with a
-  sealed bid is left out of that player's `loans` until the round closes; the reveal event carries
-  it (`bidsRevealed.bids[].loans`, `runoffRevealed.bids[].loans`). Another seat's bid changes
+  sealed bid is left out of that player's `loans` until the round closes (a derived ruling, R-AUC-7:
+  it would otherwise show the bid); the reveal event carries it (`bidsRevealed.bids[].loans`,
+  `runoffRevealed.bids[].loans`). Another seat's bid changes
   nothing in the caller's state, `seq`, events, long-polls or stream until the round closes.
 - `decisions` are the same decisions as `view.decisions` plus their `deadline`: `{ id, kind,
   moves, deadline }`, where `moves` is the engine helper output for the kind (`TurnMoves`,

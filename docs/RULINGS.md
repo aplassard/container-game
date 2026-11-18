@@ -60,8 +60,10 @@ another date.
   other seats (the seller included) do not see whether a player has
   already bid, until the round closes. A seat still sees its own bid and
   its own status. After the round closes (the reveal), everything is as
-  before. See R-AUC-7 for what this means in the views, the events, loans
-  and the server.
+  before. See R-AUC-7 for what this means in the views, the events and
+  the server. Delaying a loan taken with a sealed bid until the reveal is
+  not part of the owner's decision: it is a derived ruling (R-AUC-7),
+  awaiting the owner's confirmation.
 - **R-RULE-36: a dead economy that cannot reach the game end.** Decided by
   owner, 2026-11-18. When no player can ever again act toward the game end
   (every hand empty, every player at the loan limit, no container on any
@@ -229,7 +231,7 @@ There are no open owner decisions.
   - **Who has bid is sealed too** (owner decision, 2026-11-18). Until a round closes, nothing another party can observe changes when a bidder bids in it or times out:
     - views: another bidder's `hasBid` (in the runoff, `hasRunoffBid`) is `null`, "not shown", rather than true or false; its decision of the round stays in `waitingFor` until the round closes, resolved or not. So `waitingFor` lists every other bidder of an open round: it never shows who is still deciding;
     - events: every event of a bid or runoff bid that does not close its round (`decisionResolved`, `loanTaken`, `bidPlaced` / `runoffBidPlaced`, `bidEscrowed`) is private to the bidder;
-    - loans: a loan taken with a bid or runoff bid is left out of the bidder's public loan count until the round closes, and the reveal event names it (`bidsRevealed` / `runoffRevealed` carry each bid's `loans`). This replaces the earlier ruling that such a loan is public at once: the loan would show that the player has bid;
+    - loans (**derived ruling**, not the owner's decision itself; to be confirmed by the owner): a loan taken with a bid or runoff bid is left out of the bidder's public loan count until the round closes, and the reveal event names it (`bidsRevealed` / `runoffRevealed` carry each bid's `loans`). At the table a loan is visible at once: on pg. 16 the loan card goes next to the player's board as soon as it is taken, and the example there has a player take a loan before bidding; the earlier ruling kept such a loan public at once for that reason. In the digital game a loan during an auction can only be taken together with a bid or runoff bid (R-AUC-6), so a loan shown at once would show that the player has bid, which the owner's decision forbids. The loan is therefore delayed until the reveal, not hidden for good: every loan is public from its round's close on;
     - the server: each seat's events are numbered in its own sequence (1, 2, 3, ... over the events it may see), so another seat's private events never move a seat's `seq` or leave gaps it could count; deadlines that pass at the same moment (a round's bids share one deadline) fire in one batch, waking each seat once; a submission for another seat's decision is `not_owner` whether it is open or resolved (R-PROTO-2).
   - What remains observable: the round's own state. A round closes on its last bid (R-AUC-8), and the close is public, so a bidder can infer:
     - while the round stays open after its own bid, that at least one other bidder has not bid yet. With two bidders in the round (every 3-player auction, most runoffs) this names the other bidder;
