@@ -202,7 +202,12 @@ Fix: another bidder's status is hidden (`HIDDEN`) until the phase moves
 past its round, and its decision of the round stays among the decisions
 the viewer waits for, resolved or not.
 
-### DA-F9: a loan taken with a bid showed that the bidder had bid (design-level, derived ruling)
+### DA-F9: a loan taken with a bid showed that the bidder had bid (design-level, derived ruling; reversed by the owner)
+
+**Reversed by the owner, 2026-11-18** (see "DA-F9 reversed" below): a loan
+taken with a sealed bid is public at once. The fix described here is no
+longer in the spec or the implementation; the finding is kept as the record
+of what a loan discloses.
 
 With DA-F8 fixed and loans still public at once (the old R-AUC-7 ruling),
 `SealedBids` violated, 3 states: (2)-(3) bidder 2 submits a $0 bid with a
@@ -215,6 +220,34 @@ it public (in the implementation, the reveal event carries the loans).
 With both fixes, every property passes: 143,668 distinct states (3
 players) and 35,630 (4 players), the same as before the change, since
 `seen` is a function of the path while the invariant holds.
+
+### DA-F9 reversed: loans public at once (owner decision 2026-11-18)
+
+The owner rejected the derived ruling: "Loans taken with a sealed bid
+should not stay hidden until the reveal." The loan card goes next to the
+player's board as soon as it is taken (pg. 16), and the owner accepts that a
+loan during a round can suggest that the player is bidding. Changes:
+
+- `View(q).loans` is `loans` for every party again (`SealedLoans` is gone).
+- `Others`, the part of the view `SealedStatus` compares, no longer has the
+  loan counts. Everything else in it (amounts, whether others have bid,
+  the decisions waited for) is unchanged, so `SealedStatus` still checks
+  that the bid status is sealed.
+- New invariant `LoansPublic`: every view shows every party's loans as they
+  are. It holds by definition now; it is there so that hiding a loan again
+  fails the model check.
+
+Results: every property passes, 143,668 distinct states (3 players) and
+35,630 (4 players), as before. Mutations (scratch copy, reverted):
+
+- loan counts compared by `SealedStatus` again: `SealedBids` violated, 3
+  states, the DA-F9 trace: bidder 2 bids $0 with a loan, and the others'
+  views show its loan count go from 0 to 1 while bidder 3's decision is
+  still open. This is the observable the owner accepts, not a defect.
+- the DA-F9 fix restored (sealed loans left out of the others' counts):
+  `LoansPublic` violated, 3 states.
+- views show whether others have bid during the bid phase (DA-13 again):
+  `SealedBids` violated, 2 states.
 
 What the spec does not show: event-log counts, sequence numbers and the
 timing of wake-ups. The specs have no event log (obligation 8). These are
@@ -312,9 +345,10 @@ name differ from the first round.
 | DA-11 | DeliveryAuction | no fairness on the timer | AuctionResolves | temporal properties violated | 8 |
 | DA-12 | DeliveryAuction | missed seller decision picks the last tied bidder | SellerTimeoutDefault | SellerTimeoutDefault | 6 |
 | DA-13 | DeliveryAuction | views show whether others have bid during the bid phase (DA-F8) | SealedBids (SealedStatus) | SealedBids | 2 |
-| DA-14 | DeliveryAuction | a loan taken with a bid is shown at once (DA-F9) | SealedBids (SealedStatus) | SealedBids | 3 |
+| DA-14 | DeliveryAuction | `SealedStatus` compares loan counts again (a loan taken with a bid is shown at once, DA-F9: intended since the owner's reversal of 2026-11-18, so this records the accepted observable, not a defect) | SealedBids (SealedStatus) | SealedBids | 3 |
 | DA-15 | DeliveryAuction (4p) | waited-for decisions drop a bidder once it has bid | SealedBids (SealedStatus) | SealedBids | 2 |
 | DA-16 | DeliveryAuction (4p) | views show whether others have made their runoff bid | SealedBids (SealedStatus) | SealedBids | 5 |
+| DA-17 | DeliveryAuction | a loan taken with a bid hidden from the others until the reveal (the DA-F9 fix, reversed by the owner) | LoansPublic | LoansPublic | 3 |
 | BA-1 | BankAuction | outbid cash not returned | MoneyConserved | MoneyConserved | 12 |
 | BA-2 | BankAuction | outbid containers not returned | ContainersConserved | ContainersConserved | 12 |
 | BA-3 | BankAuction | outbid player's reserve tokens kept | ReserveTokensMatchTile | ReserveTokensMatchTile | 9 |

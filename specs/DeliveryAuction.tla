@@ -30,9 +30,11 @@
 (* truth, not the spec's own `phase` variable). `seen` records, for every *)
 (* view sent while a round is open, the part of it about the other        *)
 (* parties, so that `SealedStatus` can require it to stay the same for    *)
-(* the whole round: nobody, the seller included, learns whether (or with  *)
-(* what loans) another bidder has bid before the round closes (R-AUC-7,   *)
-(* owner decision 2026-11-18).                                            *)
+(* the whole round: nobody, the seller included, learns whether another  *)
+(* bidder has bid before the round closes (R-AUC-7, owner decision        *)
+(* 2026-11-18). Loans are public at once, those taken with a sealed bid   *)
+(* included (owner decision 2026-11-18, DA-F9): they are in every view    *)
+(* but not in the part `SealedStatus` compares.                           *)
 (***************************************************************************)
 EXTENDS Naturals, Integers, FiniteSets, Sequences
 
@@ -119,18 +121,12 @@ Resolved(b, kind) ==
 \* The phase's sealed decision kind, if it is a sealed round.
 PhaseKind == IF phase = "bid" THEN "bid" ELSE IF phase = "runoff" THEN "runoff" ELSE NONE
 
-\* Loans p took with its sealed choice in the round of the current phase:
-\* not shown to the others until that round has closed (DA-F9).
-SealedLoans(p) ==
-  Cardinality({d \in 1..Len(dec) : /\ dec[d].player = p /\ dec[d].kind = PhaseKind
-                                   /\ dec[d].res # NoRes /\ dec[d].res.choice.loan})
-
 (* Party q's private view: its own amounts always; another bidder's      *)
 (* initial bid once the bid phase has closed; its runoff bid once the    *)
 (* runoff has closed. Whether another bidder has bid in a round is shown  *)
 (* only once that round has closed; until then its decision of the round *)
-(* stays among those q waits for (DA-F8), and the loans it took with the *)
-(* bid are left out of its loan count (DA-F9).                            *)
+(* stays among those q waits for (DA-F8). Every loan count is public at   *)
+(* once, loans taken with a sealed bid included (DA-F9, reversed).        *)
 View(q) ==
   [bids   |-> [b \in Bidders |-> IF b = q \/ phase # "bid" THEN bid[b] ELSE HIDDEN],
    extras |-> [b \in Bidders |-> IF b = q \/ phase \in {"seller", "done"} THEN extra[b] ELSE HIDDEN],
@@ -138,17 +134,19 @@ View(q) ==
    hasRunoffBid |-> [b \in Bidders |->
                       IF b = q \/ phase # "runoff" \/ ~HasDecision(b, "runoff")
                         THEN Resolved(b, "runoff") ELSE HIDDEN],
-   loans  |-> [p \in Players |-> IF p = q THEN loans[p] ELSE loans[p] - SealedLoans(p)],
+   loans  |-> loans,
    waiting |-> {d \in 1..Len(dec) :
                   dec[d].player # q /\ (IsOpen(d) \/ dec[d].kind = PhaseKind)}]
 
-\* The part of view v of party q about the other parties.
+\* The part of view v of party q about the other parties that must not
+\* change during a round. The loan counts are left out: a loan is public
+\* at once (owner decision 2026-11-18), and one taken with a sealed bid
+\* may suggest that the bidder is bidding, which the owner accepts.
 Others(q, v) ==
   [bids |-> [b \in Bidders \ {q} |-> v.bids[b]],
    extras |-> [b \in Bidders \ {q} |-> v.extras[b]],
    hasBid |-> [b \in Bidders \ {q} |-> v.hasBid[b]],
    hasRunoffBid |-> [b \in Bidders \ {q} |-> v.hasRunoffBid[b]],
-   loans |-> [p \in Players \ {q} |-> v.loans[p]],
    waiting |-> v.waiting]
 
 \* What every party is shown now about the others, while a round is open.
@@ -387,12 +385,19 @@ SealedAmounts == \A f \in sent : ~f.roundOpen
 
 \* Nor whether it has bid: while a round is open, every view a party is
 \* sent shows it the same about the others (their amounts, whether they
-\* have bid, their loans, the decisions it waits for), whatever, whenever
-\* and however (submitted or timed out) they bid in that round.
+\* have bid, the decisions it waits for), whatever, whenever and however
+\* (submitted or timed out) they bid in that round. Their loan counts are
+\* public at once and not compared (owner decision 2026-11-18).
 SealedStatus ==
   \A f, g \in seen : (f.to = g.to /\ f.round = g.round) => f.others = g.others
 
 SealedBids == SealedAmounts /\ SealedStatus
+
+\* Every view shows every party's loans as they are, at once: a loan card
+\* goes next to the player's board as soon as it is taken (pg. 16,
+\* R-RULE-13), a loan taken with a sealed bid included (owner decision
+\* 2026-11-18, reversing DA-F9's fix).
+LoansPublic == \A q \in Players : View(q).loans = loans
 
 \* Only the bidders tied for the highest initial bid get runoff decisions.
 RunoffOnlyTied ==
