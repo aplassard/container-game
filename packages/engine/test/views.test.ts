@@ -234,7 +234,7 @@ describe("viewFor: the delivery auction (R-AUC-7)", () => {
     expect(viewFor(state, 0).delivery?.cargo).toEqual(player(state, 0).ship.cargo);
   });
 
-  it("a bid, with or without loans, changes nothing the other seats see until the round closes", () => {
+  it("a bid changes nothing the other seats see until the round closes, but its loans show", () => {
     const none = withDelivery(game());
     const zero = bidding();
     const borrowed = withDelivery(game());
@@ -249,7 +249,15 @@ describe("viewFor: the delivery auction (R-AUC-7)", () => {
     for (const state of [none, zero, borrowed]) checkInvariants(state);
     for (const viewer of [0, 2]) {
       expect(viewFor(zero, viewer)).toEqual(viewFor(none, viewer));
-      expect(viewFor(borrowed, viewer)).toEqual(viewFor(none, viewer));
+      // The loan is public at once (pg. 16, R-RULE-13; owner decision 2026-11-18): the views
+      // differ in player 1's loan count, and in nothing else.
+      const shown = viewFor(borrowed, viewer);
+      expect(shown.players[1]?.loans).toBe(1);
+      const expected = viewFor(none, viewer);
+      const one = expected.players[1];
+      if (!one) throw new Error("no player 1");
+      one.loans = 1;
+      expect(shown).toEqual(expected);
     }
     // The bidder itself sees its loan, its bid and its status.
     expect(viewFor(borrowed, 1).players[1]?.loans).toBe(1);

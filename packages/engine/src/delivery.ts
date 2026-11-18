@@ -17,8 +17,9 @@
 //
 // Bids are sealed, and so is who has bid (R-AUC-7, owner decision 2026-11-18): every event of a
 // bid or runoff bid that does not close its round is private to the bidder (`decisionResolved`,
-// `loanTaken`, `bidPlaced` / `runoffBidPlaced`, `bidEscrowed`). Amounts, and the loans taken with
-// them, become public only in the reveal events, emitted when the round closes.
+// `bidPlaced` / `runoffBidPlaced`, `bidEscrowed`), except the loans taken with it: those are
+// public at once, like every loan card (pg. 16, R-RULE-13, owner decision 2026-11-18). Amounts
+// become public only in the reveal events, emitted when the round closes.
 //
 // Every function here works on a draft the caller owns, except the read-only checks, which the
 // move helpers in legal.ts share with validate and resolve.
@@ -301,9 +302,10 @@ export function openDeliveryAuction(draft: GameState, seller: PlayerId): GameEve
 
 /**
  * Applies one accepted sealed amount: loans first, then the amount from hand into escrow
- * (R-AUC-1). Every event is private to the bidder, the loans included: until the round closes the
- * other seats may not even learn that the player has bid (R-AUC-7). The loans are recorded on the
- * bidder and made public by the reveal event.
+ * (R-AUC-1). The loans are public at once (`loanTaken`, R-RULE-13; owner decision 2026-11-18),
+ * even though a loan taken now suggests that the player is bidding. Every other event is private
+ * to the bidder: until the round closes the other seats learn neither the amount nor whether the
+ * player has bid (R-AUC-7). The loans are also recorded on the bidder, for the reveal event.
  */
 function escrowSealed(
   draft: GameState,
@@ -313,7 +315,7 @@ function escrowSealed(
   round: "initial" | "runoff",
 ): GameEvent[] {
   const own = (body: GameEventBody): GameEvent => privateEvent(body, playerId);
-  const events = takeLoans(draft, playerId, loans, false).map(own);
+  const events = takeLoans(draft, playerId, loans, false).map(publicEvent);
   const player = playerAt(draft, playerId);
   const bidder = bidderOf(deliveryOf(draft), playerId);
   if (amount > player.cash) throw new Error(`player ${playerId} cannot cover a $${amount} bid`);

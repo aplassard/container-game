@@ -3,18 +3,35 @@
 // tests. Payloads are scanned field by field, not by eye.
 //
 // Not even whether a bidder has bid may reach another seat before the round closes (owner
-// decision 2026-11-18): a sealed round's resolution may show others nothing but its reveal.
+// decision 2026-11-18): a sealed round's resolution may show others nothing but its reveal and
+// the loans taken with the bid, which are public at once like every loan (pg. 16, R-RULE-13,
+// owner decision 2026-11-18).
 
 import type { GameEvent, PlayerId } from "../src/index.js";
 
 /** The events of a sealed bid or runoff bid, each private to the bidder it is about. */
 const SEALED_ROUND_TYPES: readonly string[] = [
   "decisionResolved",
-  "loanTaken",
   "bidPlaced",
   "runoffBidPlaced",
   "bidEscrowed",
 ];
+
+/**
+ * Whether `event` is the one public event a sealed bid of `bidder` may emit before its round's
+ * reveal: the bidder's own (not forced) loans, at most 2 (pg. 16).
+ */
+function isBidLoan(event: GameEvent, bidder: PlayerId): boolean {
+  return (
+    event.type === "loanTaken" &&
+    event.visibility.to === "all" &&
+    event.player === bidder &&
+    !event.forced &&
+    Number.isInteger(event.count) &&
+    event.count >= 1 &&
+    event.count <= 2
+  );
+}
 
 /** Every numeric leaf of `value`, with its path and its own key. */
 export function numericLeaves(
@@ -33,14 +50,18 @@ export function numericLeaves(
 /**
  * The problems with `events`, the events of resolving one `deliveryBid` or `runoffBid` decision of
  * `bidder`: before the round's reveal event (if any), every event must be private to the bidder
- * and one of the sealed-round types; nothing at all may reach another seat, not even that the
- * bidder has bid (R-AUC-7). An empty list means nothing leaked.
+ * and one of the sealed-round types, apart from at most one public `loanTaken` of the bidder's
+ * own loans (public at once, owner decision 2026-11-18); nothing else may reach another seat, not
+ * even that the bidder has bid (R-AUC-7). An empty list means nothing leaked.
  */
 export function sealedRoundLeaks(events: readonly GameEvent[], bidder: PlayerId): string[] {
   const problems: string[] = [];
+  let loans = 0;
   for (const event of events) {
     if (event.type === "bidsRevealed" || event.type === "runoffRevealed") break;
-    if (event.visibility.to === "all") {
+    if (isBidLoan(event, bidder) && loans === 0) {
+      loans += 1;
+    } else if (event.visibility.to === "all") {
       const amounts = numericLeaves(event)
         .filter((leaf) => !["decisionId", "player"].includes(leaf.key))
         .map((leaf) => ` (${leaf.path} = ${leaf.value})`)
@@ -57,7 +78,7 @@ export function sealedRoundLeaks(events: readonly GameEvent[], bidder: PlayerId)
 
 /**
  * Problems with private events anywhere: only the sealed-round events, each only to the bidder it
- * is about.
+ * is about. A `loanTaken` is never private (R-RULE-13).
  */
 export function privateEventProblems(events: readonly GameEvent[]): string[] {
   return events

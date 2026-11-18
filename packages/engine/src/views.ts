@@ -7,10 +7,11 @@
 // - a delivery bidder's sealed bid until the bidding phase closes, its runoff bid until the runoff
 //   closes, and its escrow (= bid + runoff bid) until both are revealed (R-AUC-7);
 // - while a sealed round (the bids, or the runoff) is open, whether another bidder has made its
-//   bid in it, and the loans it took with that bid (R-AUC-7, owner decision 2026-11-18): every
-//   other seat, the seller included, sees exactly the same view whether, when and how another
-//   bidder bids or times out, until the round closes. Its open decision stays in `waitingFor`;
-//   `hasBid` / `hasRunoffBid` are null; its loan count leaves out the sealed loans;
+//   bid in it (R-AUC-7, owner decision 2026-11-18): every other seat, the seller included, sees
+//   the same view whether, when and how another bidder bids or times out, until the round
+//   closes, except for the loans it takes with its bid, which are public at once like every
+//   loan (pg. 16, R-RULE-13, owner decision 2026-11-18). Its open decision stays in
+//   `waitingFor`; `hasBid` / `hasRunoffBid` are null;
 // - the seed and the PRNG state, always (obligation 16): the seed would also reveal the undealt
 //   scoring cards (R-RULE-31).
 // The supply's cash ledger is not shown either: the cash supply is unlimited (R-RULE-20), so the
@@ -182,7 +183,7 @@ export type PlayerView =
    */
   | (PlayerViewBase & { phase: "finished"; endReason: GameEndReason; scores: Scores });
 
-function publicPlayer(p: PlayerState, sealedLoans: number): PublicPlayer {
+function publicPlayer(p: PlayerState): PublicPlayer {
   return {
     id: p.id,
     factories: [...p.factories],
@@ -195,21 +196,8 @@ function publicPlayer(p: PlayerState, sealedLoans: number): PublicPlayer {
     ship: cloneJson(p.ship),
     holdingArea: { ...p.holdingArea },
     scoringArea: { ...p.scoringArea },
-    loans: p.loans - sealedLoans,
+    loans: p.loans,
   };
-}
-
-/**
- * Loans `player` took with a sealed bid of the round that is open now: not shown to the other
- * seats until the round closes (R-AUC-7). The reveal event makes them public.
- */
-function sealedLoansOf(state: GameState, player: PlayerId): number {
-  const d = state.delivery;
-  const b = d?.bidders.find((x) => x.player === player);
-  if (!d || !b) return 0;
-  if (d.phase === "bidding") return b.bidLoans;
-  if (d.phase === "runoff") return b.runoffLoans;
-  return 0;
 }
 
 /**
@@ -296,9 +284,7 @@ export function viewFor(state: GameState, player: PlayerId): PlayerView {
     config: { players: state.config.players, length: state.config.length },
     firstPlayer: state.firstPlayer,
     turn: { ...state.turn },
-    players: state.players.map((p) =>
-      publicPlayer(p, p.id === player ? 0 : sealedLoansOf(state, p.id)),
-    ),
+    players: state.players.map(publicPlayer),
     supply: {
       containers: { ...state.supply.containers },
       factories: { ...state.supply.factories },
