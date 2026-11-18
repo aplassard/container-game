@@ -198,6 +198,12 @@ Further details:
     returns the same view until the next commit. So
     `sent' = sent \cup Broadcast'` at each commit records every view that
     can be sent.
+  - `seen` is a history of the part of each view about the other parties
+    (`Others`), recorded with the round that was open (ground truth) at each
+    commit while a round is open. `SealedStatus` requires it to be one
+    value per party and round: a non-interference check within the model.
+    Event counts, sequence numbers and wake-ups are not modelled; the
+    server's non-interference test covers them (obligation 8).
   - Echoed stored resolutions are recorded too.
 
 **Not modelled:**
@@ -220,7 +226,7 @@ Further details:
 | `BidsCovered` | invariant | a bidder's total never exceeds its cash plus loans |
 | `MissedIsZero` | invariant | a missed bid or runoff bid is $0 with no loan |
 | `SellerTimeoutDefault` | invariant | a missed seller decision accepts the earliest tied finalist after the seller |
-| `SealedBids` | invariant | no message disclosing a bidder's initial (resp. runoff) amount to anyone else, the seller included, is sent while any initial-bid (resp. runoff) decision is still open |
+| `SealedBids` | invariant | `SealedAmounts`: no message disclosing a bidder's initial (resp. runoff) amount to anyone else, the seller included, is sent while any initial-bid (resp. runoff) decision is still open; and `SealedStatus`: while a round is open, every view a party gets shows it the same about the other parties (amounts, whether they have bid, loans, the decisions it waits for), so nobody learns who has bid before the round closes (owner decision 2026-11-18) |
 | `RunoffOnlyTied` | invariant | runoff decisions go only to bidders tied for the highest initial bid |
 | `ChoicesMatchKind` | invariant | only choices of the decision's own kind are ever applied |
 | `SettlementCorrect` | invariant | winner is a highest total bidder; on accept, seller +2×bid, winner −bid, supply −bid, containers to the winner; on buyout, seller −bid, bank +bid, containers to the seller; losers whole |
@@ -469,8 +475,15 @@ Each item becomes a conformance or property test.
    - Runoff amounts are hidden until the runoff closes.
    - Whether a bid or runoff bid was resolved by timeout (`by: timeout`) is
      hidden from everyone but its owner until that round closes: a timed-out
-     bid is known to be $0 (R-AUC-2). A loan taken with a bid is public at
-     once (loan cards are public) and reveals nothing about the amount.
+     bid is known to be $0 (R-AUC-2).
+   - Whether a bidder has bid at all is hidden from everyone else, the
+     seller included, until the round closes (owner decision 2026-11-18):
+     its decision stays among the decisions the others wait for, the events
+     of its bid are its own, a loan taken with the bid is left out of its
+     public loan count until the reveal, and nothing the others can observe
+     (state, events, sequence numbers, wake-ups, replies) changes when it
+     bids or times out. Checked by `SealedStatus` for the view, and by
+     `packages/server/test/sealed.test.ts` for the rest.
    - Escrow moves are not public events before the reveal. This is **not**
      model-checked (the specs have no event log of public events) and must
      be covered by a redaction test.
