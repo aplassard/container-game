@@ -173,6 +173,9 @@ export class GameServer {
   private readonly deadlines = new Map<number, number | null>();
   private readonly timers = new Map<number, Timer>();
   private readonly listeners = new Map<PlayerId, Set<() => void>>();
+  /** Seats with visible events not yet woken for, and the depth of `batch`. */
+  private readonly pendingWake = new Set<PlayerId>();
+  private batching = 0;
   private readonly stmts: Statements;
   private busy = false;
   /** Consecutive failed timeout attempts per decision. */
@@ -412,6 +415,56 @@ export class GameServer {
       this.arm(id, at);
       return;
     }
+    this.batch(() => {
+      this.fireTimeout(id);
+      // Every other deadline that has passed fires in the same batch, and the seats are woken
+      // once, after all of them. The bids of a delivery round share one deadline: were each
+      // timeout its own wake-up, a seat whose own bid timed out could tell from being woken
+      // twice that another bidder was still open at the deadline, i.e. that it timed out too
+      // (R-AUC-7). Decisions whose timeout failed wait for their own retry timer.
+      const tried = new Set([id]);
+      for (;;) {
+        const next = this.dueDeadline(tried);
+        if (next === null || this.closed || this.broken) break;
+        tried.add(next);
+        this.timers.get(next)?.cancel();
+        this.timers.delete(next);
+        this.fireTimeout(next);
+      }
+    });
+  }
+
+  /** The open decision whose deadline passed first (then the lowest id), not in `skip`. */
+  private dueDeadline(skip: ReadonlySet<number>): number | null {
+    const now = this.clock.now();
+    let best: { id: number; at: number } | null = null;
+    for (const [id, at] of this.deadlines) {
+      if (at === null || at > now || skip.has(id) || this.timeoutFailures.has(id)) continue;
+      if (!best || at < best.at || (at === best.at && id < best.id)) best = { id, at };
+    }
+    return best?.id ?? null;
+  }
+
+  /** Runs `body`, holding back the seats' wake-ups until it is done. */
+  private batch(body: () => void): void {
+    this.batching += 1;
+    try {
+      body();
+    } finally {
+      this.batching -= 1;
+      if (this.batching === 0) this.wake();
+    }
+  }
+
+  /** Wakes the seats with new visible events since the last wake-up. */
+  private wake(): void {
+    const seats = [...this.pendingWake];
+    this.pendingWake.clear();
+    for (const seat of seats) this.notify(seat);
+  }
+
+  /** One deadline timeout, retried with backoff if it fails. */
+  private fireTimeout(id: number): void {
     try {
       this.timeout(id);
       this.timeoutFailures.delete(id);
@@ -604,7 +657,8 @@ export class GameServer {
     if (this.state.phase === "finished" && before.phase !== "finished") {
       this.log.info("game finished", { gameId: this.gameId, resolutions: n });
     }
-    for (const seat of woke) this.notify(seat);
+    for (const seat of woke) this.pendingWake.add(seat);
+    if (this.batching === 0) this.wake();
   }
 
   // ---------------------------------------------------------------------------------------------

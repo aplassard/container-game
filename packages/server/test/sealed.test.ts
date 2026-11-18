@@ -1,0 +1,470 @@
+// Sealed status over the server (R-AUC-7, owner decision 2026-11-18; specs/README.md obligation 8):
+// while a sealed round (the delivery bids, or the runoff) is open, nothing a seat other than the
+// bidder can observe depends on whether, when or how that bidder bids, or on whether it times out.
+//
+// Each case plays one random game to a delivery auction twice, on two servers with manual clocks,
+// and runs the same schedule for every seat but one target bidder T, whose behaviour differs
+// between the two runs: it bids at another time, another amount or with loans, never, or times out
+// instead of bidding $0. At every point in time of either schedule, every other seat's
+// observations are recorded: its state (as JSON, so its seq too), its whole event list (with its
+// seqs and times), how often its subscriptions (long-polls, streams) were woken, the replies to its
+// own submissions, and a probe submission for T's decision id. They must be the same in both runs
+// at every point where the round is open in both, and at every point at all when T's resolution is
+// the same choice and the round closed at the same time (for example a $0 bid against a timeout).
+//
+// The last test does the same over HTTP, byte for byte: the state and events bodies and the SSE
+// stream of the seller and of the other bidder.
+
+import type { IncomingMessage } from "node:http";
+import { request } from "node:http";
+import type { Choice, PlayerCount } from "@container/engine";
+import fc from "fast-check";
+import { describe, expect, it } from "vitest";
+import { chooseFor, type Seat } from "../../engine/test/driver.js";
+import { ManualClock } from "../src/clock.js";
+import { type GameServer, resolutionLogOf } from "../src/game-server.js";
+import { createHandler, listen, stop } from "../src/http.js";
+import type { OpenDecision, SeatKind, ServedEvent } from "../src/types.js";
+import {
+  AGENT_MS,
+  allOpen,
+  assert,
+  createServer,
+  playUntil,
+  Rng,
+  setup,
+  tokenFor,
+} from "./helpers.js";
+
+type RoundKind = "deliveryBid" | "runoffBid";
+
+/** A submission `at` ms after the round opened: $0, or a random legal choice from `pick`. */
+interface Act {
+  at: number;
+  pick: number | "zero";
+}
+
+interface Case {
+  players: PlayerCount;
+  seed: number;
+  kinds: SeatKind[];
+  round: RoundKind;
+  /** Index of T among the round's bidders. */
+  target: number;
+  /** The other bidders' submissions (by index, cycled), the same in both runs; null: none. */
+  others: (Act | null)[];
+  /** T's submission in each run; null: none (an agent then times out at the deadline). */
+  a: Act | null;
+  b: Act | null;
+}
+
+interface Run {
+  /** Per point in time, per observer seat: everything it observed, as JSON. */
+  obs: Map<number, string>[];
+  /** Per point in time: whether the round was still open. */
+  open: boolean[];
+  /** Per point in time: whether T's decision was resolved. */
+  targetResolved: boolean[];
+  /** T's stored resolution (JSON) and how, or null. */
+  target: { choice: string; by: string } | null;
+  /** Index of the first point at which the round was closed, or null. */
+  closedAt: number | null;
+}
+
+function allEvents(server: GameServer, seat: number): ServedEvent[] {
+  const out: ServedEvent[] = [];
+  let after = 0;
+  for (;;) {
+    const page = server.eventsFor(seat, after);
+    out.push(...page.events);
+    after = page.seq;
+    if (!page.more) return out;
+  }
+}
+
+/** The choice `act` stands for, from the bidder's own state (the same in both runs). */
+function choiceFor(
+  server: GameServer,
+  seat: number,
+  decision: OpenDecision,
+  kind: RoundKind,
+  act: Act,
+): Choice {
+  if (act.pick === "zero") return { kind, amount: 0 };
+  const { view } = server.stateFor(seat);
+  const me = view.players[seat];
+  assert(me, "own board");
+  const s: Seat = {
+    me,
+    borrower: act.pick % 2 === 0,
+    gameEndTriggered: view.turn.gameEndTriggered,
+  };
+  return chooseFor(decision, s, new Rng(act.pick));
+}
+
+/** The sealed round of `c` on a fresh server, opened at the clock's time; null if none came. */
+function openRound(c: Case): { server: GameServer; clock: ManualClock } | null {
+  const { server, clock } = createServer(
+    setup({ players: c.players, seed: c.seed, kinds: c.kinds }),
+    { durability: "normal" },
+  );
+  try {
+    playUntil(server, new Rng(c.seed), () =>
+      allOpen(server).some((o) => o.decision.kind === "deliveryBid"),
+    );
+  } catch {
+    server.close();
+    return null;
+  }
+  if (c.round === "runoffBid") {
+    // Every bid $0: a tie of all bidders, so all of them run off (R-RULE-5a).
+    for (const o of allOpen(server)) {
+      server.submit(o.seat, o.decision.id, { kind: "deliveryBid", amount: 0 });
+    }
+  }
+  return { server, clock };
+}
+
+function play(c: Case, plan: Act | null, times: readonly number[]): Run | null {
+  const opened = openRound(c);
+  if (!opened) return null;
+  const { server, clock } = opened;
+  try {
+    const t0 = clock.now();
+    const round = allOpen(server).filter((o) => o.decision.kind === c.round);
+    assert(round.length >= 2, "a sealed round with at least two bidders");
+    const target = round[c.target % round.length];
+    assert(target, "a target bidder");
+    const schedule: { at: number; seat: number; id: number; choice: Choice }[] = [];
+    round
+      .filter((o) => o !== target)
+      .forEach((o, i) => {
+        const act = c.others[i % c.others.length] ?? null;
+        if (act) {
+          const choice = choiceFor(server, o.seat, o.decision, c.round, act);
+          schedule.push({ at: act.at, seat: o.seat, id: o.decision.id, choice });
+        }
+      });
+    if (plan) {
+      const choice = choiceFor(server, target.seat, target.decision, c.round, plan);
+      schedule.push({ at: plan.at, seat: target.seat, id: target.decision.id, choice });
+    }
+    const observers = server
+      .seatList()
+      .map((s) => s.seat)
+      .filter((s) => s !== target.seat);
+    const woken = new Map<number, number>(observers.map((s) => [s, 0]));
+    for (const s of observers) server.subscribe(s, () => woken.set(s, (woken.get(s) ?? 0) + 1));
+    const run: Run = { obs: [], open: [], targetResolved: [], target: null, closedAt: null };
+    for (const [i, t] of times.entries()) {
+      clock.advanceTo(t0 + t);
+      const replies = new Map<number, unknown[]>();
+      for (const s of schedule.filter((x) => x.at === t).sort((x, y) => x.seat - y.seat)) {
+        const reply = server.submit(s.seat, s.id, s.choice);
+        replies.set(s.seat, [...(replies.get(s.seat) ?? []), reply]);
+      }
+      const point = new Map<number, string>();
+      for (const s of observers) {
+        const probe = server.submit(s, target.decision.id, { kind: c.round, amount: 0 });
+        point.set(
+          s,
+          JSON.stringify({
+            // The game id is random per game file, so the twin runs differ in it by design.
+            state: { ...server.stateFor(s), gameId: "the game" },
+            events: allEvents(server, s),
+            woken: woken.get(s),
+            replies: replies.get(s) ?? [],
+            probe,
+          }),
+        );
+      }
+      run.obs.push(point);
+      const open = allOpen(server).some((o) => o.decision.kind === c.round);
+      run.open.push(open);
+      if (!open && run.closedAt === null) run.closedAt = i;
+      run.targetResolved.push(
+        resolutionLogOf(server).some((r) => r.decisionId === target.decision.id),
+      );
+    }
+    const stored = resolutionLogOf(server).find((r) => r.decisionId === target.decision.id);
+    run.target = stored ? { choice: JSON.stringify(stored.choice), by: stored.by } : null;
+    return run;
+  } finally {
+    server.close();
+  }
+}
+
+const coverage = {
+  cases: 0,
+  /** Points compared while open where T had resolved in one run only. */
+  openDiffering: 0,
+  /** Points compared after the close where T bid in one run and timed out in the other. */
+  closedTimeoutVsBid: 0,
+  /** Cases that examined a runoff round. */
+  runoffs: 0,
+  /** Cases where T took a loan with its bid in one of the runs. */
+  loans: 0,
+};
+
+function check(c: Case): void {
+  const acts = [...c.others, c.a, c.b].filter((x): x is Act => x !== null);
+  const times = [
+    ...new Set([
+      0,
+      AGENT_MS - 1,
+      AGENT_MS,
+      AGENT_MS + 1,
+      2 * AGENT_MS + 1,
+      ...acts.map((x) => x.at),
+    ]),
+  ].sort((x, y) => x - y);
+  const a = play(c, c.a, times);
+  const b = play(c, c.b, times);
+  if (!a || !b) return; // the game ended before any delivery auction
+  coverage.cases += 1;
+  if (c.round === "runoffBid") coverage.runoffs += 1;
+  if (a.target?.choice.includes('"loans"') || b.target?.choice.includes('"loans"')) {
+    coverage.loans += 1;
+  }
+  const same =
+    a.target !== null &&
+    b.target !== null &&
+    a.target.choice === b.target.choice &&
+    a.closedAt === b.closedAt;
+  for (const [i, t] of times.entries()) {
+    const bothOpen = a.open[i] === true && b.open[i] === true;
+    if (!bothOpen && !same) continue;
+    for (const [seat, seen] of a.obs[i] ?? new Map<number, string>()) {
+      const other = b.obs[i]?.get(seat);
+      if (seen !== other) {
+        throw new Error(
+          `seat ${seat} observed a difference at +${t} ms (${bothOpen ? "round open" : "after the close"}):\n${seen}\n${other}`,
+        );
+      }
+    }
+    if (bothOpen && a.targetResolved[i] !== b.targetResolved[i]) coverage.openDiffering += 1;
+    if (!bothOpen && same && a.target?.by !== b.target?.by) coverage.closedTimeoutVsBid += 1;
+  }
+}
+
+const at = fc.oneof(
+  fc.constantFrom(0, 1, AGENT_MS - 1, AGENT_MS, AGENT_MS + 1),
+  fc.integer({ min: 0, max: 2 * AGENT_MS }),
+);
+const act = fc.record({ at, pick: fc.oneof(fc.constant<"zero">("zero"), fc.nat(1_000_000)) });
+
+const caseArb: fc.Arbitrary<Case> = fc
+  .record({
+    players: fc.constantFrom<PlayerCount>(3, 4, 5),
+    seed: fc.integer({ min: 1, max: 2 ** 40 }),
+    human: fc.integer({ min: -2, max: 4 }),
+    round: fc.constantFrom<RoundKind>("deliveryBid", "runoffBid"),
+    target: fc.nat(4),
+    others: fc.array(fc.option(act, { freq: 4 }), { minLength: 1, maxLength: 4 }),
+    plans: fc.oneof(
+      // Anything against anything: another time, amount, loans, or no bid at all.
+      fc.tuple(fc.option(act), fc.option(act)),
+      // The same choice at another time.
+      fc.tuple(act, at).map(([x, later]): [Act, Act] => [x, { ...x, at: later }]),
+      // A $0 bid against the timeout default ($0, R-AUC-2).
+      fc
+        .integer({ min: 0, max: AGENT_MS - 1 })
+        .map((t): [Act, null] => [{ at: t, pick: "zero" }, null]),
+    ),
+  })
+  .map(({ players, seed, human, round, target, others, plans }) => ({
+    players,
+    seed,
+    // At most one human seat (no deadline), as in a real game; often none.
+    kinds: Array.from({ length: players }, (_, s): SeatKind => (s === human ? "human" : "agent")),
+    round,
+    target,
+    others,
+    a: plans[0],
+    b: plans[1],
+  }));
+
+describe("sealed status: non-interference over the server (R-AUC-7)", () => {
+  it("another seat's bid, its timing, its loans or its timeout change nothing others observe while the round is open", () => {
+    fc.assert(fc.property(caseArb, check), {
+      numRuns: 60,
+      examples: [
+        // 3 players, all agents: one bidder bids $0 at once, the other times out; the remaining
+        // bidder (seat order) closes the round at the deadline in both runs.
+        [
+          {
+            players: 3,
+            seed: 7_340_918_273_650,
+            kinds: ["agent", "agent", "agent"],
+            round: "deliveryBid",
+            target: 0,
+            others: [null],
+            a: { at: 1, pick: "zero" },
+            b: null,
+          },
+        ],
+      ],
+    });
+    expect(coverage.cases).toBeGreaterThan(40);
+    expect(coverage.openDiffering).toBeGreaterThan(0);
+    expect(coverage.closedTimeoutVsBid).toBeGreaterThan(0);
+    expect(coverage.runoffs).toBeGreaterThan(0);
+    expect(coverage.loans).toBeGreaterThan(0);
+  });
+
+  it("each seat's seq counts only its own visible events, without gaps", () => {
+    const opened = openRound({
+      players: 4,
+      seed: 99,
+      kinds: ["agent", "agent", "agent", "agent"],
+      round: "deliveryBid",
+      target: 0,
+      others: [],
+      a: null,
+      b: null,
+    });
+    assert(opened, "a delivery auction");
+    const { server, clock } = opened;
+    clock.advance(10 * AGENT_MS);
+    for (const { seat } of server.seatList()) {
+      const events = allEvents(server, seat);
+      expect(events.map((e) => e.seq)).toEqual(events.map((_, i) => i + 1));
+      expect(server.stateFor(seat).seq).toBe(events.length);
+      expect(server.eventsFor(seat, events.length + 5)).toEqual({
+        events: [],
+        seq: events.length,
+        more: false,
+      });
+    }
+    server.close();
+  });
+});
+
+// --- over HTTP ------------------------------------------------------------------------------------
+
+interface Wire {
+  close: () => Promise<void>;
+  get: (seat: number, path: string) => Promise<string>;
+  post: (seat: number, id: number, choice: Choice) => Promise<string>;
+  /** Opens a stream; `text()` is everything received so far. */
+  stream: (seat: number, path: string) => { text: () => string };
+}
+
+async function wire(game: GameServer): Promise<Wire> {
+  const { server, port } = await listen(
+    createHandler({ game: () => game, heartbeatMs: 3_600_000 }),
+    { port: 0 },
+  );
+  const base = `http://127.0.0.1:${port}`;
+  const auth = (seat: number) => ({ Authorization: `Bearer ${tokenFor(seat)}` });
+  return {
+    close: () => stop(server),
+    get: async (seat, path) => (await fetch(`${base}${path}`, { headers: auth(seat) })).text(),
+    post: async (seat, id, choice) =>
+      (
+        await fetch(`${base}/api/decisions/${id}`, {
+          method: "POST",
+          headers: { ...auth(seat), "Content-Type": "application/json" },
+          body: JSON.stringify({ choice }),
+        })
+      ).text(),
+    stream: (seat, path) => {
+      let text = "";
+      const req = request(`${base}${path}`, { headers: auth(seat) }, (res: IncomingMessage) => {
+        res.setEncoding("utf8");
+        res.on("data", (chunk: string) => {
+          text += chunk;
+        });
+        res.on("error", () => {});
+      });
+      req.on("error", () => {});
+      req.end();
+      return { text: () => text };
+    },
+  };
+}
+
+/** Lets pending I/O (stream writes, socket reads) settle. */
+const settle = () => new Promise((r) => setTimeout(r, 60));
+
+describe("sealed status: non-interference over HTTP (R-AUC-7)", () => {
+  async function scenario(target: "bid" | "timeout" | "loan"): Promise<string[]> {
+    // Seat 1 is the human (no deadline), so the round closes when it bids, in both runs.
+    const kinds: SeatKind[] = ["agent", "human", "agent"];
+    const clock = new ManualClock();
+    const { server } = createServer(setup({ players: 3, seed: 21, kinds }), {
+      clock,
+      durability: "normal",
+    });
+    const rng = new Rng(21);
+    playUntil(server, rng, () =>
+      allOpen(server).some((o) => o.seat === 1 && o.decision.kind === "deliveryBid"),
+    );
+    const round = allOpen(server).filter((o) => o.decision.kind === "deliveryBid");
+    const human = round.find((o) => o.seat === 1);
+    const agent = round.find((o) => o.seat !== 1);
+    assert(human && agent, "the human and one agent bid; the third seat sells");
+    const seller = [0, 1, 2].find((s) => !round.some((o) => o.seat === s));
+    assert(seller !== undefined, "a seller");
+    const t0 = clock.now();
+    const w = await wire(server);
+    try {
+      const observers = [seller, human.seat];
+      const streams = observers.map((s) =>
+        w.stream(s, `/api/stream?after=${server.stateFor(s).seq}`),
+      );
+      const out: string[] = [];
+      const observe = async (label: string) => {
+        await settle();
+        for (const [i, s] of observers.entries()) {
+          out.push(
+            `${label} seat ${s}`,
+            // The game id is random per game file, so the twin runs differ in it by design.
+            (await w.get(s, "/api/state")).replace(server.id, "the game"),
+            await w.get(s, "/api/events?after=0"),
+            await w.post(s, agent.decision.id, { kind: "deliveryBid", amount: 0 }),
+            streams[i]?.text() ?? "",
+          );
+        }
+      };
+      await observe("open");
+      clock.advanceTo(t0 + 1_000);
+      if (target !== "timeout") {
+        const me = server.stateFor(agent.seat).view;
+        const loans = target === "loan" && (me.players[agent.seat]?.loans ?? 2) < 2 ? 1 : 0;
+        const reply = await w.post(agent.seat, agent.decision.id, {
+          kind: "deliveryBid",
+          amount: target === "loan" ? me.you.cash + 10 * loans : 0,
+          loans,
+        });
+        expect(JSON.parse(reply).status).toBe("accepted");
+      }
+      await observe("after the agent's bid");
+      clock.advanceTo(t0 + AGENT_MS + 1); // the agent's deadline passes
+      await observe("after its deadline");
+      // The human closes the round.
+      await w.post(human.seat, human.decision.id, { kind: "deliveryBid", amount: 0 });
+      await observe("after the close");
+      return out;
+    } finally {
+      await w.close();
+      server.close();
+    }
+  }
+
+  it("the seller's and the other bidder's state, events, replies and stream are byte for byte the same", async () => {
+    const bid = await scenario("bid");
+    const timeout = await scenario("timeout");
+    const loan = await scenario("loan");
+    // Nothing differs at all between a $0 bid and a timeout, the reveal included.
+    expect(timeout).toEqual(bid);
+    // A bid with a loan differs only once the round is closed (its amount and loan are revealed).
+    const beforeClose = (x: string[]) => x.slice(0, (x.length * 3) / 4);
+    expect(beforeClose(loan)).toEqual(beforeClose(bid));
+    expect(loan).not.toEqual(bid);
+    // Before the close the streams carried nothing after the retry hint; the reveal came through.
+    const streams = bid.filter((_, i) => i % 5 === 4);
+    expect(streams.slice(0, 6)).toEqual(Array(6).fill("retry: 2000\n\n"));
+    expect(streams[6]).toContain("bidsRevealed");
+  });
+});
