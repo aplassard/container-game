@@ -16,8 +16,10 @@
 // one seat's submission. Several submissions can share a point in time; they are applied one by one,
 // so the round can close on different ones in the two runs. The closing moment is observable by
 // design (R-AUC-7, docs/API.md "Known limits"): the bidder whose submission closes the round learns
-// from its own reply that it was the last, so two runs that close on different submissions are not
-// compared after the close, even at the same point in time.
+// from its own reply that it was the last, and the other bidders whether theirs closed it. So when
+// the round closes at the same point in time but on different submissions, only the seats with no
+// decision in the round (the seller, and in a runoff the bidders not in it) are compared after the
+// close: they must not learn who was last.
 //
 // The last test does the same over HTTP, byte for byte: the state and events bodies and the SSE
 // stream of the seller and of the other bidder.
@@ -82,6 +84,8 @@ interface Run {
    * deadline timers, or a seat's submission), or null.
    */
   closedAt: string | null;
+  /** The seats with a decision in the round. */
+  bidders: number[];
 }
 
 function allEvents(server: GameServer, seat: number): ServedEvent[] {
@@ -172,7 +176,14 @@ function play(c: Case, plan: Act | null, times: readonly number[]): Run | null {
       .filter((s) => s !== target.seat);
     const woken = new Map<number, number>(observers.map((s) => [s, 0]));
     for (const s of observers) server.subscribe(s, () => woken.set(s, (woken.get(s) ?? 0) + 1));
-    const run: Run = { obs: [], open: [], targetResolved: [], target: null, closedAt: null };
+    const run: Run = {
+      obs: [],
+      open: [],
+      targetResolved: [],
+      target: null,
+      closedAt: null,
+      bidders: round.map((o) => o.seat),
+    };
     const roundOpen = () => allOpen(server).some((o) => o.decision.kind === c.round);
     const closing = (moment: string) => {
       if (run.closedAt === null && !roundOpen()) run.closedAt = moment;
@@ -221,6 +232,8 @@ const coverage = {
   openDiffering: 0,
   /** Points compared after the close where T bid in one run and timed out in the other. */
   closedTimeoutVsBid: 0,
+  /** Observations of seats outside the round compared after a close by different actions. */
+  closedOtherAction: 0,
   /** Cases that examined a runoff round. */
   runoffs: 0,
   /** Cases where T took a loan with its bid in one of the runs. */
@@ -247,15 +260,18 @@ function check(c: Case): void {
   if (/"loans":[1-9]/.test(`${a.target?.choice}${b.target?.choice}`)) {
     coverage.loans += 1;
   }
-  const same =
-    a.target !== null &&
-    b.target !== null &&
-    a.target.choice === b.target.choice &&
-    a.closedAt === b.closedAt;
+  const sameChoice = a.target !== null && b.target !== null && a.target.choice === b.target.choice;
+  const same = sameChoice && a.closedAt === b.closedAt;
+  // The same choice, closed at the same point in time, but by different actions.
+  const samePoint =
+    sameChoice && a.closedAt !== null && a.closedAt.split(":")[0] === b.closedAt?.split(":")[0];
   for (const [i, t] of times.entries()) {
     const bothOpen = a.open[i] === true && b.open[i] === true;
-    if (!bothOpen && !same) continue;
+    const outsiders = !bothOpen && !same && samePoint;
+    if (!bothOpen && !same && !outsiders) continue;
     for (const [seat, seen] of a.obs[i] ?? new Map<number, string>()) {
+      if (outsiders && a.bidders.includes(seat)) continue;
+      if (outsiders) coverage.closedOtherAction += 1;
       const other = b.obs[i]?.get(seat);
       if (seen !== other) {
         throw new Error(
@@ -347,6 +363,7 @@ describe("sealed status: non-interference over the server (R-AUC-7)", () => {
     expect(coverage.cases).toBeGreaterThan(40);
     expect(coverage.openDiffering).toBeGreaterThan(0);
     expect(coverage.closedTimeoutVsBid).toBeGreaterThan(0);
+    expect(coverage.closedOtherAction).toBeGreaterThan(0);
     expect(coverage.runoffs).toBeGreaterThan(0);
     expect(coverage.loans).toBeGreaterThan(0);
   });
