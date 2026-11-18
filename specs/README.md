@@ -266,6 +266,13 @@ auction (two auction tokens, pg. 14). Each turn runs these steps:
    fair) resolves every active auction for its holder, one at a time in any
    order (R-BANK-4), then the game is over (pg. 18).
 
+The engine's other game end, a dead economy (R-RULE-36), needs no change
+here: the nondeterministic `TriggerEnd` and the `MaxTurns` cutoff already
+admit a game that ends after any turn. The engine may also end such a game
+at a turn start, after interest and the Bank win; it does so only with no
+auction active, so `ResolveAtEnd` has nothing to resolve and nothing the
+spec checks changes.
+
 **Not modelled:**
 
 - container colours and lot prices;
