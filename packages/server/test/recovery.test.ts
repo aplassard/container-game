@@ -14,6 +14,7 @@ import {
   ReplayMismatchError,
   resolutionLogOf,
 } from "../src/game-server.js";
+import type { ServedEvent } from "../src/types.js";
 import {
   allOpen,
   assert,
@@ -220,8 +221,9 @@ describe("replay verification on boot", () => {
 
   /**
    * Rewrites the stored events of a game as builds before the owner's decision of 2026-11-18
-   * (R-AUC-7) wrote them: a sealed bid's `decisionResolved`, `bidPlaced` / `runoffBidPlaced` and
-   * non-forced `loanTaken` public, and the reveals without `loans`. Returns how many rows changed.
+   * on who has bid (R-AUC-7) wrote them: a sealed bid's `decisionResolved` and `bidPlaced` /
+   * `runoffBidPlaced` public, and the reveals without `loans`. (Its `loanTaken` was public, as it
+   * is again now.) Returns how many rows changed.
    */
   function writtenByEarlierBuild(path: string): number {
     const db = new DatabaseSync(path);
@@ -243,8 +245,7 @@ describe("replay verification on boot", () => {
           row.audience !== null &&
           (event.type === "decisionResolved" ||
             event.type === "bidPlaced" ||
-            event.type === "runoffBidPlaced" ||
-            (event.type === "loanTaken" && !event.forced))
+            event.type === "runoffBidPlaced")
         ) {
           old = { ...event, visibility: { to: "all" } };
         } else if (event.type === "bidsRevealed" || event.type === "runoffRevealed") {
@@ -252,6 +253,39 @@ describe("replay verification on boot", () => {
         }
         if (old === null) continue;
         update.run(null, JSON.stringify(old), Number(row.seq));
+        changed += 1;
+      }
+      return changed;
+    } finally {
+      db.close();
+    }
+  }
+
+  /**
+   * Rewrites the stored events of a game as main 6dbd2e4 wrote them: the loans taken with a sealed
+   * bid or runoff bid (non-forced `loanTaken` of the bidder) private to the bidder, until the
+   * owner decided they are public at once (2026-11-18). Returns how many rows changed.
+   */
+  function writtenBySealedLoansBuild(path: string): number {
+    const db = new DatabaseSync(path);
+    try {
+      const rows = db
+        .prepare(
+          `SELECT e.seq, e.audience, e.json, d.kind, d.owner FROM events e
+             JOIN resolutions r ON r.n = e.resolution JOIN decisions d ON d.id = r.decision_id`,
+        )
+        .all();
+      const update = db.prepare("UPDATE events SET audience = ?, json = ? WHERE seq = ?");
+      let changed = 0;
+      for (const row of rows) {
+        const event = JSON.parse(String(row.json)) as GameEvent;
+        const sealed = row.kind === "deliveryBid" || row.kind === "runoffBid";
+        if (!sealed || row.audience !== null || event.type !== "loanTaken" || event.forced) {
+          continue;
+        }
+        expect(event.player).toBe(Number(row.owner));
+        const old = { ...event, visibility: { to: "player", player: event.player } };
+        update.run(event.player, JSON.stringify(old), Number(row.seq));
         changed += 1;
       }
       return changed;
@@ -403,6 +437,100 @@ describe("replay verification on boot", () => {
     }
   });
 
+  describe("games saved while a sealed bid's loans were private (main 6dbd2e4)", () => {
+    /** Whether `server` is in the middle of a bidding, after a bid on a loan in it, past a settled auction. */
+    function midBiddingWithLoan(server: GameServer): boolean {
+      const events: ServedEvent[] = [];
+      for (let after = 0; ; ) {
+        const page = server.eventsFor(0, after);
+        events.push(...page.events);
+        after = page.seq;
+        if (!page.more) break;
+      }
+      const started = events.findLast((e) => e.type === "deliveryStarted")?.seq ?? 0;
+      const settled = events.some((e) => e.type === "deliverySettled" && e.seq < started);
+      const loanIn = events.some((e) => e.type === "loanTaken" && e.seq > started);
+      const d = server.stateFor(0).view.delivery;
+      const open = allOpen(server).some((o) => o.decision.kind === "deliveryBid");
+      return settled && loanIn && d?.phase === "bidding" && open;
+    }
+
+    it("reopens a game with such loans, to the same state, and plays it on", () => {
+      // An auction settled after bids on loans; then stop in the middle of a later bidding,
+      // after a bid on a loan in it. The first driver seed that gets there.
+      let reached: { server: GameServer; path: string; clock: ManualClock } | null = null;
+      for (let seed = 1; !reached; seed++) {
+        assert(seed < 50, "the situation was not reached");
+        const attempt = createServer();
+        const rng = new Rng(seed);
+        while (attempt.server.phase !== "finished" && !midBiddingWithLoan(attempt.server)) {
+          stepWithLoans(attempt.server, rng);
+        }
+        if (attempt.server.phase === "finished") attempt.server.close();
+        else reached = attempt;
+      }
+      const { server, path, clock } = reached;
+      const expected = knowledge(server);
+      server.close();
+      expect(writtenBySealedLoansBuild(path)).toBeGreaterThan(0);
+      const reopened = GameServer.open(path, { clock });
+      try {
+        // The views are the same (the loan counts are public at once either way); the old rows
+        // stay private to their bidder, so the other seats' event lists lack them, without gaps.
+        expect(knowledge(reopened)).toEqual(expected);
+        expectGaplessSeqs(reopened);
+        playToEnd(reopened, new Rng(5));
+      } finally {
+        reopened.close();
+      }
+      const again = GameServer.open(path, { clock });
+      try {
+        expect(again.phase).toBe("finished");
+        expectGaplessSeqs(again);
+      } finally {
+        again.close();
+      }
+    });
+
+    const tamperings: [string, string][] = [
+      [
+        "an old private loan made private to another seat",
+        `UPDATE events SET audience = (audience + 1) % 3,
+             json = json_set(json, '$.visibility.player', (audience + 1) % 3)
+           WHERE seq = (SELECT min(seq) FROM events WHERE audience IS NOT NULL AND json LIKE '%"loanTaken"%')`,
+      ],
+      [
+        "an old private loan with another count",
+        `UPDATE events SET json = json_set(json, '$.count', json_extract(json, '$.count') + 1)
+           WHERE seq = (SELECT min(seq) FROM events WHERE audience IS NOT NULL AND json LIKE '%"loanTaken"%')`,
+      ],
+      [
+        "a turn's loan made private",
+        `UPDATE events SET audience = json_extract(json, '$.player'),
+             json = json_set(json, '$.visibility', json_object('to', 'player', 'player', json_extract(json, '$.player')))
+           WHERE seq = (SELECT min(e.seq) FROM events e JOIN resolutions r ON r.n = e.resolution
+                          JOIN decisions d ON d.id = r.decision_id
+                        WHERE d.kind = 'turn' AND e.json LIKE '%"loanTaken"%')`,
+      ],
+    ];
+    for (const [what, sql] of tamperings) {
+      it(`still refuses any other difference: ${what}`, () => {
+        const { server, path, clock } = createServer();
+        const rng = new Rng(17);
+        while (!server.eventsFor(0, 0).events.some((e) => e.type === "deliverySettled")) {
+          stepWithLoans(server, rng);
+        }
+        server.close();
+        writtenBySealedLoansBuild(path);
+        GameServer.open(path, { clock }).close(); // the old form itself opens
+        const db = new DatabaseSync(path);
+        expect(Number(db.prepare(sql).run().changes)).toBe(1);
+        db.close();
+        expect(() => GameServer.open(path, { clock })).toThrow(ReplayMismatchError);
+      });
+    }
+  });
+
   it("matches the sealed-bid events of earlier builds only in exactly the old form", () => {
     const priv = { to: "player" as const, player: 2 };
     const pub = { to: "all" as const };
@@ -418,13 +546,6 @@ describe("replay verification on boot", () => {
     };
     const placed: GameEvent = { type: "bidPlaced", player: 2, visibility: priv };
     const runoffPlaced: GameEvent = { type: "runoffBidPlaced", player: 2, visibility: priv };
-    const loan: GameEvent = {
-      type: "loanTaken",
-      player: 2,
-      count: 1,
-      forced: false,
-      visibility: priv,
-    };
     const escrow: GameEvent = {
       type: "bidEscrowed",
       player: 2,
@@ -433,32 +554,71 @@ describe("replay verification on boot", () => {
       visibility: priv,
     };
     // Stored public, replayed private to the bidder: only these, only for its sealed decision.
-    for (const e of [resolved, placed, loan])
+    for (const e of [resolved, placed]) {
       expect(matchesStoredRow(old(e), e, "deliveryBid")).toBe(true);
-    for (const e of [resolved, runoffPlaced, loan])
+    }
+    for (const e of [resolved, runoffPlaced]) {
       expect(matchesStoredRow(old(e), e, "runoffBid")).toBe(true);
+    }
     expect(matchesStoredRow(old(placed), placed, "runoffBid")).toBe(false);
     expect(matchesStoredRow(old(runoffPlaced), runoffPlaced, "deliveryBid")).toBe(false);
     for (const kind of ["turn", "sellerDecision", "seizure"] as const) {
       expect(matchesStoredRow(old(resolved), resolved, kind)).toBe(false);
-      expect(matchesStoredRow(old(loan), loan, kind)).toBe(false);
     }
-    // Never a bid's amount, a forced loan, another player's event, or any other difference.
+    // Never a bid's amount, another player's event, or any other difference.
     expect(matchesStoredRow(old(escrow), escrow, "deliveryBid")).toBe(false);
-    const forced: GameEvent = { ...loan, forced: true } as GameEvent;
-    expect(matchesStoredRow(old(forced), forced, "deliveryBid")).toBe(false);
     const misdirected: GameEvent = { ...placed, visibility: { to: "player", player: 1 } };
     expect(matchesStoredRow(old(misdirected), misdirected, "deliveryBid")).toBe(false);
+    expect(matchesStoredRow({ audience: 1, json: old(placed).json }, placed, "deliveryBid")).toBe(
+      false,
+    );
+
+    // A sealed bid's loan is public again: builds before PR #19 stored it public, which matches
+    // as it is; main 6dbd2e4 stored it private to the bidder, which matches only in exactly that
+    // form, only for its sealed decision.
+    const loan: GameEvent = {
+      type: "loanTaken",
+      player: 2,
+      count: 1,
+      forced: false,
+      visibility: pub,
+    };
+    const sealedLoan = { audience: 2, json: JSON.stringify({ ...loan, visibility: priv }) };
+    expect(matchesStoredRow(old(loan), loan, "deliveryBid")).toBe(true);
+    for (const kind of ["deliveryBid", "runoffBid"] as const) {
+      expect(matchesStoredRow(sealedLoan, loan, kind)).toBe(true);
+    }
+    for (const kind of ["turn", "sellerDecision", "seizure"] as const) {
+      expect(matchesStoredRow(sealedLoan, loan, kind)).toBe(false);
+    }
+    const forced: GameEvent = { ...loan, forced: true } as GameEvent;
     expect(
       matchesStoredRow(
-        { audience: null, json: JSON.stringify({ ...loan, count: 2, visibility: pub }) },
+        { audience: 2, json: JSON.stringify({ ...forced, visibility: priv }) },
+        forced,
+        "deliveryBid",
+      ),
+    ).toBe(false);
+    expect(matchesStoredRow({ ...sealedLoan, audience: 1 }, loan, "deliveryBid")).toBe(false);
+    expect(
+      matchesStoredRow(
+        { audience: 1, json: JSON.stringify({ ...loan, visibility: { to: "player", player: 1 } }) },
         loan,
         "deliveryBid",
       ),
     ).toBe(false);
-    expect(matchesStoredRow({ audience: 1, json: old(placed).json }, placed, "deliveryBid")).toBe(
-      false,
-    );
+    expect(
+      matchesStoredRow(
+        { audience: 2, json: JSON.stringify({ ...loan, count: 2, visibility: priv }) },
+        loan,
+        "deliveryBid",
+      ),
+    ).toBe(false);
+    // Not the other way round: a private loan is never replayed now, and a stored public loan
+    // never matches a private replayed event.
+    const privLoan: GameEvent = { ...loan, visibility: priv };
+    expect(matchesStoredRow(old(privLoan), privLoan, "deliveryBid")).toBe(false);
+    expect(matchesStoredRow(old(escrow), placed, "deliveryBid")).toBe(false);
     // The reveals: without `loans` (as earlier builds wrote them), or exactly.
     const revealed: GameEvent = {
       type: "bidsRevealed",

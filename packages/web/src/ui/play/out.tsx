@@ -106,7 +106,7 @@ function BidComposer({
         You hold ${moves.cash}. If you win, your bid goes to {poss(nameOf(moves.seller))} hand and
         the cargo to your island; if not, you get it back.
       </p>
-      <LoanNote loans={loans} />
+      <LoanNote loans={loans} sealed />
     </Modal>
   );
 }

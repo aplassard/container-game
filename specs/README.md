@@ -226,7 +226,8 @@ Further details:
 | `BidsCovered` | invariant | a bidder's total never exceeds its cash plus loans |
 | `MissedIsZero` | invariant | a missed bid or runoff bid is $0 with no loan |
 | `SellerTimeoutDefault` | invariant | a missed seller decision accepts the earliest tied finalist after the seller |
-| `SealedBids` | invariant | `SealedAmounts`: no message disclosing a bidder's initial (resp. runoff) amount to anyone else, the seller included, is sent while any initial-bid (resp. runoff) decision is still open; and `SealedStatus`: while a round is open, every view a party gets shows it the same about the other parties (amounts, whether they have bid, loans, the decisions it waits for), so nobody learns who has bid before the round closes (owner decision 2026-11-18) |
+| `SealedBids` | invariant | `SealedAmounts`: no message disclosing a bidder's initial (resp. runoff) amount to anyone else, the seller included, is sent while any initial-bid (resp. runoff) decision is still open; and `SealedStatus`: while a round is open, every view a party gets shows it the same about the other parties (amounts, whether they have bid, the decisions it waits for), so nobody learns who has bid before the round closes (owner decision 2026-11-18). Loan counts are not compared: they are public at once (`LoansPublic`) |
+| `LoansPublic` | invariant | every view shows every party's loans as they are, at once, a loan taken with a sealed bid included (pg. 16, R-RULE-13; owner decision 2026-11-18) |
 | `RunoffOnlyTied` | invariant | runoff decisions go only to bidders tied for the highest initial bid |
 | `ChoicesMatchKind` | invariant | only choices of the decision's own kind are ever applied |
 | `SettlementCorrect` | invariant | winner is a highest total bidder; on accept, seller +2×bid, winner −bid, supply −bid, containers to the winner; on buyout, seller −bid, bank +bid, containers to the seller; losers whole |
@@ -486,10 +487,12 @@ Each item becomes a conformance or property test.
    - Whether a bidder has bid at all is hidden from everyone else, the
      seller included, until the round closes (owner decision 2026-11-18):
      its decision stays among the decisions the others wait for, the events
-     of its bid are its own, a loan taken with the bid is left out of its
-     public loan count until the reveal, and nothing the others can observe
-     (state, events, sequence numbers, wake-ups, replies) changes when it
-     bids or times out. Checked by `SealedStatus` for the view, and by
+     of its bid are its own, and nothing the others can observe (state,
+     events, sequence numbers, wake-ups, replies) changes when it bids or
+     times out, except the loans it takes with the bid: those are public at
+     once (a `loanTaken` event and its loan count, owner decision
+     2026-11-18), even though they can suggest that it is bidding. Checked
+     by `SealedStatus` and `LoansPublic` for the view, and by
      `packages/server/test/sealed.test.ts` for the rest.
    - Escrow moves are not public events before the reveal. This is **not**
      model-checked (the specs have no event log of public events) and must

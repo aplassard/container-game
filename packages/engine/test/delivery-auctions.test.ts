@@ -290,14 +290,16 @@ describe("sealed bids (pg. 15, R-AUC-1, R-AUC-6)", () => {
       "bidPlaced",
       "bidEscrowed",
     ]);
-    // The loan is the bidder's own until the round closes: it would show that it has bid.
+    // The loan is public at once, like every loan card (pg. 16, R-RULE-13; owner decision
+    // 2026-11-18); the bid and whether it was made stay the bidder's own.
     expect(events[1]).toEqual({
       type: "loanTaken",
       player: 1,
       count: 1,
       forced: false,
-      visibility: { to: "player", player: 1 },
+      visibility: { to: "all" },
     });
+    expect(events.filter((e) => e.visibility.to === "all")).toEqual([events[1]]);
     expect(auction(state).bidders[0]?.bidLoans).toBe(1);
     expect(sealedRoundLeaks(events, 1)).toEqual([]);
     const two = bid(sailed(atOcean()), 2, 40, 2).state;
@@ -1099,6 +1101,16 @@ describe("disclosure (R-AUC-7, R-RULE-13)", () => {
       e.type === "bidEscrowed" ? { ...e, visibility: { to: "player" as const, player: 2 } } : e,
     );
     expect(sealedRoundLeaks(misdirected, 1)).toHaveLength(1);
+    // The one public event it allows is the bidder's own loan, once: not a second one, not
+    // another player's, not a forced one.
+    const loan = first.find((e) => e.type === "loanTaken");
+    if (loan?.type !== "loanTaken") throw new Error("no loan");
+    expect(sealedRoundLeaks([loan, ...first], 1)).toEqual([
+      "public loanTaken during a sealed round (event.count = 1)",
+    ]);
+    expect(sealedRoundLeaks([{ ...loan, player: 2 }], 1)).toHaveLength(1);
+    expect(sealedRoundLeaks([{ ...loan, forced: true }], 1)).toHaveLength(1);
+    expect(sealedRoundLeaks([{ ...loan, count: 3 }], 1)).toHaveLength(1);
     expect(auction(state).phase).toBe("sellerDecision");
   });
 
