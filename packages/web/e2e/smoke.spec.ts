@@ -6,7 +6,7 @@ test("demo mode loads and a bot game progresses without console errors", async (
     if (m.type() === "error") errors.push(m.text());
   });
   page.on("pageerror", (e) => errors.push(String(e)));
-  await page.goto("./?demo=1&seed=42&players=3&speed=turbo&spectate=1");
+  await page.goto("./?demo=1&seed=42&players=3&speed=turbo&spectate=1&window=1000");
   await expect(page.getByTestId("sea-map")).toBeVisible();
   for (const seat of [0, 1, 2]) await expect(page.getByTestId(`board-${seat}`)).toBeVisible();
   await expect(page.getByTestId("connection")).toHaveText("Demo");

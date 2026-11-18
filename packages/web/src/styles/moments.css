@@ -783,3 +783,50 @@
   color: var(--lamp-hot);
   font-size: 12px;
 }
+
+/* The fixed close of a sealed round (R-AUC-7): a countdown, the same for everyone. */
+.round-clock {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.stage-head .round-clock {
+  margin-left: auto;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--lamp-soft);
+  color: var(--ink-dim);
+  font: 600 12px / 1 var(--font-display);
+  letter-spacing: 0.04em;
+}
+.stage-head .round-clock + .stage-hide {
+  margin-left: 0;
+}
+.round-clock-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--lamp-hot);
+  animation: round-clock-tick 1s steps(2, jump-none) infinite;
+}
+@keyframes round-clock-tick {
+  50% {
+    opacity: 0.35;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .round-clock-dot {
+    animation: none;
+  }
+}
+.bid-window {
+  margin: 10px 0 0;
+  font-size: 12.5px;
+  color: var(--ink-dim);
+}
+.bid-window .round-clock {
+  color: var(--lamp-hot);
+  font-weight: 700;
+}

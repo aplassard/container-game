@@ -7,6 +7,7 @@ import { countsText } from "../game/describe.js";
 import { BoxPile } from "./Box.js";
 import { useGame } from "./context.js";
 import { DECISION_DOING } from "./PlayerStatus.js";
+import { RoundClock } from "./RoundClock.js";
 
 /**
  * The envelope text for one bidder. While a sealed round is open, whether another bidder has bid
@@ -67,7 +68,14 @@ export function DeliveryStatus() {
       {sealedRound ? (
         <p className="sealed-note" data-testid="sealed-note">
           Bids are sealed, and so is who has bid: all show when the{" "}
-          {d.phase === "runoff" ? "runoff" : "round"} closes.
+          {d.phase === "runoff" ? "runoff" : "round"} closes, at its fixed time
+          {d.closesAt ? (
+            <>
+              {" "}
+              (<RoundClock closesAt={d.closesAt} testId="sealed-note-clock" />)
+            </>
+          ) : null}
+          .
         </p>
       ) : null}
     </div>

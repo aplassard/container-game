@@ -11,6 +11,8 @@ export const DECISION_DOING: Record<DecisionKind, string> = {
   returnPlacement: "re-placing returned containers",
   bankPlacement: "paying the Bank",
   seizure: "choosing what the Bank seizes",
+  // Never shown: a sealed round's close is no one's to decide (it is in no view's lists).
+  roundClose: "closing the sealed round",
 };
 
 /** The decisions a player owes right now, from the public `waitingFor` and our own decisions. */
@@ -27,7 +29,7 @@ export function pendingKinds(
 /** When we first saw each deadline, so the ring can show the share of the time that is left. */
 const firstSeen = new Map<string, number>();
 
-function useNow(active: boolean, everyMs = 1000): number {
+export function useNow(active: boolean, everyMs = 1000): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!active) return;

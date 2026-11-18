@@ -27,10 +27,11 @@ for (const [fixture, confirm] of [
   });
 }
 
-test("in a delivery auction the other bidders bid in private until the reveal", async ({
+test("in a delivery auction the other bidders bid in private until the round's fixed close", async ({
   page,
 }) => {
-  await page.goto("./?demo=1&fixture=deliveryBid&speed=slow");
+  test.setTimeout(60_000);
+  await page.goto("./?demo=1&fixture=deliveryBid&speed=slow&window=9000");
   const stage = page.getByTestId("auction-stage");
   await expect(stage).toHaveAttribute("data-phase", "bidding", { timeout: 20_000 });
   const others = stage.locator(
@@ -38,6 +39,11 @@ test("in a delivery auction the other bidders bid in private until the reveal", 
   );
   const mine = page.getByTestId("stage-envelope-0");
   await expect(mine).toHaveAttribute("data-look", "waiting");
+  // Everyone sees when the round closes (R-AUC-7): a fixed time, never earlier.
+  const clock = page.getByTestId("stage-closes");
+  await expect(clock).toContainText(/closes in \d+s/);
+  const closesAt = Date.parse((await clock.getAttribute("data-closes-at")) ?? "");
+  expect(Number.isFinite(closesAt)).toBe(true);
   // While the round is open, every other envelope looks the same, whether its bot has bid or not
   // (the bots bid on their own clock meanwhile).
   const looks = async () =>
@@ -46,9 +52,14 @@ test("in a delivery auction the other bidders bid in private until the reveal", 
   expect(await looks()).toEqual(["private", "private"]);
   const composer = page.getByTestId("composer");
   if (!(await composer.isVisible())) await page.getByTestId("open-decision").click();
+  await expect(page.getByTestId("bid-window")).toContainText(/This round closes in \d+s/);
   await page.getByTestId("bid-amount-input").fill("0");
   await page.getByTestId("seal-bid").click();
-  // Ours is sealed; the round closes once every bot has bid, and only then do the others open.
+  await expect(page.getByTestId("stage-sealed-note")).toContainText(
+    /Your bid is sealed — the round closes in \d+s/,
+  );
+  // Ours is sealed; the bots bid within a few seconds, but the round stays closed to view until
+  // its window ends: only then do the others open, all at once.
   await expect
     .poll(
       async () => {
@@ -64,6 +75,8 @@ test("in a delivery auction the other bidders bid in private until the reveal", 
       { timeout: 30_000 },
     )
     .toBe("closed");
+  // (The page polls; allow for the clock's rounding.)
+  expect(Date.now()).toBeGreaterThanOrEqual(closesAt - 300);
   await expect(mine).toHaveAttribute("data-look", "open");
 });
 

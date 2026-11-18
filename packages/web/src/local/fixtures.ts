@@ -44,6 +44,7 @@ export function playUntil(
   kind: DecisionKind | "finished",
   botDelayMs = 700,
   maxSteps = 4000,
+  bidWindowMs?: number,
 ): LocalClient | null {
   const client = new LocalClient({
     seed,
@@ -53,6 +54,7 @@ export function playUntil(
     autoplayHuman: true,
     botDelayMs,
     paused: true,
+    ...(bidWindowMs === undefined ? {} : { bidWindowMs }),
   });
   for (let i = 0; i < maxSteps; i++) {
     if (kind === "finished" ? client.finished : client.humanOwes(kind)) {
@@ -68,10 +70,14 @@ export function playUntil(
   return null;
 }
 
-export function fixtureClient(name: FixtureName, botDelayMs: number): LocalClient | null {
+export function fixtureClient(
+  name: FixtureName,
+  botDelayMs: number,
+  bidWindowMs?: number,
+): LocalClient | null {
   const spec = FIXTURES[name];
   for (const seed of spec.seeds) {
-    const c = playUntil(seed, spec.players, spec.length, spec.kind, botDelayMs);
+    const c = playUntil(seed, spec.players, spec.length, spec.kind, botDelayMs, 4000, bidWindowMs);
     if (c) return c;
   }
   return null;

@@ -124,6 +124,7 @@ describe("the settled auction on stage", () => {
       seller: 1,
       phase: "bidding",
       cargo: { ...emptyCounts(), red: 1 },
+      closesAt: null,
       bidders: [0, 2].map((p) => ({
         player: p,
         hasBid: false,
@@ -161,6 +162,45 @@ describe("the settled auction on stage", () => {
       makeGameInfo(after).nameOf(2),
     );
     expect(r.getByTestId("stage-envelope-0").className).toContain("env-open");
+    r.unmount();
+  });
+
+  it("shows everyone the round's close time; after your bid, that it is sealed until then", async () => {
+    const client = new LocalClient({ seed: 3, players: 3, botDelayMs: 0 });
+    client.close();
+    const base = await client.getState();
+    const closesAt = new Date(Date.now() + 42_000).toISOString();
+    const live: DeliveryView = {
+      seller: 1,
+      phase: "bidding",
+      cargo: { ...emptyCounts(), red: 1 },
+      closesAt,
+      bidders: [0, 2].map((p) => ({
+        player: p,
+        hasBid: p === 0 ? true : null,
+        bid: null,
+        inRunoff: false,
+        hasRunoffBid: false,
+        runoffBid: null,
+      })),
+      runoffBidders: [],
+      finalists: [],
+    };
+    const s: StateSnapshot = structuredClone(base);
+    s.view.delivery = live;
+    s.view.you.delivery = { bid: 0, runoffBid: null, escrow: 0 };
+    const r = render(
+      <GameProvider value={makeGameInfo(s)}>
+        <AuctionStage events={[]} />
+      </GameProvider>,
+    );
+    expect(r.getByTestId("stage-closes").textContent).toMatch(/closes in (41|42)s/);
+    expect(r.getByTestId("stage-closes").getAttribute("data-closes-at")).toBe(closesAt);
+    expect(r.getByTestId("stage-sealed-note").textContent).toMatch(
+      /Your bid is sealed — the round closes in (41|42)s/,
+    );
+    // Not revealed early: the other envelope stays private.
+    expect(r.getByTestId("stage-envelope-2").getAttribute("data-look")).toBe("private");
     r.unmount();
   });
 

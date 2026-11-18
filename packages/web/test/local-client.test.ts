@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { LocalClient } from "../src/local/local-client.js";
 
 /** Plays bot moves until the human seat has an open decision. */
@@ -82,6 +82,54 @@ describe("LocalClient", () => {
     const page = await client.getEvents(0, 0);
     const later = await client.getEvents(page.seq, 2_000);
     expect(later.events.length).toBeGreaterThan(0);
+    client.close();
+  });
+});
+
+describe("LocalClient: a sealed round closes at its fixed time (R-AUC-7)", () => {
+  async function biddingFixture(bidWindowMs: number) {
+    vi.useFakeTimers();
+    const { playUntil } = await import("../src/local/fixtures.js");
+    for (const seed of [1, 2, 3, 4]) {
+      const c = playUntil(seed, 4, "short", "deliveryBid", 10, 4000, bidWindowMs);
+      if (c) return c;
+    }
+    throw new Error("no delivery auction for the human");
+  }
+  afterEach(() => vi.useRealTimers());
+
+  it("stays open with every bid in until the window end; the human's bid shares that deadline", async () => {
+    const client = await biddingFixture(5_000);
+    const before = await client.getState();
+    const closesAt = before.view.delivery?.closesAt;
+    expect(closesAt).toBeTruthy();
+    const mine = before.decisions.find((d) => d.kind === "deliveryBid");
+    if (!mine) throw new Error("no bid");
+    expect(mine.deadline).toBe(closesAt);
+    expect(await client.submit(mine.id, { kind: "deliveryBid", amount: 0 })).toMatchObject({
+      status: "accepted",
+    });
+    // The bots bid on their clock; every bid is in long before the window ends.
+    await vi.advanceTimersByTimeAsync(1_000);
+    const open = await client.getState();
+    expect(open.view.delivery?.phase).toBe("bidding");
+    const revealed = async () =>
+      (await client.getEvents(0, 0)).events.filter((e) => e.type === "bidsRevealed").length;
+    const reveals = await revealed();
+    expect(open.view.waitingFor.filter((w) => w.kind === "deliveryBid")).toHaveLength(2);
+    expect(client.viewOf(1).delivery?.phase).toBe("bidding");
+    await vi.advanceTimersByTimeAsync(4_100);
+    expect(await revealed()).toBe(reveals + 1);
+    client.close();
+  });
+
+  it("gives a human bid missing at the window end its default, $0", async () => {
+    const client = await biddingFixture(2_000);
+    await vi.advanceTimersByTimeAsync(2_100);
+    const page = await client.getEvents(0, 0);
+    const mine = page.events.filter((e) => e.type === "bidEscrowed" && e.player === 0);
+    expect(mine.at(-1)).toMatchObject({ amount: 0, round: "initial" });
+    expect((await client.getState()).view.delivery?.phase).not.toBe("bidding");
     client.close();
   });
 });

@@ -6,7 +6,7 @@ import type { GameClient } from "./client/api.js";
 import { HttpClient } from "./client/http.js";
 import { takeToken } from "./client/token.js";
 import { fixtureClient, isFixture } from "./local/fixtures.js";
-import { LocalClient } from "./local/local-client.js";
+import { DEMO_BID_WINDOW_MS, LocalClient } from "./local/local-client.js";
 
 export const SPEEDS = { slow: 1400, normal: 650, fast: 180, turbo: 25 } as const;
 export type Speed = keyof typeof SPEEDS;
@@ -17,6 +17,8 @@ export interface DemoSettings {
   length: GameLength;
   speed: Speed;
   autoplay: boolean;
+  /** `?window=<ms>`: how long a sealed delivery round stays open (default DEMO_BID_WINDOW_MS). */
+  bidWindowMs: number;
 }
 
 export type Boot =
@@ -43,6 +45,7 @@ export function demoSettings(search: string): DemoSettings {
     speed: speed && speed in SPEEDS ? (speed as Speed) : "normal",
     // The human plays seat 0; `?spectate=1` lets a bot play it too.
     autoplay: params.get("spectate") === "1",
+    bidWindowMs: Math.max(500, intParam(params, "window") ?? DEMO_BID_WINDOW_MS),
   };
 }
 
@@ -53,7 +56,7 @@ export function boot(win: Window, dev: boolean): Boot {
     const settings = demoSettings(win.location.search);
     const fixture = params.get("fixture");
     if (isFixture(fixture)) {
-      const client = fixtureClient(fixture, SPEEDS[settings.speed]);
+      const client = fixtureClient(fixture, SPEEDS[settings.speed], settings.bidWindowMs);
       if (client) return { kind: "demo", client, settings };
     }
     const client = new LocalClient({
@@ -63,6 +66,7 @@ export function boot(win: Window, dev: boolean): Boot {
       human: 0,
       autoplayHuman: settings.autoplay,
       botDelayMs: SPEEDS[settings.speed],
+      bidWindowMs: settings.bidWindowMs,
     });
     return { kind: "demo", client, settings };
   }

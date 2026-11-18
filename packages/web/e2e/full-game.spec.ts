@@ -12,7 +12,7 @@ test("a game runs to the final scoring ceremony, which shows every score and a w
     if (m.type() === "error") errors.push(m.text());
   });
   page.on("pageerror", (e) => errors.push(String(e)));
-  await page.goto("./?demo=1&seed=11&players=3&length=short&speed=turbo");
+  await page.goto("./?demo=1&seed=11&players=3&length=short&speed=turbo&window=3000");
   await expect(page.getByTestId("sea-map")).toBeVisible();
 
   // Three turns by hand: produce when possible, then end the turn.

@@ -65,7 +65,7 @@ test("a human plays every kind of move through the controls", async ({ page }) =
     if (m.type() === "error") errors.push(m.text());
   });
   page.on("pageerror", (e) => errors.push(String(e)));
-  await page.goto(`./?demo=1&seed=${SEED}&players=3&length=short&speed=turbo`);
+  await page.goto(`./?demo=1&seed=${SEED}&players=3&length=short&speed=turbo&window=2500`);
   await expect(page.getByTestId("sea-map")).toBeVisible();
 
   const done = new Set<Goal>();
@@ -240,7 +240,7 @@ test("a human plays every kind of move through the controls", async ({ page }) =
 });
 
 test("an illegal choice is refused with a reason and nothing changes", async ({ page }) => {
-  await page.goto("./?demo=1&seed=5&players=3&speed=fast");
+  await page.goto("./?demo=1&seed=5&players=3&speed=fast&window=2500");
   await expect(page.getByTestId("actions").or(page.getByTestId("composer"))).toBeVisible({
     timeout: 60_000,
   });
