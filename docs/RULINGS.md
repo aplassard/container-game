@@ -64,6 +64,21 @@ another date.
   the server. Delaying a loan taken with a sealed bid until the reveal is
   not part of the owner's decision: it is a derived ruling (R-AUC-7),
   awaiting the owner's confirmation.
+- **R-AUC-7, R-AUC-8: a sealed round closes at a fixed time.** Decided by
+  owner, 2026-11-18: "A bidder should not be able to infer someone hasn't
+  bid yet." A sealed round (the bids, or the runoff) no longer closes when
+  its last bid is in. It closes only at its bid window end, the same time
+  for all its bidders, fixed when the round opens and shown to everyone;
+  never earlier, even when every bid is in. A bid may be made (once) at any
+  time before; a bidder with no bid at the close bids $0 (R-AUC-2, R-AUC-3).
+  - **The human's bid window.** This holds when the human bids too: in a
+    sealed round the human's bid has the same window as every bidder's,
+    with a visible countdown, because a round that waited for the human
+    would tell the others, after the window, that the human had not bid.
+    The human's turns and other decisions keep their configured deadline
+    (none by default, R-PROTO-3).
+  - The window's length is a setting (`deadlines.bidWindowMs`, launcher
+    `--bid-window-ms`); by default the agent deadline, at most 60 s.
 - **R-RULE-36: a dead economy that cannot reach the game end.** Decided by
   owner, 2026-11-18. When no player can ever again act toward the game end
   (every hand empty, every player at the loan limit, no container on any
@@ -106,6 +121,7 @@ There are no open owner decisions.
 - **Ruling:** Decided by owner, 2026-11-11 (see [Owner decisions](#owner-decisions)).
   - Agents always have a deadline.
   - By default the human has none. A human deadline can be configured.
+  - Exception: a sealed round's bids, the human's included, close with the round at its bid window end (owner decision 2026-11-18, R-AUC-7, R-AUC-8).
   - When an open decision's deadline passes, the server resolves it with the default for its kind, with `by: timeout`. The defaults are R-PROTO-4, R-PROTO-8, R-AUC-2, R-AUC-3, R-AUC-4 and R-RULE-29.
 - **Rationale:**
   - Progress must not depend on any agent: the game advances even if every agent is dead.
@@ -225,34 +241,35 @@ There are no open owner decisions.
 - **Ruling:**
   - Every party, the seller included, sees the following:
     - its own amounts and its own status (whether it has bid), always;
-    - every initial bid, and that every bidder has bid, once the bid phase closes (every bid decision resolved, by submission or timeout);
-    - every runoff bid, once the runoff closes.
+    - every initial bid, and that every bidder has bid, once the bid phase closes (at its fixed close, R-AUC-8);
+    - every runoff bid, once the runoff closes;
+    - when the open round closes (its bid window end), from the moment it opens.
   - Nothing else about amounts. The seller has no special access.
   - **Who has bid is sealed too** (owner decision, 2026-11-18). Until a round closes, nothing another party can observe changes when a bidder bids in it or times out:
     - views: another bidder's `hasBid` (in the runoff, `hasRunoffBid`) is `null`, "not shown", rather than true or false; its decision of the round stays in `waitingFor` until the round closes, resolved or not. So `waitingFor` lists every other bidder of an open round: it never shows who is still deciding;
-    - events: every event of a bid or runoff bid that does not close its round (`decisionResolved`, `loanTaken`, `bidPlaced` / `runoffBidPlaced`, `bidEscrowed`) is private to the bidder;
+    - events: every event of a bid or runoff bid (`decisionResolved`, `loanTaken`, `bidPlaced` / `runoffBidPlaced`, `bidEscrowed`) is private to the bidder; no bid closes its round;
     - loans (**derived ruling**, not the owner's decision itself; to be confirmed by the owner): a loan taken with a bid or runoff bid is left out of the bidder's public loan count until the round closes, and the reveal event names it (`bidsRevealed` / `runoffRevealed` carry each bid's `loans`). At the table a loan is visible at once: on pg. 16 the loan card goes next to the player's board as soon as it is taken, and the example there has a player take a loan before bidding; the earlier ruling kept such a loan public at once for that reason. In the digital game a loan during an auction can only be taken together with a bid or runoff bid (R-AUC-6), so a loan shown at once would show that the player has bid, which the owner's decision forbids. The loan is therefore delayed until the reveal, not hidden for good: every loan is public from its round's close on;
     - the server: each seat's events are numbered in its own sequence (1, 2, 3, ... over the events it may see), so another seat's private events never move a seat's `seq` or leave gaps it could count; deadlines that pass at the same moment (a round's bids share one deadline) fire in one batch, waking each seat once; a submission for another seat's decision is `not_owner` whether it is open or resolved (R-PROTO-2).
-  - What remains observable: the round's own state. A round closes on its last bid (R-AUC-8), and the close is public, so a bidder can infer:
-    - while the round stays open after its own bid, that at least one other bidder has not bid yet. With two bidders in the round (every 3-player auction, most runoffs) this names the other bidder;
-    - when its own bid closes the round, that it was the last to bid (the reveal comes with its reply);
-    - nothing else: not which of several others are still deciding, nor the order of their bids.
-  - The seller, and in a runoff the bidders not in it, learn nothing until the close.
-  - If the last bid of a round is a timeout, the reveal comes at the shared deadline; the amounts are revealed then anyway, and `by: timeout` is not.
-  - This falls short of the decision's wording for the bidders themselves ("other seats do not see whether a player has already bid"): hiding it from them too would need rounds that close only at a fixed time instead of on the last bid, which is a different rule and is left to the owner.
+  - **Not even the round's close tells who had bid** (owner decision, 2026-11-18): a round closes only at its fixed time, its bid window end, set when it opens and the same for everyone (R-AUC-8). Before the decision, a round closed on its last bid, so a bidder whose bid left the round open knew that another had not bid yet, and the bidder whose bid closed it knew it was the last; that known limit is gone. Now every seat, the other bidders included, observes the same until and at the close whether, when and how (a bid or a timeout) a bidder bids:
+    - the bidders' own replies say only that their bid was accepted; the round stays open;
+    - at the close, the bids still open time out ($0) and the round is revealed, in one batch of the server's deadline machinery, waking each seat once.
+  - The human is a bidder like the others: its bid has the round's window, so the round never waits for it (see [Owner decisions](#owner-decisions)).
   - Escrow movements are not public events until the reveal (see R-RULE-13).
   - A stored resolution is echoed only to its owner (R-PROTO-2).
   - Whether a bid or runoff bid was resolved by timeout (`by: timeout`) is hidden from everyone but its owner: a timed-out bid is known to be $0 (R-AUC-2), so revealing the timeout would reveal the amount. A timeout and a $0 bid look the same to the others, before and after the reveal.
-- **Rationale:** Checked as `SealedBids` (`SealedAmounts` and `SealedStatus`). The naive variants leaked: showing running totals during the runoff (DA-F3), echoing a stored bid to a non-owner (DA-F1), showing who has bid (DA-F8), and showing a loan taken with a bid at once (DA-F9). Event counts, sequence numbers and wake-ups are outside the specs; the server's non-interference property test (`packages/server/test/sealed.test.ts`) compares everything a seat observes over the API in runs that differ only in another bidder's bid.
+- **Rationale:** Checked as `SealedBids` (`SealedAmounts` and `SealedStatus`), `FixedClose` and `CloseNeverWaits`. The naive variants leaked: showing running totals during the runoff (DA-F3), echoing a stored bid to a non-owner (DA-F1), showing who has bid (DA-F8), showing a loan taken with a bid at once (DA-F9), and closing a round on its last bid (DA-F10). Event counts, sequence numbers and wake-ups are outside the specs; the server's non-interference property test (`packages/server/test/sealed.test.ts`) compares everything a seat observes over the API in runs that differ only in another bidder's bid.
 
 ### R-AUC-8: Phase boundaries
 - **Question:** When does the bid phase or the runoff close?
 - **Rulebook:** not in rulebook — digital adaptation.
 - **Ruling:**
-  - A phase closes in the same transaction that resolves its last open decision, whether by submission or timeout. The next decisions are issued in that transaction too: runoff decisions to the tied bidders in turn order after the seller, or the seller decision.
+  - A sealed round (the bids, or the runoff) closes at a fixed time, its bid window end (owner decision 2026-11-18, R-AUC-7): `deadlines.bidWindowMs` after it opened, by default the agent deadline, at most 60 s. It never closes earlier, not even with every bid in. The round has a `roundClose` decision, owned by the seller but never submitted (a submission for it is always rejected the same way); every bid decision of the round, the human's included, and the `roundClose` have the window end as their deadline. At that time the server times out the bids still open ($0, R-AUC-2, R-AUC-3), then resolves the `roundClose`, all in one batch.
+  - The round closes in the transaction that resolves its `roundClose`. The next decisions are issued in that transaction too: runoff decisions to the tied bidders in turn order after the seller, with the runoff's own `roundClose`, or the seller decision.
+  - After a restart the window end is read back from the decision table; a window that ended while the server was down closes at boot.
+  - Games saved before this decision finish the auction they were in under the old rule (a round closed in the transaction of its last bid); every auction opened after the reopening closes at a fixed time.
   - The bid decisions are issued in the transaction of the Sail to Container Island, one per opponent, in turn order after the seller. Their order of resolution never matters: each bid only moves its own bidder's cash into escrow.
   - There is exactly one runoff (R-RULE-5c).
-- **Rationale:** Atomic phase transitions leave no window where a phase is "all bids in" but not yet closed.
+- **Rationale:** A close at a fixed time tells no one who had bid (DA-F10). Atomic transitions leave no window where a round is "closed" but its next phase not yet open.
 
 ## Off-Shore Bank (R-BANK)
 
