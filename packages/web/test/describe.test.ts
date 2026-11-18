@@ -54,6 +54,17 @@ describe("event log text", () => {
     expect(seen.has("deliverySettled")).toBe(true);
   });
 
+  it("says why the game ended", () => {
+    const scores = { players: [], ranking: [], winners: [] };
+    const finished = (reason: "supplyExhausted" | "deadEconomy") =>
+      describeEvent({ type: "gameFinished", reason, scores, visibility: { to: "all" } }, nameOf, 0)
+        ?.text;
+    expect(finished("supplyExhausted")).toBe("The game is over. Final scoring!");
+    expect(finished("deadEconomy")).toBe(
+      "No one can act any more, so the game is over. Final scoring!",
+    );
+  });
+
   it("says 'your' rather than \"You's\"", () => {
     const e: GameEvent = {
       type: "harborPurchased",

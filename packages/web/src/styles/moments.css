@@ -37,6 +37,11 @@
   text-shadow: 0 0 24px rgba(255, 181, 71, 0.35);
   outline: none;
 }
+.ceremony-reason {
+  margin: 8px 0 0;
+  font-size: 14px;
+  color: var(--ink-dim);
+}
 .ceremony-actions {
   display: flex;
   gap: 8px;

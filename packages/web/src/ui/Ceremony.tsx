@@ -3,7 +3,7 @@
 // (with confetti in the container colours). The steps play one after another; "Show all" jumps
 // to the end, and with reduced motion everything is shown at once.
 
-import type { Color, PlayerScore, Scores, ScoringRow } from "@container/engine";
+import type { Color, GameEndReason, PlayerScore, Scores, ScoringRow } from "@container/engine";
 import { type CSSProperties, useEffect, useMemo, useRef, useState } from "react";
 import { CONTAINER_HEX } from "../game/seats.js";
 import { Box } from "./Box.js";
@@ -259,10 +259,13 @@ function Podium({ scores }: { scores: Scores }) {
 
 export function Ceremony({
   scores,
+  endReason = "supplyExhausted",
   onClose,
   instant = false,
 }: {
   scores: Scores;
+  /** Why the game ended: a dead economy (R-RULE-36) gets one line of explanation. */
+  endReason?: GameEndReason;
   onClose: () => void;
   /** Show the end result at once (the ceremony was already watched). */
   instant?: boolean;
@@ -336,6 +339,11 @@ export function Ceremony({
                 "The cards are revealed…"
               )}
             </h2>
+            {endReason === "deadEconomy" ? (
+              <p className="ceremony-reason" data-testid="end-reason">
+                The game ended early: no one could act any more.
+              </p>
+            ) : null}
           </div>
           <div className="ceremony-actions">
             {!done ? (

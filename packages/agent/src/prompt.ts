@@ -108,6 +108,10 @@ export function eventText(e: ServerEvent, you: number): string | null {
       return `${who(e.player)} defaulted on interest`;
     case "gameEndTriggered":
       return `the game will end after ${who(e.player)}'s turn (supply out of ${e.emptyColors.join(", ")})`;
+    case "gameFinished":
+      return e.reason === "deadEconomy"
+        ? "the game is over: no one could act any more (no cash, every loan taken, nothing to sell)"
+        : "the game is over: the supply ran out";
     case "bidEscrowed":
       return `your ${e.round} bid of $${e.amount} is in escrow`;
     default:

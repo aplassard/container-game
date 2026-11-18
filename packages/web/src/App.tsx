@@ -129,6 +129,7 @@ export function App({ session, demo }: { session: GameSession; demo?: LocalClien
             scoresOpen ? (
               <Ceremony
                 scores={view.scores}
+                endReason={view.endReason}
                 instant={scoresSeen}
                 onClose={() => {
                   setScoresOpen(false);
