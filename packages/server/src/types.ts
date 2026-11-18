@@ -79,7 +79,10 @@ export interface SeatState {
   gameId: string;
   you: PlayerId;
   seats: SeatInfo[];
-  /** The caller's event high-water mark: the seq of the last event the caller may see (0: none). */
+  /**
+   * The caller's event high-water mark: the seq (in the caller's own sequence) of the last event
+   * the caller may see, i.e. how many it may see (0: none).
+   */
   seq: number;
   phase: GamePhase;
   /** The engine's `viewFor(state, you)`. */
@@ -90,7 +93,10 @@ export interface SeatState {
   scores?: Scores;
 }
 
-/** An event as served: the engine event plus its global sequence number and commit time. */
+/**
+ * An event as served: the engine event plus its sequence number in the caller's own sequence
+ * (1, 2, 3, ... over the events the caller may see, without gaps) and its commit time.
+ */
 export type ServedEvent = GameEvent & { seq: number; at: string };
 
 /** `GET /api/events`. */

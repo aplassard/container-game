@@ -17,6 +17,12 @@
 //
 // Secrets: the seed lives only in the meta table; tokens only as SHA-256 hashes. No method returns
 // the seed, the PRNG state, another seat's secrets, or a stored resolution to anyone but its owner.
+//
+// Sequence numbers: the event log has a global seq, but a seat is only ever shown its own sequence
+// (1, 2, 3, ... over the events it may see, without gaps). A global number would let a seat count
+// the events it cannot see: during a sealed round, that would tell it that another bidder has bid
+// (R-AUC-7). With per-seat numbers, an event private to another seat changes nothing a seat can
+// observe: not its seq, its events, its long-polls or its stream.
 
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, renameSync, rmSync } from "node:fs";
@@ -158,8 +164,11 @@ export class GameServer {
   private state: GameState;
   private lastSeq: number;
   private resolutionCount: number;
-  /** Per seat: the seq of the last event that seat may see. */
-  private readonly highWater: number[];
+  /**
+   * Per seat: the global seqs of the events that seat may see, in order. A seat's own sequence
+   * number for an event is its position here plus one; its high-water mark is the length.
+   */
+  private readonly visible: number[][];
   /** Open decision id → deadline (epoch ms) or null. */
   private readonly deadlines = new Map<number, number | null>();
   private readonly timers = new Map<number, Timer>();
@@ -210,10 +219,22 @@ export class GameServer {
         "SELECT n, decision_id, choice_json, resolved_by, at FROM resolutions WHERE n > ? ORDER BY n",
       ),
     };
-    const hw = db.prepare(
-      "SELECT coalesce(max(seq), 0) AS seq FROM events WHERE audience IS NULL OR audience = ?",
-    );
-    this.highWater = seats.map((s) => int(hw.get(s.seat) ?? {}, "seq"));
+    this.visible = seats.map(() => []);
+    for (const r of db.prepare("SELECT seq, audience FROM events ORDER BY seq").all()) {
+      this.see(int(r, "seq"), intOrNull(r, "audience"));
+    }
+  }
+
+  /** Records that global event `seq` is visible to its audience (every seat if null). */
+  private see(seq: number, audience: PlayerId | null): void {
+    for (const s of this.seats) {
+      if (audience === null || audience === s.seat) this.visible[s.seat]?.push(seq);
+    }
+  }
+
+  /** `seat`'s high-water mark: its own sequence number of the last event it may see (0: none). */
+  private highWater(seat: PlayerId): number {
+    return this.visible[seat]?.length ?? 0;
   }
 
   // ---------------------------------------------------------------------------------------------
@@ -474,7 +495,7 @@ export class GameServer {
       if (!verdict.ok) return { status: "rejected", reason: verdict.reason };
       // 4. Apply.
       this.apply(this.openDecision(decisionId), plain.value as Choice, "player");
-      return { status: "accepted", seq: this.highWater[seat] ?? 0 };
+      return { status: "accepted", seq: this.highWater(seat) };
     });
   }
 
@@ -566,11 +587,10 @@ export class GameServer {
     this.lastSeq = firstSeq + result.events.length - 1;
     const woke: PlayerId[] = [];
     result.events.forEach((event, i) => {
+      const audience = audienceOf(event);
+      this.see(firstSeq + i, audience);
       for (const s of this.seats) {
-        if (audienceOf(event) === null || audienceOf(event) === s.seat) {
-          if (!woke.includes(s.seat)) woke.push(s.seat);
-          this.highWater[s.seat] = firstSeq + i;
-        }
+        if ((audience === null || audience === s.seat) && !woke.includes(s.seat)) woke.push(s.seat);
       }
     });
     this.deadlines.delete(decision.id);
@@ -601,7 +621,7 @@ export class GameServer {
       gameId: this.gameId,
       you: seat,
       seats: this.seatList(),
-      seq: this.highWater[seat] ?? 0,
+      seq: this.highWater(seat),
       phase: view.phase,
       view,
       decisions,
@@ -610,26 +630,32 @@ export class GameServer {
     return out;
   }
 
-  /** The events `seat` may see with seq > `after`, at most one page (`GET /api/events`). */
+  /**
+   * The events `seat` may see after its own sequence number `after`, at most one page
+   * (`GET /api/events`). Each is numbered in the seat's own sequence.
+   */
   eventsFor(seat: PlayerId, after: number, limit = EVENTS_PAGE_SIZE): EventsPage {
     this.usable();
     this.seatIndex(seat);
     if (!Number.isSafeInteger(after) || after < 0) {
       throw new RangeError("after must be a non-negative integer");
     }
-    const from = after;
+    const seen = this.visible[seat] ?? [];
+    if (after >= seen.length) return { events: [], seq: seen.length, more: false };
+    // The global seq of the seat's event number `after` (0 before its first one).
+    const from = after === 0 ? 0 : (seen[after - 1] ?? 0);
     const size = Math.max(1, Math.min(EVENTS_PAGE_SIZE, Math.floor(limit)));
     const rows = this.stmts.eventsAfter.all(from, seat, size + 1);
     const more = rows.length > size;
     const events = rows.slice(0, size).map(
-      (r): ServedEvent => ({
-        seq: int(r, "seq"),
+      (r, i): ServedEvent => ({
+        seq: after + i + 1,
         at: new Date(int(r, "at")).toISOString(),
         ...(JSON.parse(text(r, "json")) as GameEvent),
       }),
     );
     const last = events.at(-1);
-    return { events, seq: last ? last.seq : (this.highWater[seat] ?? 0), more };
+    return { events, seq: last ? last.seq : seen.length, more };
   }
 
   /**
