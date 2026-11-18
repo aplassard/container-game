@@ -10,6 +10,7 @@ import {
   type ApplyStage,
   GameServer,
   matchesStoredEvent,
+  matchesStoredRow,
   ReplayMismatchError,
   resolutionLogOf,
 } from "../src/game-server.js";
@@ -215,6 +216,290 @@ describe("replay verification on boot", () => {
       visibility: { to: "all" },
     });
     expect(matchesStoredEvent(otherScores, finished("supplyExhausted"))).toBe(false);
+  });
+
+  /**
+   * Rewrites the stored events of a game as builds before the owner's decision of 2026-11-18
+   * (R-AUC-7) wrote them: a sealed bid's `decisionResolved`, `bidPlaced` / `runoffBidPlaced` and
+   * non-forced `loanTaken` public, and the reveals without `loans`. Returns how many rows changed.
+   */
+  function writtenByEarlierBuild(path: string): number {
+    const db = new DatabaseSync(path);
+    try {
+      const rows = db
+        .prepare(
+          `SELECT e.seq, e.audience, e.json, d.kind FROM events e
+             JOIN resolutions r ON r.n = e.resolution JOIN decisions d ON d.id = r.decision_id`,
+        )
+        .all();
+      const update = db.prepare("UPDATE events SET audience = ?, json = ? WHERE seq = ?");
+      let changed = 0;
+      for (const row of rows) {
+        const event = JSON.parse(String(row.json)) as GameEvent;
+        const sealed = row.kind === "deliveryBid" || row.kind === "runoffBid";
+        let old: unknown = null;
+        if (
+          sealed &&
+          row.audience !== null &&
+          (event.type === "decisionResolved" ||
+            event.type === "bidPlaced" ||
+            event.type === "runoffBidPlaced" ||
+            (event.type === "loanTaken" && !event.forced))
+        ) {
+          old = { ...event, visibility: { to: "all" } };
+        } else if (event.type === "bidsRevealed" || event.type === "runoffRevealed") {
+          old = { ...event, bids: event.bids.map(({ loans: _, ...b }) => b) };
+        }
+        if (old === null) continue;
+        update.run(null, JSON.stringify(old), Number(row.seq));
+        changed += 1;
+      }
+      return changed;
+    } finally {
+      db.close();
+    }
+  }
+
+  /** A sealed bid of all the cash in hand plus a loan, when one is available. */
+  function allIn(server: GameServer, seat: number, id: number, kind: "deliveryBid" | "runoffBid") {
+    const { view } = server.stateFor(seat);
+    const loans = (view.players[seat]?.loans ?? 2) < 2 ? 1 : 0;
+    const choice: Choice = { kind, amount: view.you.cash + 10 * loans, loans };
+    expect(server.submit(seat, id, choice).status).toBe("accepted");
+  }
+
+  /** One random step; a sealed bid goes all in with a loan. */
+  function stepWithLoans(server: GameServer, rng: Rng): void {
+    const { seat, decision } = rng.pick(allOpen(server));
+    if (decision.kind === "deliveryBid" || decision.kind === "runoffBid") {
+      allIn(server, seat, decision.id, decision.kind);
+      return;
+    }
+    const choice = chooseFromState(server, seat, decision, rng);
+    expect(server.submit(seat, decision.id, choice).status).toBe("accepted");
+  }
+
+  /** What the seats know (their seq aside: old public events now count for every seat). */
+  function knowledge(server: GameServer) {
+    return server.seatList().map(({ seat }) => {
+      const { gameId: _, seq: __, ...state } = server.stateFor(seat);
+      return state;
+    });
+  }
+
+  function expectGaplessSeqs(server: GameServer): void {
+    for (const { seat } of server.seatList()) {
+      const events: number[] = [];
+      for (let after = 0; ; ) {
+        const page = server.eventsFor(seat, after);
+        events.push(...page.events.map((e) => e.seq));
+        after = page.seq;
+        if (!page.more) break;
+      }
+      expect(events).toEqual(events.map((_, i) => i + 1));
+      expect(server.stateFor(seat).seq).toBe(events.length);
+    }
+  }
+
+  describe("games saved before who has bid was sealed (R-AUC-7, 2026-11-18)", () => {
+    const situations: [string, (server: GameServer) => boolean][] = [
+      [
+        "after an auction settled, with a bid on a loan",
+        (server) =>
+          server.stateFor(0).view.delivery === null &&
+          server.eventsFor(0, 0).events.some((e) => e.type === "deliverySettled"),
+      ],
+      [
+        "in the middle of the bidding, a bid on a loan in",
+        (server) => {
+          const d = server.stateFor(0).view.delivery;
+          const open = allOpen(server).filter((o) => o.decision.kind === "deliveryBid").length;
+          return d?.phase === "bidding" && open > 0 && open < d.bidders.length;
+        },
+      ],
+      [
+        "in the middle of a runoff, a runoff bid on a loan in",
+        (server) => {
+          // Every bid $0: a tie of all bidders, so a runoff (R-RULE-5a).
+          for (const o of allOpen(server).filter((x) => x.decision.kind === "deliveryBid")) {
+            server.submit(o.seat, o.decision.id, { kind: "deliveryBid", amount: 0 });
+          }
+          const runoff = allOpen(server).filter((o) => o.decision.kind === "runoffBid");
+          const [first] = runoff;
+          if (!first || runoff.length < 2) return false;
+          allIn(server, first.seat, first.decision.id, "runoffBid");
+          return true;
+        },
+      ],
+    ];
+    for (const [name, reached] of situations) {
+      it(`reopens a game saved ${name}, to the same state, and plays it on`, () => {
+        const { server, path, clock } = createServer();
+        const rng = new Rng(17);
+        for (let i = 0; !reached(server); i++) {
+          assert(i < 3000 && server.phase !== "finished", "the situation was not reached");
+          stepWithLoans(server, rng);
+        }
+        const expected = knowledge(server);
+        server.close();
+        expect(writtenByEarlierBuild(path)).toBeGreaterThan(0);
+        // The old public bid events were taken with a loan: their rows really changed.
+        const reopened = GameServer.open(path, { clock });
+        try {
+          expect(knowledge(reopened)).toEqual(expected);
+          expectGaplessSeqs(reopened);
+          playToEnd(reopened, new Rng(5));
+        } finally {
+          reopened.close();
+        }
+        // Old rows and new ones in one database: it still replays.
+        const again = GameServer.open(path, { clock });
+        try {
+          expect(again.phase).toBe("finished");
+          expectGaplessSeqs(again);
+        } finally {
+          again.close();
+        }
+      });
+    }
+
+    const tamperings: [string, string][] = [
+      [
+        "a bid's amount made public",
+        `UPDATE events SET audience = NULL, json = json_set(json, '$.visibility', json('{"to":"all"}'))
+           WHERE seq = (SELECT min(seq) FROM events WHERE json LIKE '%"bidEscrowed"%')`,
+      ],
+      [
+        "an old public bid event about another player",
+        `UPDATE events SET json = json_set(json, '$.player', (json_extract(json, '$.player') + 1) % 3)
+           WHERE seq = (SELECT min(seq) FROM events WHERE json LIKE '%"bidPlaced"%')`,
+      ],
+      [
+        "an old reveal with another amount",
+        `UPDATE events SET json = json_set(json, '$.bids[0].amount', json_extract(json, '$.bids[0].amount') + 1)
+           WHERE seq = (SELECT min(seq) FROM events WHERE json LIKE '%"bidsRevealed"%')`,
+      ],
+      [
+        "a turn's decisionResolved made private",
+        `UPDATE events SET audience = 0, json = json_set(json, '$.visibility', json('{"to":"player","player":0}'))
+           WHERE seq = (SELECT min(seq) FROM events WHERE json LIKE '%"decisionResolved"%')`,
+      ],
+    ];
+    for (const [what, sql] of tamperings) {
+      it(`still refuses any other difference: ${what}`, () => {
+        const { server, path, clock } = createServer();
+        const rng = new Rng(17);
+        while (!server.eventsFor(0, 0).events.some((e) => e.type === "deliverySettled")) {
+          stepWithLoans(server, rng);
+        }
+        server.close();
+        writtenByEarlierBuild(path);
+        GameServer.open(path, { clock }).close(); // the old form itself opens
+        const db = new DatabaseSync(path);
+        expect(Number(db.prepare(sql).run().changes)).toBe(1);
+        db.close();
+        expect(() => GameServer.open(path, { clock })).toThrow(ReplayMismatchError);
+      });
+    }
+  });
+
+  it("matches the sealed-bid events of earlier builds only in exactly the old form", () => {
+    const priv = { to: "player" as const, player: 2 };
+    const pub = { to: "all" as const };
+    const old = (event: GameEvent) => ({
+      audience: null,
+      json: JSON.stringify({ ...event, visibility: pub }),
+    });
+    const resolved: GameEvent = {
+      type: "decisionResolved",
+      decisionId: 9,
+      player: 2,
+      visibility: priv,
+    };
+    const placed: GameEvent = { type: "bidPlaced", player: 2, visibility: priv };
+    const runoffPlaced: GameEvent = { type: "runoffBidPlaced", player: 2, visibility: priv };
+    const loan: GameEvent = {
+      type: "loanTaken",
+      player: 2,
+      count: 1,
+      forced: false,
+      visibility: priv,
+    };
+    const escrow: GameEvent = {
+      type: "bidEscrowed",
+      player: 2,
+      round: "initial",
+      amount: 4,
+      visibility: priv,
+    };
+    // Stored public, replayed private to the bidder: only these, only for its sealed decision.
+    for (const e of [resolved, placed, loan])
+      expect(matchesStoredRow(old(e), e, "deliveryBid")).toBe(true);
+    for (const e of [resolved, runoffPlaced, loan])
+      expect(matchesStoredRow(old(e), e, "runoffBid")).toBe(true);
+    expect(matchesStoredRow(old(placed), placed, "runoffBid")).toBe(false);
+    expect(matchesStoredRow(old(runoffPlaced), runoffPlaced, "deliveryBid")).toBe(false);
+    for (const kind of ["turn", "sellerDecision", "seizure"] as const) {
+      expect(matchesStoredRow(old(resolved), resolved, kind)).toBe(false);
+      expect(matchesStoredRow(old(loan), loan, kind)).toBe(false);
+    }
+    // Never a bid's amount, a forced loan, another player's event, or any other difference.
+    expect(matchesStoredRow(old(escrow), escrow, "deliveryBid")).toBe(false);
+    const forced: GameEvent = { ...loan, forced: true } as GameEvent;
+    expect(matchesStoredRow(old(forced), forced, "deliveryBid")).toBe(false);
+    const misdirected: GameEvent = { ...placed, visibility: { to: "player", player: 1 } };
+    expect(matchesStoredRow(old(misdirected), misdirected, "deliveryBid")).toBe(false);
+    expect(
+      matchesStoredRow(
+        { audience: null, json: JSON.stringify({ ...loan, count: 2, visibility: pub }) },
+        loan,
+        "deliveryBid",
+      ),
+    ).toBe(false);
+    expect(matchesStoredRow({ audience: 1, json: old(placed).json }, placed, "deliveryBid")).toBe(
+      false,
+    );
+    // The reveals: without `loans` (as earlier builds wrote them), or exactly.
+    const revealed: GameEvent = {
+      type: "bidsRevealed",
+      seller: 0,
+      bids: [
+        { player: 1, amount: 3, loans: 0 },
+        { player: 2, amount: 25, loans: 1 },
+      ],
+      visibility: pub,
+    };
+    const without = JSON.stringify({
+      ...revealed,
+      bids: [
+        { player: 1, amount: 3 },
+        { player: 2, amount: 25 },
+      ],
+    });
+    expect(matchesStoredRow({ audience: null, json: without }, revealed, "deliveryBid")).toBe(true);
+    expect(matchesStoredRow({ audience: 2, json: without }, revealed, "deliveryBid")).toBe(false);
+    expect(matchesStoredEvent(without.replace('"amount":25', '"amount":24'), revealed)).toBe(false);
+    expect(
+      matchesStoredEvent(
+        JSON.stringify({
+          ...revealed,
+          bids: [
+            { player: 1, amount: 3 },
+            { player: 2, amount: 25, loans: 1 },
+          ],
+        }),
+        revealed,
+      ),
+    ).toBe(false);
+    const runoff: GameEvent = {
+      type: "runoffRevealed",
+      seller: 0,
+      bids: [{ player: 1, amount: 2, loans: 1, total: 7 }],
+      visibility: pub,
+    };
+    const oldRunoff = JSON.stringify({ ...runoff, bids: [{ player: 1, amount: 2, total: 7 }] });
+    expect(matchesStoredEvent(oldRunoff, runoff)).toBe(true);
+    expect(matchesStoredEvent(oldRunoff.replace('"total":7', '"total":8'), runoff)).toBe(false);
   });
 
   it("refuses a changed seed or config even before the first resolution (setup digest)", () => {

@@ -1014,9 +1014,54 @@ function errorName(error: unknown): string {
  */
 export function matchesStoredEvent(storedJson: string, event: GameEvent): boolean {
   if (storedJson === JSON.stringify(event)) return true;
+  // Builds before the owner's decision of 2026-11-18 (R-AUC-7) revealed a round's bids without
+  // the loans taken with them (those loans were public `loanTaken` events at once).
+  if (event.type === "bidsRevealed") {
+    const bids = event.bids.map(({ loans: _, ...bid }) => bid);
+    return storedJson === JSON.stringify({ ...event, bids });
+  }
+  if (event.type === "runoffRevealed") {
+    const bids = event.bids.map(({ loans: _, ...bid }) => bid);
+    return storedJson === JSON.stringify({ ...event, bids });
+  }
   if (event.type !== "gameFinished" || event.reason !== "supplyExhausted") return false;
   const { reason: _, ...withoutReason } = event;
   return storedJson === JSON.stringify(withoutReason);
+}
+
+/** The sealed-bid events that builds before 2026-11-18 made public (R-AUC-7). */
+const ONCE_PUBLIC: ReadonlySet<GameEvent["type"]> = new Set([
+  "decisionResolved",
+  "bidPlaced",
+  "runoffBidPlaced",
+  "loanTaken",
+]);
+
+/**
+ * Whether a persisted event row (its audience and JSON) is the replayed `event`, emitted by the
+ * resolution of a decision of kind `kind`: `matchesStoredEvent` with the same audience, with one
+ * more exception. Builds before the owner's decision of 2026-11-18 (R-AUC-7) made the events of
+ * a sealed bid public; now they are private to the bidder. So a stored public event matches a
+ * replayed event private to bidder p only when the resolution is a `deliveryBid` or `runoffBid`
+ * decision, the event is that decision's `decisionResolved`, its `bidPlaced` (initial round) or
+ * `runoffBidPlaced` (runoff), or a non-forced `loanTaken`, all about p, and the JSON is
+ * otherwise identical. Such old events stay public when served: they were public already.
+ */
+export function matchesStoredRow(
+  stored: { audience: PlayerId | null; json: string },
+  event: GameEvent,
+  kind: DecisionKind,
+): boolean {
+  if (stored.audience === audienceOf(event)) return matchesStoredEvent(stored.json, event);
+  if (stored.audience !== null || event.visibility.to !== "player") return false;
+  const bidder = event.visibility.player;
+  const sealedKind =
+    (kind === "deliveryBid" && event.type !== "runoffBidPlaced") ||
+    (kind === "runoffBid" && event.type !== "bidPlaced");
+  if (!sealedKind || !ONCE_PUBLIC.has(event.type)) return false;
+  if (!("player" in event) || event.player !== bidder) return false;
+  if (event.type === "loanTaken" && event.forced) return false;
+  return stored.json === JSON.stringify({ ...event, visibility: { to: "all" } });
 }
 
 /**
@@ -1063,6 +1108,7 @@ function replay(
     ) {
       fail(`decision ${id} does not match its resolution`);
     }
+    const kind = state.openDecisions.find((d) => d.id === id)?.kind ?? "turn";
     let result: ReturnType<typeof resolve>;
     try {
       result = resolve(state, id, choice);
@@ -1075,8 +1121,11 @@ function replay(
         !stored ||
         int(stored, "seq") !== e + 1 ||
         int(stored, "resolution") !== n ||
-        intOrNull(stored, "audience") !== audienceOf(event) ||
-        !matchesStoredEvent(text(stored, "json"), event)
+        !matchesStoredRow(
+          { audience: intOrNull(stored, "audience"), json: text(stored, "json") },
+          event,
+          kind,
+        )
       ) {
         fail(`event ${e + 1} differs from the replay`);
       }

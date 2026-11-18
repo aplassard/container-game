@@ -172,6 +172,13 @@ same as `view.endReason` (`"supplyExhausted"` or `"deadEconomy"`, R-RULE-36). A 
 under a build from before R-RULE-36 was decided keeps its stored event, which has no `reason`;
 such a game always ended by the supply.
 
+A game saved by a build from before who has bid was sealed (R-AUC-7, 2026-11-18) reopens with its
+events as they were stored: the sealed bids it already had keep their public `decisionResolved`,
+`bidPlaced` / `runoffBidPlaced` and `loanTaken` events, and its `bidsRevealed` / `runoffRevealed`
+events have no `loans`. Every seat sees those public events, so its own sequence counts them;
+everything resolved after the reopen follows the current rules. Replay accepts exactly these two
+differences and refuses any other.
+
 ### `GET /api/events?after=<seq>&waitMs=<0..25000>`
 
 - Returns the caller's visible events with seq > `after` (default 0), at most 1000. `seq` is the
