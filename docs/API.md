@@ -107,11 +107,12 @@ type OpenDecision = OwnDecision & { deadline: string | null };
   `view.delivery.bidders`, another bidder's `hasBid` (in the runoff, `hasRunoffBid`) is `null`
   (not shown) until the round closes, then `true`; the caller's own is always `true` / `false`.
   `view.waitingFor` keeps listing every other bidder's decision of the open round, resolved or not,
-  until the round closes: the auction reads as waiting on all of its bidders. A loan taken with a
-  sealed bid is left out of that player's `loans` until the round closes (a derived ruling, R-AUC-7:
-  it would otherwise show the bid); the reveal event carries it (`bidsRevealed.bids[].loans`,
-  `runoffRevealed.bids[].loans`). Another seat's bid changes
-  nothing in the caller's state, `seq`, events, long-polls or stream until the round closes.
+  until the round closes: the auction reads as waiting on all of its bidders. The one exception is
+  a loan taken with a sealed bid: like every loan it is public at once (owner decision 2026-11-18,
+  R-AUC-7, R-RULE-13), as a public `loanTaken` event and in that player's `loans`; the reveal event
+  names it again (`bidsRevealed.bids[].loans`, `runoffRevealed.bids[].loans`). Apart from its loans,
+  another seat's bid changes nothing in the caller's state, `seq`, events, long-polls or stream
+  until the round closes.
 - `decisions` are the same decisions as `view.decisions` plus their `deadline`: `{ id, kind,
   moves, deadline }`, where `moves` is the engine helper output for the kind (`TurnMoves`,
   `DeliveryBidMoves`, `RunoffBidMoves`, `SellerMoves`, `ReturnPlacementMoves`,
@@ -175,11 +176,19 @@ under a build from before R-RULE-36 was decided keeps its stored event, which ha
 such a game always ended by the supply.
 
 A game saved by a build from before who has bid was sealed (R-AUC-7, 2026-11-18) reopens with its
-events as they were stored: the sealed bids it already had keep their public `decisionResolved`,
-`bidPlaced` / `runoffBidPlaced` and `loanTaken` events, and its `bidsRevealed` / `runoffRevealed`
-events have no `loans`. Every seat sees those public events, so its own sequence counts them;
+events as they were stored: the sealed bids it already had keep their public `decisionResolved` and
+`bidPlaced` / `runoffBidPlaced` events, and its `bidsRevealed` / `runoffRevealed` events have no
+`loans`. (Their `loanTaken` events were public, as they are now.) Every seat sees those public events, so its own sequence counts them;
 everything resolved after the reopen follows the current rules. Replay accepts exactly these two
 differences and refuses any other.
+
+A game saved by the build that kept a sealed bid's loans hidden until the reveal (main 6dbd2e4,
+before the owner decided on 2026-11-18 that they are public at once) reopens likewise: the loans
+taken with the sealed bids it already had keep their `loanTaken` event private to the bidder, so
+the other seats' event lists (and sequences) do not have them. Their loans are in the public
+`loans` of the view and in the round's reveal event all the same. Replay accepts exactly that
+difference (a non-forced `loanTaken` of the bidder, in the resolution of its `deliveryBid` or
+`runoffBid`, stored private to it) and refuses any other.
 
 ### `GET /api/events?after=<seq>&waitMs=<0..25000>`
 
@@ -238,7 +247,8 @@ it open. It ends when the server shuts down; reconnect with `after=<last id>`.
 - Whether a bid or runoff bid was resolved by timeout, to anyone but its owner (R-AUC-7).
 - While a round is open, any sign of whether a given seat has bid in it (owner decision
   2026-11-18): no response, event, `seq`, wake-up or stream byte changes when another seat bids or
-  times out. What a seat can infer from the round itself (it is still open, or it closed) is not
+  times out, except for the loans it takes with its bid, which are public at once (see "Known
+  limits"). What a seat can infer from the round itself (it is still open, or it closed) is not
   hidden; see "Known limits".
 - The seed and the PRNG state, in any response, event, or log line, during or after the game
   (obligation 16). Tokens, in any response or log line.
@@ -266,6 +276,12 @@ malformed paths).
   The seller, and in a runoff the bidders not in it, learn nothing at all until the close. Hiding
   this from the bidders would need rounds that close only at a fixed time, which is a different
   rule; the owner's decision is implemented within close-on-the-last-bid.
+- **Loans taken with a sealed bid are public at once** (owner decision 2026-11-18). A loan during
+  an open round can only be taken with a bid or runoff bid (R-AUC-6), so a public `loanTaken` of a
+  bidder while its round is open shows that it has bid, and that its bid may use the loan's $10.
+  The owner accepts this: at the table the loan card goes next to the player's board at once
+  (pg. 16). Nothing else of the bid (amount, escrow, whether a bid without a loan was made, its
+  timing) is shown before the close.
 - **The closing moment.** If a round closes exactly at the shared agent deadline, an observer can
   guess that the last bid timed out ($0, R-AUC-2). The amounts are revealed at that moment anyway;
   the `by` stays hidden, and a timed-out bid is otherwise indistinguishable from a $0 bid.
