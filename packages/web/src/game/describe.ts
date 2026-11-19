@@ -101,7 +101,10 @@ export function describeEvent(event: GameEvent, nameOf: NameOf, me: PlayerId): L
       .sort((a, b) => (a === me ? -1 : b === me ? 1 : 0))
       .map((p, i) => (i === 0 ? n(p) : o(p)))
       .join(" and ");
-  /** Loans taken with a sealed bid: public only once its round is revealed (R-AUC-7). */
+  /**
+   * Loans taken with a sealed bid, named again by the reveal (they were public at once, as their
+   * own `loanTaken` line; owner decision 2026-11-18).
+   */
   const withLoans = (loans: number | undefined) =>
     loans ? ` with ${loans === 1 ? "a $10 loan" : `${loans} loans`}` : "";
   switch (event.type) {

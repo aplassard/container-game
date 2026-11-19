@@ -15,8 +15,10 @@
 // - the events of the step that p may see (eventsFor) are public or p's own, never carry the seed
 //   or PRNG state, and never another bidder's amount before its round is revealed;
 // - sealed status (R-AUC-7, owner decision 2026-11-18): a bid or runoff bid that leaves its round
-//   open changes nothing at all for any other seat, the seller included: the same view before and
-//   after, and no event; `waitingFor` keeps listing every other bidder of an open round.
+//   open changes nothing for any other seat, the seller included, but the loans taken with it,
+//   which are public at once (pg. 16, R-RULE-13, owner decision 2026-11-18): the same view before
+//   and after up to the bidder's loan count, and no event but the public `loanTaken`;
+//   `waitingFor` keeps listing every other bidder of an open round.
 
 import { describe, expect, it } from "vitest";
 import {
@@ -352,20 +354,38 @@ function playFromViews(
       }
     }
     // Sealed status: every bid, the last of its round included, is invisible to every other seat,
-    // the other bidders included: no bid closes its round (R-AUC-7, owner decision 2026-11-18).
+    // the other bidders included, but for its loans, which are public at once (owner decision
+    // 2026-11-18): no bid closes its round (R-AUC-7, owner decision 2026-11-18).
     const kind = decision.kind;
     if (kind === "deliveryBid" || kind === "runoffBid") {
+      const bidder = view.you.player;
+      const loans = "loans" in choice ? (choice.loans ?? 0) : 0;
       coverage.sealedSteps += 1;
-      if ("loans" in choice && (choice.loans ?? 0) > 0) coverage.sealedLoanSteps += 1;
+      if (loans > 0) coverage.sealedLoanSteps += 1;
+      const loanEvents: GameEvent[] =
+        loans > 0
+          ? [
+              {
+                type: "loanTaken",
+                player: bidder,
+                count: loans,
+                forced: false,
+                visibility: { to: "all" },
+              },
+            ]
+          : [];
       for (const [p, before] of views.entries()) {
-        if (p === view.you.player) continue;
+        if (p === bidder) continue;
+        const expected = clone(before);
+        const shown = expected.players[bidder] ?? missing();
+        shown.loans += loans;
         assert(
-          JSON.stringify(viewFor(result.state, p)) === JSON.stringify(before),
-          `${where}: seat ${p}'s view changed when seat ${view.you.player} sealed a bid`,
+          JSON.stringify(viewFor(result.state, p)) === JSON.stringify(expected),
+          `${where}: seat ${p}'s view changed beyond the loans when seat ${bidder} sealed a bid`,
         );
         assert(
-          eventsFor(result.state, result.events, p).length === 0,
-          `${where}: seat ${p} saw an event of seat ${view.you.player}'s sealed bid`,
+          JSON.stringify(eventsFor(result.state, result.events, p)) === JSON.stringify(loanEvents),
+          `${where}: seat ${p} saw an event of seat ${bidder}'s sealed bid other than its loans`,
         );
       }
     }

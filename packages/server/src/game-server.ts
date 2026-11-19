@@ -1114,18 +1114,23 @@ const ONCE_PUBLIC: ReadonlySet<GameEvent["type"]> = new Set([
   "decisionResolved",
   "bidPlaced",
   "runoffBidPlaced",
-  "loanTaken",
 ]);
 
 /**
  * Whether a persisted event row (its audience and JSON) is the replayed `event`, emitted by the
- * resolution of a decision of kind `kind`: `matchesStoredEvent` with the same audience, with one
- * more exception. Builds before the owner's decision of 2026-11-18 (R-AUC-7) made the events of
- * a sealed bid public; now they are private to the bidder. So a stored public event matches a
- * replayed event private to bidder p only when the resolution is a `deliveryBid` or `runoffBid`
- * decision, the event is that decision's `decisionResolved`, its `bidPlaced` (initial round) or
- * `runoffBidPlaced` (runoff), or a non-forced `loanTaken`, all about p, and the JSON is
- * otherwise identical. Such old events stay public when served: they were public already.
+ * resolution of a decision of kind `kind`: `matchesStoredEvent` with the same audience, with two
+ * more exceptions, both only for the resolution of a `deliveryBid` or `runoffBid` decision and
+ * otherwise identical JSON:
+ * - builds before the owner's decision of 2026-11-18 on who has bid (R-AUC-7) made the events of a
+ *   sealed bid public; now they are private to the bidder. So a stored public event matches a
+ *   replayed event private to bidder p when it is that decision's `decisionResolved`, its
+ *   `bidPlaced` (initial round) or `runoffBidPlaced` (runoff), about p. Such old events stay
+ *   public when served: they were public already;
+ * - the build of that decision (main 6dbd2e4) made the loans taken with a sealed bid private to
+ *   the bidder until the reveal; the owner then decided they are public at once (2026-11-18,
+ *   R-AUC-7). So a stored `loanTaken` private to p matches a replayed public, non-forced
+ *   `loanTaken` of p. Such an old event stays private when served (its loans are in p's public
+ *   loan count, and in the round's reveal event, either way).
  */
 export function matchesStoredRow(
   stored: { audience: PlayerId | null; json: string },
@@ -1133,6 +1138,14 @@ export function matchesStoredRow(
   kind: DecisionKind,
 ): boolean {
   if (stored.audience === audienceOf(event)) return matchesStoredEvent(stored.json, event);
+  if (kind !== "deliveryBid" && kind !== "runoffBid") return false;
+  if (stored.audience !== null && event.visibility.to === "all") {
+    if (event.type !== "loanTaken" || event.forced || event.player !== stored.audience) {
+      return false;
+    }
+    const visibility = { to: "player", player: event.player };
+    return stored.json === JSON.stringify({ ...event, visibility });
+  }
   if (stored.audience !== null || event.visibility.to !== "player") return false;
   const bidder = event.visibility.player;
   const sealedKind =
@@ -1140,7 +1153,6 @@ export function matchesStoredRow(
     (kind === "runoffBid" && event.type !== "bidPlaced");
   if (!sealedKind || !ONCE_PUBLIC.has(event.type)) return false;
   if (!("player" in event) || event.player !== bidder) return false;
-  if (event.type === "loanTaken" && event.forced) return false;
   return stored.json === JSON.stringify({ ...event, visibility: { to: "all" } });
 }
 
@@ -1221,7 +1233,8 @@ function replay(
   }
   if (e !== eventRows.length) fail(`${eventRows.length - e} persisted events beyond the replay`);
   // The next resolution, if it is `fixedCloseFrom`, is made under the fixed close.
-  if (fixedCloseFrom !== null && resolutions.length + 1 >= fixedCloseFrom) delete state.closeOnLastBid;
+  if (fixedCloseFrom !== null && resolutions.length + 1 >= fixedCloseFrom)
+    delete state.closeOnLastBid;
   // The decision table: exactly the decisions ever opened, open ones exactly the state's.
   const open = new Set(state.openDecisions.map((d) => d.id));
   for (const d of state.openDecisions) opened.set(d.id, d);

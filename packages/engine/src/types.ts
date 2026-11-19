@@ -131,15 +131,15 @@ export interface DeliveryBidder {
   /** Sealed initial bid; null until the bidder's decision is resolved. */
   bid: number | null;
   /**
-   * Loans taken with the initial bid (R-AUC-6); 0 until it is placed. Like the bid itself, hidden
-   * from the other seats until the bidding round closes (R-AUC-7): a loan would show who has bid.
+   * Loans taken with the initial bid (R-AUC-6); 0 until it is placed. The loans themselves are
+   * public at once (`loanTaken`, R-RULE-13); this record is for the reveal event.
    */
   bidLoans: number;
   /** Id of the bidder's `runoffBid` decision; null unless it is a runoff bidder. */
   runoffDecision: number | null;
   /** Sealed runoff addition; null unless the bidder is a runoff bidder and has resolved it. */
   runoffBid: number | null;
-  /** Loans taken with the runoff bid; 0 until it is placed. Hidden until the runoff closes. */
+  /** Loans taken with the runoff bid; 0 until it is placed. Public at once, like bidLoans. */
   runoffLoans: number;
   /** Cash moved out of hand by the accepted bids: always bid + runoffBid (R-AUC-1). */
   escrow: number;
@@ -424,7 +424,9 @@ export interface ChoiceByDecisionKind {
  * Sealed rounds: resolving a `deliveryBid` or `runoffBid` decision emits no event visible to
  * anyone but the bidder; the round's `roundClose` decision closes it at a fixed time with the
  * reveal event (`bidsRevealed` / `runoffRevealed`), so the other seats cannot tell who has bid,
- * the bidders included (R-AUC-7, owner decision 2026-11-18).
+ * the bidders included (R-AUC-7, owner decision 2026-11-18). The one exception is a `loanTaken`
+ * for loans taken with the bid: loan cards are public at once (R-RULE-13, owner decision
+ * 2026-11-18).
  */
 export type Visibility = { to: "all" } | { to: "player"; player: PlayerId };
 
@@ -470,8 +472,7 @@ export type GameEventBody =
   /**
    * Loans taken: $10 each from the supply (pg. 16). `forced`: taken in the interest step because
    * the player could not pay interest (pg. 17, R-RULE-12a). Loan cards are public (R-RULE-13),
-   * except loans taken with a sealed bid or runoff bid: that event is private to the bidder, and
-   * the loans become public with the round's reveal event (R-AUC-7).
+   * at once, loans taken with a sealed bid or runoff bid included (owner decision 2026-11-18).
    */
   | { type: "loanTaken"; player: PlayerId; count: number; forced: boolean }
   /** Loans repaid: $10 each from hand to the supply (pg. 17). */
@@ -554,7 +555,7 @@ export type GameEventBody =
   | { type: "bidEscrowed"; player: PlayerId; round: "initial" | "runoff"; amount: number }
   /**
    * The bidding round closed: every initial bid, in turn order after the seller (pg. 15), with
-   * the loans taken with it (R-AUC-6; public from now on, R-AUC-7).
+   * the loans taken with it (R-AUC-6; those were public at once, as `loanTaken`).
    */
   | {
       type: "bidsRevealed";

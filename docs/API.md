@@ -113,12 +113,14 @@ type OpenDecision = OwnDecision & { deadline: string | null };
   `view.delivery.bidders`, another bidder's `hasBid` (in the runoff, `hasRunoffBid`) is `null`
   (not shown) until the round closes, then `true`; the caller's own is always `true` / `false`.
   `view.waitingFor` keeps listing every other bidder's decision of the open round, resolved or not,
-  until the round closes: the auction reads as waiting on all of its bidders. A loan taken with a
-  sealed bid is left out of that player's `loans` until the round closes (a derived ruling, R-AUC-7:
-  it would otherwise show the bid); the reveal event carries it (`bidsRevealed.bids[].loans`,
-  `runoffRevealed.bids[].loans`). Another seat's bid changes
-  nothing in the caller's state, `seq`, events, long-polls or stream until the round closes, nor
-  at the close (a $0 bid and a timeout look the same; only amounts differ in the reveal).
+  until the round closes: the auction reads as waiting on all of its bidders. The one exception is
+  a loan taken with a sealed bid: like every loan it is public at once (owner decision 2026-11-18,
+  R-AUC-7, R-RULE-13), as a public `loanTaken` event and in that player's `loans`; the reveal event
+  names it again (`bidsRevealed.bids[].loans`, `runoffRevealed.bids[].loans`). What such a loan
+  shows about the bid is listed under "Known limits". Apart from its loans,
+  another seat's bid changes nothing in the caller's state, `seq`, events, long-polls or stream
+  until the round closes, nor at the close (a $0 bid and a timeout look the same; only amounts
+  differ in the reveal).
 - A round's close is a decision of kind `roundClose`, owned by the seller, opened after the round's
   bids (public `decisionOpened`) and resolved by the server at `closesAt` (public
   `decisionResolved`, then the reveal). It is in no seat's `decisions` or `waitingFor`. A
@@ -194,11 +196,19 @@ transaction of its last bid. The first reopening by a current build records wher
 the old rule, and every auction opened after that closes at a fixed time.
 
 A game saved by a build from before who has bid was sealed (R-AUC-7, 2026-11-18) reopens with its
-events as they were stored: the sealed bids it already had keep their public `decisionResolved`,
-`bidPlaced` / `runoffBidPlaced` and `loanTaken` events, and its `bidsRevealed` / `runoffRevealed`
-events have no `loans`. Every seat sees those public events, so its own sequence counts them;
-everything resolved after the reopen follows the current rules. Replay accepts exactly these two
-differences and refuses any other.
+events as they were stored: the sealed bids it already had keep their public `decisionResolved` and
+`bidPlaced` / `runoffBidPlaced` events, and its `bidsRevealed` / `runoffRevealed` events have no
+`loans`. (Their `loanTaken` events were public, as they are now.) Every seat sees those public
+events, so its own sequence counts them; everything resolved after the reopen follows the current
+rules. Replay accepts exactly these two differences and refuses any other.
+
+A game saved by the build that kept a sealed bid's loans hidden until the reveal (main 6dbd2e4,
+before the owner decided on 2026-11-18 that they are public at once) reopens likewise: the loans
+taken with the sealed bids it already had keep their `loanTaken` event private to the bidder, so
+the other seats' event lists (and sequences) do not have them. Their loans are in the public
+`loans` of the view and in the round's reveal event all the same. Replay accepts exactly that
+difference (a non-forced `loanTaken` of the bidder, in the resolution of its `deliveryBid` or
+`runoffBid`, stored private to it) and refuses any other.
 
 ### `GET /api/events?after=<seq>&waitMs=<0..25000>`
 
@@ -260,8 +270,9 @@ it open. It ends when the server shuts down; reconnect with `after=<last id>`.
 - Whether a bid or runoff bid was resolved by timeout, to anyone but its owner (R-AUC-7).
 - While a round is open, any sign of whether a given seat has bid in it (owner decision
   2026-11-18): no response, event, `seq`, wake-up or stream byte changes when another seat bids or
-  times out, for any seat, the round's other bidders included, and the round's close comes at its
-  fixed time whatever the bids.
+  times out, for any seat, the round's other bidders included, except for the loans it takes with
+  its bid, which are public at once (see "Known limits"); and the round's close comes at its fixed
+  time whatever the bids.
 - The seed and the PRNG state, in any response, event, or log line, during or after the game
   (obligation 16). Tokens, in any response or log line.
 - The resolution log (it holds sealed bids) — it is internal to the server.
@@ -276,6 +287,20 @@ malformed paths).
 
 ## Known limits
 
+- **Loans taken with a sealed bid are public at once** (owner decision 2026-11-18). A loan during
+  an open round can only be taken with a bid or runoff bid (R-AUC-6). The owner accepts what a
+  public `loanTaken` of a bidder then shows to every seat, the seller included (at the table the
+  loan card goes next to the player's board at once, pg. 16):
+  - that it has bid, and when (the event comes at the moment of the bid); so, between bidders who
+    both borrowed, the order of their bids. Never that it was the last, nor that another bidder
+    has not bid: the round closes at its fixed time, never with a bid (R-AUC-8);
+  - a range for the amount: cash can be derived from the public log, and the web client and the
+    agent take the fewest loans that cover the bid, so a 1-loan bid is, by inference, between
+    cash + $1 and cash + $10, and a 2-loan bid between cash + $11 and cash + $20. An inference,
+    not a certainty: validation accepts more loans than needed (a $0 bid with a loan is legal).
+
+  The amount, the escrow, and everything about a bid taken without a loan (whether it was made,
+  and when) are not shown before the close.
 - **Timing side channels (not modelled).** Response times can vary while another seat's bid is
   being written (requests wait for the one writer). It carries no amount.
 - **Games saved before the fixed close.** The auction such a game was in when it was reopened still

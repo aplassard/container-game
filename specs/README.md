@@ -232,7 +232,8 @@ Further details:
 | `BidsCovered` | invariant | a bidder's total never exceeds its cash plus loans |
 | `MissedIsZero` | invariant | a missed bid or runoff bid is $0 with no loan |
 | `SellerTimeoutDefault` | invariant | a missed seller decision accepts the earliest tied finalist after the seller |
-| `SealedBids` | invariant | `SealedAmounts`: no message disclosing a bidder's initial (resp. runoff) amount to anyone else, the seller included, is sent while that round is open; and `SealedStatus`: while a round is open, every view a party gets, a bidder's included, shows it the same about the other parties (amounts, whether they have bid, loans, the decisions it waits for), so nobody learns who has bid before the round closes (owner decision 2026-11-18) |
+| `SealedBids` | invariant | `SealedAmounts`: no message disclosing a bidder's initial (resp. runoff) amount to anyone else, the seller included, is sent while that round is open; and `SealedStatus`: while a round is open, every view a party gets, a bidder's included, shows it the same about the other parties (amounts, whether they have bid, the decisions it waits for), so nobody learns who has bid before the round closes (owner decision 2026-11-18). Loan counts are not compared: they are public at once (`LoansPublic`) |
+| `LoansPublic` | invariant | every view shows every party's loans as they are, at once, a loan taken with a sealed bid included (pg. 16, R-RULE-13; owner decision 2026-11-18) |
 | `CloseNeverWaits` | invariant | in every state of an open round, bids in or not, its fixed close can come next (`ENABLED CloseRound`): the close time does not depend on the bids |
 | `FixedClose` | action property | a round closes only in a step of the server's own (its close and the missed bids, all by timeout), never in the step that accepts a submission: no bidder learns from the close that it was the last, nor anyone that someone had not bid (owner decision 2026-11-18, DA-F10) |
 | `RunoffOnlyTied` | invariant | runoff decisions go only to bidders tied for the highest initial bid |
@@ -499,15 +500,16 @@ Each item becomes a conformance or property test.
    - Whether a bidder has bid at all is hidden from everyone else, the
      seller included, until the round closes (owner decision 2026-11-18):
      its decision stays among the decisions the others wait for, the events
-     of its bid are its own, a loan taken with the bid is left out of its
-     public loan count until the reveal, and nothing the others can observe
-     (state, events, sequence numbers, wake-ups, replies) changes when it
-     bids or times out. The other bidders included: the round closes at its
-     fixed time, never when its last bid is in, so the close tells no one
-     who had bid. Checked by `SealedStatus`, `CloseNeverWaits` and
-     `FixedClose` for the view and the close, and by
-     `packages/server/test/sealed.test.ts` for the rest, up to and including
-     the close.
+     of its bid are its own, and nothing the others can observe (state,
+     events, sequence numbers, wake-ups, replies) changes when it bids or
+     times out, except the loans it takes with the bid: those are public at
+     once (a `loanTaken` event and its loan count, owner decision
+     2026-11-18), even though they can suggest that it is bidding. The other
+     bidders included: the round closes at its fixed time, never when its
+     last bid is in, so the close tells no one who had bid. Checked by
+     `SealedStatus`, `LoansPublic`, `CloseNeverWaits` and `FixedClose` for
+     the view and the close, and by `packages/server/test/sealed.test.ts`
+     for the rest, up to and including the close.
    - Escrow moves are not public events before the reveal. This is **not**
      model-checked (the specs have no event log of public events) and must
      be covered by a redaction test.

@@ -54,7 +54,18 @@ describe("event log text", () => {
     expect(seen.has("deliverySettled")).toBe(true);
   });
 
-  it("names the loans taken with a sealed bid once the bids are revealed (R-AUC-7)", () => {
+  it("tells a loan taken with a sealed bid at once, like any loan (R-AUC-7, 2026-11-18)", () => {
+    const e: GameEvent = {
+      type: "loanTaken",
+      player: 1,
+      count: 1,
+      forced: false,
+      visibility: { to: "all" },
+    };
+    expect(describeEvent(e, nameOf, 0)?.text).toBe("Marlow took a $10 loan.");
+  });
+
+  it("names the loans taken with a sealed bid again when the bids are revealed", () => {
     const e: GameEvent = {
       type: "bidsRevealed",
       seller: 2,
