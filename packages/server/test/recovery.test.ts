@@ -467,7 +467,8 @@ describe("replay verification on boot", () => {
       let reached: { server: GameServer; path: string; clock: ManualClock } | null = null;
       for (let seed = 1; !reached; seed++) {
         assert(seed < 50, "the situation was not reached");
-        const attempt = createServer();
+        // That build closed a sealed round on its last bid, too.
+        const attempt = createServer(setup(), { closeOnLastBid: true });
         const rng = new Rng(seed);
         while (attempt.server.phase !== "finished" && !midBiddingWithLoan(attempt.server)) {
           stepWithLoans(attempt.server, rng);
@@ -521,7 +522,7 @@ describe("replay verification on boot", () => {
     ];
     for (const [what, sql] of tamperings) {
       it(`still refuses any other difference: ${what}`, () => {
-        const { server, path, clock } = createServer();
+        const { server, path, clock } = createServer(setup(), { closeOnLastBid: true });
         const rng = new Rng(17);
         while (!server.eventsFor(0, 0).events.some((e) => e.type === "deliverySettled")) {
           stepWithLoans(server, rng);
