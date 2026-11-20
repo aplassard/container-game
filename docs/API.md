@@ -123,9 +123,11 @@ type OpenDecision = OwnDecision & { deadline: string | null };
   differ in the reveal).
 - A round's close is a decision of kind `roundClose`, owned by the seller, opened after the round's
   bids (public `decisionOpened`) and resolved by the server at `closesAt` (public
-  `decisionResolved`, then the reveal). It is in no seat's `decisions` or `waitingFor`. A
-  submission for it gets `422 {"status":"rejected","reason":…}` from the seller (always the same
-  reason) and `not_owner` from anyone else.
+  `decisionResolved`, then the reveal). It is in no seat's `decisions` or `waitingFor`. While the
+  round is open, a submission for it gets `422 {"status":"rejected","reason":…}` from the seller
+  (the same reason whatever the bids) and `not_owner` from anyone else; once the round has closed,
+  the seller gets `already_resolved` with `{"kind":"roundClose"}` and `by: "timeout"`, like any
+  resolved decision.
 - `decisions` are the same decisions as `view.decisions` plus their `deadline`: `{ id, kind,
   moves, deadline }`, where `moves` is the engine helper output for the kind (`TurnMoves`,
   `DeliveryBidMoves`, `RunoffBidMoves`, `SellerMoves`, `ReturnPlacementMoves`,

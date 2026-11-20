@@ -344,7 +344,7 @@ Receive(m) ==
             /\ sent' = sent \cup EchoDisclosure(m.from, d)
             /\ UNCHANGED <<state, seen>>
        [] dec[d].kind \in CloseKinds ->            \* the close is the server's:
-            UNCHANGED <<state, sent, seen>>         \* always the same rejection
+            UNCHANGED <<state, sent, seen>>         \* the same rejection while open
        [] Legal(d, m.choice) ->                    \* Accepted: apply atomically
             /\ Resolve(d, [by |-> m.from, choice |-> m.choice])
             /\ sent' = sent \cup Broadcast'

@@ -294,7 +294,7 @@ describe("obligation 3: one transaction per resolution", () => {
   });
 
   it("no one submits a round's close: the seller gets the same rejection whatever the bids", () => {
-    const { server } = createServer();
+    const { server, clock } = createServer();
     playUntil(server, new Rng(3), () => findOpen(server, "deliveryBid") !== undefined);
     const close = server
       .eventsFor(0, 0)
@@ -314,6 +314,12 @@ describe("obligation 3: one transaction per resolution", () => {
       status: "not_owner",
     });
     expect(findOpen(server, "runoffBid")).toBeUndefined();
+    // Once the round has closed, the seller's resubmission is echoed like any resolved decision.
+    clock.advance(WINDOW_MS);
+    expect(server.submit(seller, close.decision.id, { kind: "roundClose" })).toEqual({
+      status: "already_resolved",
+      resolution: { choice: { kind: "roundClose" }, by: "timeout" },
+    });
     server.close();
   });
 });
