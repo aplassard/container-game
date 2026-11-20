@@ -458,16 +458,18 @@ export class GameServer {
       this.arm(id, at);
       return;
     }
+    // Every deadline that has passed fires in this batch, in (deadline, id) order whichever timer
+    // woke us: the clock does not order timers due at the same time, and a sealed round's bids
+    // must time out before its roundClose, which shares their deadline and has a higher id
+    // (R-AUC-7, R-AUC-8). The seats are woken once, after all of them: were each timeout its own
+    // wake-up, a seat whose own bid timed out could tell from being woken twice that another
+    // bidder was still open at the deadline. Decisions whose timeout failed wait for their own
+    // retry timer; `id` itself may be such a retry, and then takes its place in the order.
     this.batch(() => {
-      this.fireTimeout(id);
-      // Every other deadline that has passed fires in the same batch, and the seats are woken
-      // once, after all of them. The bids of a delivery round share one deadline: were each
-      // timeout its own wake-up, a seat whose own bid timed out could tell from being woken
-      // twice that another bidder was still open at the deadline, i.e. that it timed out too
-      // (R-AUC-7). Decisions whose timeout failed wait for their own retry timer.
-      const tried = new Set([id]);
+      const tried = new Set<number>();
       for (;;) {
-        const next = this.dueDeadline(tried);
+        let next = this.dueDeadline(tried);
+        if (!tried.has(id) && (next === null || this.firesBefore(id, next))) next = id;
         if (next === null || this.closed || this.broken) break;
         tried.add(next);
         this.timers.get(next)?.cancel();
@@ -475,6 +477,13 @@ export class GameServer {
         this.fireTimeout(next);
       }
     });
+  }
+
+  /** Whether open decision `a`'s deadline comes before `b`'s (then the lower id). */
+  private firesBefore(a: number, b: number): boolean {
+    const at = this.deadlines.get(a) ?? Number.POSITIVE_INFINITY;
+    const bt = this.deadlines.get(b) ?? Number.POSITIVE_INFINITY;
+    return at < bt || (at === bt && a < b);
   }
 
   /** The open decision whose deadline passed first (then the lowest id), not in `skip`. */
@@ -608,10 +617,30 @@ export class GameServer {
       const row = this.decisionRow(decisionId);
       if (row?.status !== "open" || row.deadlineAt === null) return false;
       if (this.clock.now() < row.deadlineAt) return false;
+      if (row.kind === "roundClose") this.timeOutRoundBids();
       const choice = defaultChoice(this.state, decisionId);
       this.apply(this.openDecision(decisionId), choice, "timeout");
       return true;
     });
+  }
+
+  /**
+   * Before a sealed round's close: times out, in id order, every bid of the round still open whose
+   * deadline has passed (they share the close's). Normally the batch has done so already; this
+   * covers a bid whose own timeout failed and waits for its retry, so the close never fails, and
+   * is never late, only because a bid was missed (R-AUC-7).
+   */
+  private timeOutRoundBids(): void {
+    const now = this.clock.now();
+    const bids = this.state.openDecisions
+      .filter((d) => d.kind === "deliveryBid" || d.kind === "runoffBid")
+      .sort((a, b) => a.id - b.id);
+    for (const d of bids) {
+      const at = this.deadlines.get(d.id);
+      if (at === undefined || at === null || now < at) continue;
+      this.apply(d, defaultChoice(this.state, d.id), "timeout");
+      this.timeoutFailures.delete(d.id);
+    }
   }
 
   /**

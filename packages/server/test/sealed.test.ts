@@ -70,6 +70,11 @@ interface Case {
   players: PlayerCount;
   seed: number;
   kinds: SeatKind[];
+  /**
+   * How the servers' manual clocks order timers due at the same time (default: as scheduled). The
+   * `Clock` contract leaves it open, so the property must hold either way.
+   */
+  ties?: "scheduled" | "reversed";
   round: RoundKind;
   /** Index of T among the round's bidders. */
   target: number;
@@ -187,7 +192,7 @@ function closeDecisionId(server: GameServer): number {
 function openRound(c: Case): { server: GameServer; clock: ManualClock } | null {
   const { server, clock } = createServer(
     setup({ players: c.players, seed: c.seed, kinds: c.kinds }),
-    { durability: "normal" },
+    { durability: "normal", clock: new ManualClock(undefined, { ties: c.ties ?? "scheduled" }) },
   );
   try {
     playUntil(server, new Rng(c.seed), () =>
@@ -418,6 +423,7 @@ const caseArb: fc.Arbitrary<Case> = fc
     seed: fc.integer({ min: 1, max: 2 ** 40 }),
     human: fc.integer({ min: -2, max: 4 }),
     round: fc.constantFrom<RoundKind>("deliveryBid", "runoffBid"),
+    ties: fc.constantFrom<"scheduled" | "reversed">("scheduled", "reversed"),
     target: fc.nat(4),
     others: fc.array(fc.option(act, { freq: 4 }), { minLength: 1, maxLength: 4 }),
     plans: fc.oneof(
@@ -431,9 +437,10 @@ const caseArb: fc.Arbitrary<Case> = fc
         .map((t): [Act, null] => [{ at: t, pick: "zero" }, null]),
     ),
   })
-  .map(({ players, seed, human, round, target, others, plans }) => ({
+  .map(({ players, seed, human, round, ties, target, others, plans }) => ({
     players,
     seed,
+    ties,
     // At most one human seat (no deadline but in sealed rounds), as in a real game; often none.
     kinds: Array.from({ length: players }, (_, s): SeatKind => (s === human ? "human" : "agent")),
     round,

@@ -3,7 +3,9 @@
 
 import type { GameEvent } from "@container/engine";
 import { describe, expect, it } from "vitest";
+import { ManualClock } from "../src/clock.js";
 import { GameServer, ROUND_CLOSE_REASON, resolutionLogOf } from "../src/game-server.js";
+import { createLogger } from "../src/log.js";
 import type { ServedEvent } from "../src/types.js";
 import {
   AGENT_MS,
@@ -476,6 +478,67 @@ describe("obligation 5: deadlines", () => {
       ["roundClose", "timeout"],
     ]);
     reopened.close();
+  });
+
+  it("a round's missed bids time out before its close, whatever order the clock fires tied timers", () => {
+    for (const ties of ["scheduled", "reversed"] as const) {
+      const lines: string[] = [];
+      const clock = new ManualClock(undefined, { ties });
+      const { server } = createServer(setup(), {
+        clock,
+        logger: createLogger({ level: "warn", write: (l) => lines.push(l) }),
+      });
+      playUntil(server, new Rng(3), () => findOpen(server, "deliveryBid") !== undefined);
+      const t0 = clock.now();
+      const woken = [0, 0, 0];
+      for (const seat of [0, 1, 2])
+        server.subscribe(seat, () => (woken[seat] = (woken[seat] ?? 0) + 1));
+      const n = resolutionLogOf(server).length;
+      clock.advanceTo(t0 + WINDOW_MS);
+      // Both bids, then the close, at the window end, in one batch: no failed timeout, no retry.
+      expect(resolutionLogOf(server, n).map((r) => [r.choice.kind, r.by, r.at])).toEqual([
+        ["deliveryBid", "timeout", t0 + WINDOW_MS],
+        ["deliveryBid", "timeout", t0 + WINDOW_MS],
+        ["roundClose", "timeout", t0 + WINDOW_MS],
+      ]);
+      expect(lines.filter((l) => l.includes("deadline timeout failed"))).toEqual([]);
+      expect(woken).toEqual([1, 1, 1]);
+      server.close();
+    }
+  });
+
+  it("a bid whose timeout failed is timed out by its round's close, which is not late", () => {
+    const clock = new ManualClock();
+    let failing: number | null = null;
+    const { server } = createServer(setup(), {
+      clock,
+      faults: {
+        apply: (stage, id) => {
+          if (stage === "decision" && id === failing) {
+            failing = null;
+            throw new Error("injected transient fault");
+          }
+        },
+      },
+    });
+    playUntil(server, new Rng(3), () => findOpen(server, "deliveryBid") !== undefined);
+    const t0 = clock.now();
+    const [first] = allOpen(server).filter((o) => o.decision.kind === "deliveryBid");
+    assert(first, "a bid");
+    failing = first.decision.id;
+    const n = resolutionLogOf(server).length;
+    clock.advanceTo(t0 + WINDOW_MS);
+    const log = resolutionLogOf(server, n);
+    expect(log.map((r) => [r.choice.kind, r.at])).toEqual([
+      ["deliveryBid", t0 + WINDOW_MS],
+      ["deliveryBid", t0 + WINDOW_MS],
+      ["roundClose", t0 + WINDOW_MS],
+    ]);
+    expect(log.map((r) => r.decisionId).includes(first.decision.id)).toBe(true);
+    // Its retry timer finds it resolved and does nothing.
+    clock.advance(5_000);
+    expect(resolutionLogOf(server, n)).toHaveLength(3);
+    server.close();
   });
 
   it("a restart mid-round keeps the round's window end, the human's bid included", () => {
