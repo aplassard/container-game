@@ -825,6 +825,28 @@ describe("games saved before the fixed close of sealed rounds (R-AUC-7, 2026-11-
     expect(() => GameServer.open(path, { clock })).toThrow(ReplayMismatchError);
   });
 
+  it("refuses a recorded switch beyond the log's end, or not written as a resolution number", () => {
+    const { server, path, clock } = createServer();
+    playUntil(server, new Rng(4), () => resolutionLogOf(server).length >= 12);
+    const n = resolutionLogOf(server).length;
+    server.close();
+    const set = (value: string) => {
+      const db = new DatabaseSync(path);
+      db.prepare("UPDATE meta SET value = ? WHERE key = 'fixed_close_from'").run(value);
+      db.close();
+    };
+    // A later switch would bring back close-on-last-bid for the resolutions not yet made.
+    for (const bad of [String(n + 2), String(n + 500), "01", "1.0", " 1", "0", "x"]) {
+      set(bad);
+      expect(() => GameServer.open(path, { clock }), bad).toThrow(ReplayMismatchError);
+    }
+    // The next resolution is the latest a reopening can record; the game must then replay.
+    set(String(n + 1));
+    GameServer.open(path, { clock }).close();
+    set("1");
+    GameServer.open(path, { clock }).close();
+  });
+
   it("refuses a bid window that differs from the game file's", () => {
     const { server, path, clock } = createServer(setup({ deadlines: { bidWindowMs: 5_000 } }));
     server.close();

@@ -358,7 +358,9 @@ export class GameServer {
       const fixedCloseFrom = from === undefined ? null : Number(from);
       if (
         fixedCloseFrom !== null &&
-        (!Number.isSafeInteger(fixedCloseFrom) || fixedCloseFrom < 1)
+        (!Number.isSafeInteger(fixedCloseFrom) ||
+          fixedCloseFrom < 1 ||
+          String(fixedCloseFrom) !== from)
       ) {
         throw new ReplayMismatchError("fixed_close_from is not a resolution number");
       }
@@ -374,6 +376,11 @@ export class GameServer {
           }),
         );
       const replayed = replay(db, config, fixedCloseFrom);
+      // The switch is recorded at a boot, for the next resolution: never beyond the log's end
+      // (a later value would bring back close-on-last-bid for resolutions not yet made).
+      if (fixedCloseFrom !== null && fixedCloseFrom > replayed.resolutions + 1) {
+        throw new ReplayMismatchError("fixed_close_from is beyond the resolution log");
+      }
       if (fixedCloseFrom === null && options.closeOnLastBid !== true) {
         // A game saved before the fixed close: its replayed auctions closed on their last bid;
         // from the next resolution on, new auctions close at a fixed time.
@@ -1261,9 +1268,9 @@ function replay(
     state = result.state;
   }
   if (e !== eventRows.length) fail(`${eventRows.length - e} persisted events beyond the replay`);
-  // The next resolution, if it is `fixedCloseFrom`, is made under the fixed close.
-  if (fixedCloseFrom !== null && resolutions.length + 1 >= fixedCloseFrom)
-    delete state.closeOnLastBid;
+  // The next resolution is made under the fixed close (the caller refuses a `fixedCloseFrom`
+  // beyond it).
+  if (fixedCloseFrom !== null) delete state.closeOnLastBid;
   // The decision table: exactly the decisions ever opened, open ones exactly the state's.
   const open = new Set(state.openDecisions.map((d) => d.id));
   for (const d of state.openDecisions) opened.set(d.id, d);
