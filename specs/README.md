@@ -218,7 +218,16 @@ Further details:
   distribution is in BankAuction);
 - container colours;
 - loans beyond one per decision;
-- the auction's place in the turn (it ends the seller's turn, R-RULE-6).
+- the auction's place in the turn (it ends the seller's turn, R-RULE-6);
+- time. `CloseRound` may come in any state of an open round, so every
+  window end is covered, but nothing in the model ties it to a time fixed
+  when the round opened: `FixedClose` and `CloseNeverWaits` say only that
+  the close is never in a bid's step and never waits for the bids. That the
+  close time, and everything observed until and at it, is independent of
+  the bids is checked by `packages/server/test/sealed.test.ts`;
+- the order inside the close's batch: `CloseRound` times out the open bids
+  and closes in one step; the server must time the bids out first
+  (obligation 4).
 
 **Properties checked:**
 
@@ -234,8 +243,8 @@ Further details:
 | `SellerTimeoutDefault` | invariant | a missed seller decision accepts the earliest tied finalist after the seller |
 | `SealedBids` | invariant | `SealedAmounts`: no message disclosing a bidder's initial (resp. runoff) amount to anyone else, the seller included, is sent while that round is open; and `SealedStatus`: while a round is open, every view a party gets, a bidder's included, shows it the same about the other parties (amounts, whether they have bid, the decisions it waits for), so nobody learns who has bid before the round closes (owner decision 2026-11-18). Loan counts are not compared: they are public at once (`LoansPublic`) |
 | `LoansPublic` | invariant | every view shows every party's loans as they are, at once, a loan taken with a sealed bid included (pg. 16, R-RULE-13; owner decision 2026-11-18) |
-| `CloseNeverWaits` | invariant | in every state of an open round, bids in or not, its fixed close can come next (`ENABLED CloseRound`): the close time does not depend on the bids |
-| `FixedClose` | action property | a round closes only in a step of the server's own (its close and the missed bids, all by timeout), never in the step that accepts a submission: no bidder learns from the close that it was the last, nor anyone that someone had not bid (owner decision 2026-11-18, DA-F10) |
+| `CloseNeverWaits` | invariant | in every state of an open round, bids in or not, the close can come next (`ENABLED CloseRound`): the close never waits for the bids. The model has no time, so this does not say *when* the close comes; that it comes at a time fixed when the round opened is checked by the server's non-interference test (obligation 8) |
+| `FixedClose` | action property | a round closes only in a step of the server's own (its close and the missed bids, all by timeout), never in a bid's step (the step that accepts a submission): no bidder learns from its own bid that it was the last (owner decision 2026-11-18, DA-F10) |
 | `RunoffOnlyTied` | invariant | runoff decisions go only to bidders tied for the highest initial bid |
 | `ChoicesMatchKind` | invariant | only choices of the decision's own kind are ever applied |
 | `SettlementCorrect` | invariant | winner is a highest total bidder; on accept, seller +2×bid, winner −bid, supply −bid, containers to the winner; on buyout, seller −bid, bank +bid, containers to the seller; losers whole |
@@ -471,6 +480,13 @@ Each item becomes a conformance or property test.
    - bid and runoff bid: $0 with no loan;
    - seller: accept, with a tie going to the earliest tied bidder after the
      seller.
+
+   Deadlines that pass at the same time fire in one batch, in (deadline, id)
+   order, whatever order the clock fires their timers in: a sealed round's
+   bids share its `roundClose`'s deadline and have lower ids, so they time
+   out before their round closes (`CloseRound` does both in one step). A
+   round's close also times out any of its due bids still open (one whose
+   own timeout failed), so the close is never late because a bid was missed.
 5. **Deadlines.**
    - Every agent decision has a deadline. The human has none by default;
      a human deadline is optional (owner decision R-PROTO-3). Liveness
@@ -506,10 +522,11 @@ Each item becomes a conformance or property test.
      once (a `loanTaken` event and its loan count, owner decision
      2026-11-18), even though they can suggest that it is bidding. The other
      bidders included: the round closes at its fixed time, never when its
-     last bid is in, so the close tells no one who had bid. Checked by
-     `SealedStatus`, `LoansPublic`, `CloseNeverWaits` and `FixedClose` for
-     the view and the close, and by `packages/server/test/sealed.test.ts`
-     for the rest, up to and including the close.
+     last bid is in, so the close tells no one who had bid. The model checks
+     the view (`SealedStatus`, `LoansPublic`) and that the close never comes
+     in a bid's step and never waits for the bids (`FixedClose`,
+     `CloseNeverWaits`); `packages/server/test/sealed.test.ts` checks the
+     rest, the close's timing included, up to and including the close.
    - Escrow moves are not public events before the reveal. This is **not**
      model-checked (the specs have no event log of public events) and must
      be covered by a redaction test.

@@ -40,9 +40,11 @@
 (* parties, so that `SealedStatus` can require it to stay the same for    *)
 (* the whole round: nobody, the seller and the bidders included, learns   *)
 (* whether another bidder has bid before the round closes (R-AUC-7, owner *)
-(* decision 2026-11-18). `FixedClose` adds that a round closes only at   *)
-(* its fixed time, never in the step that accepts a bid, so not even the *)
-(* bidder whose bid is the last learns it was last. Loans are public at   *)
+(* decision 2026-11-18). `FixedClose` adds that a round never closes in  *)
+(* a bid's step, and `CloseNeverWaits` that its close never waits for    *)
+(* the bids. The model has no time: that the close comes at a time fixed *)
+(* when the round opened is checked by the server's non-interference     *)
+(* test (packages/server/test/sealed.test.ts). Loans are public at       *)
 (* once, those taken with a sealed bid included (owner decision          *)
 (* 2026-11-18, DA-F9): they are in every view but not in the part        *)
 (* `SealedStatus` compares.                                               *)
@@ -459,13 +461,14 @@ SealedBids == SealedAmounts /\ SealedStatus
 \* 2026-11-18, reversing DA-F9's fix).
 LoansPublic == \A q \in Players : View(q).loans = loans
 
-\* Its time does not wait for the bids: in every state of an open round,
-\* bids in or not, the close can come next (the window may end then).
+\* The close never waits for the bids: in every state of an open round,
+\* bids in or not, it can come next (the window may end then). This says
+\* nothing about when it comes: the model has no time (see the header).
 CloseNeverWaits == phase \in {"bid", "runoff"} => ENABLED CloseRound
 
-\* A round closes only at its fixed time, in a step of the server's own (its
-\* close and the missed bids, all by TIMEOUT), never in the step that accepts
-\* a bidder's submission: a bidder whose bid closed the round would learn
+\* A round closes only in a step of the server's own (its close and the
+\* missed bids, all by TIMEOUT), never in a bid's step (the step that accepts
+\* a bidder's submission): a bidder whose bid closed the round would learn
 \* that it was the last, the others that someone had not bid yet (owner
 \* decision 2026-11-18; DA-F10).
 FixedClose ==

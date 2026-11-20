@@ -125,9 +125,11 @@ What is checked:
   make the game wait.
 - **DeliveryAuction** (3 and 4 players): money and containers are
   conserved, bids are escrowed and never disclosed while their bidding round
-  is open, nor whether anyone has bid, a round closes only at its fixed
-  time (never with a bid), settlement is correct, and every auction
-  resolves.
+  is open, nor whether anyone has bid, a round never closes in a bid's step
+  and its close never waits for the bids (the model has no time: that the
+  close comes at a time fixed when the round opens is checked by the
+  server's non-interference test), settlement is correct, and every
+  auction resolves.
 - **BankAuction** (3–5 players): conservation, interest, forced loans and
   default, reserve tokens and storage limits, the minimum raise, the
   auction-token lot freeze, the auction limits per player count, the win at
