@@ -1,19 +1,16 @@
 // An agent that stays dead does not stop the game: the server's deadlines play for it. Its turns
-// resolve as passes and its bids as $0, recorded `by: "timeout"`.
+// resolve as passes and its bids as $0, recorded `by: "timeout"`, and the game finishes.
 //
-// Stalls. The game's path varies from run to run (the agents' timing orders the moves). In some
-// paths (about 1 in 8 for seed 777, engine-only over 300 move orders; the same on main before the
-// fixed close of sealed rounds) the two living players end at the loan limit with nothing left,
-// while the dead seat keeps its cash and only passes: no one can produce or buy again, and the
-// game never ends, because R-RULE-36 (a dead economy ends the game) needs every hand empty and
-// every player at the loan limit. Engine-only, finished games never went 20 turns without a
-// container being produced, bought, built, auctioned or delivered; stalled ones went thousands.
-// So the test stops after STALL_TURNS such turns and checks the same things about what was played.
+// The game's path varies from run to run (the agents' timing orders the moves). In some paths
+// (about 1 in 8 for seed 777, engine-only over 300 move orders) the two living players end at the
+// loan limit with nothing left, while the dead seat keeps its cash and only passes. Once it has
+// missed 2 turns in a row it is idle, and a dead economy of the seats still playing ends the game
+// (R-RULE-37, owner decision 2026-11-21); before that rule such a game never ended.
 
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
-import { alive, api, checkGameDb, playHuman, sleep, startLauncher } from "./harness.js";
+import { alive, checkGameDb, playHuman, sleep, startLauncher } from "./harness.js";
 
 const KILL_AT = 3;
 
@@ -24,24 +21,13 @@ const KILL_AT = 3;
 // changes the order of moves): playing this game (3 players, short, seed 777) with the engine
 // alone, the scripted policies for seats 0 and 1 and the timeout defaults for seat 2, over 300
 // driver seeds, every finished game gave seat 2 at most 68 decisions (at most 84 over 600 more
-// with game seeds 1 and 2). Real runs gave 30 to 76 (CI: 39). DEAD_DECISIONS is about twice the
-// largest of these, so a failure means a stall (or a much longer game), not a slow but normal one.
+// with game seeds 1 and 2). Real runs gave 30 to 76 (CI: 39). With idle seats ending the paths that
+// used to stall (R-RULE-37), every one of 900 such engine-only games finished, seat 2 making at
+// most 86 decisions. DEAD_DECISIONS is about twice the largest of these, so a failure means a
+// stall (or a much longer game), not a slow but normal one.
 const DEADLINE_MS = 2_000;
 const DEAD_DECISIONS = 150;
 const BUDGET_MS = DEAD_DECISIONS * DEADLINE_MS + 30_000;
-/** Turns in a row without progress toward the end after which the game is taken as stalled. */
-const STALL_TURNS = 45;
-/** Events that move the game toward its end (the supply or the scoring areas). */
-const PROGRESS: ReadonlySet<string> = new Set([
-  "produced",
-  "factoryPurchased",
-  "harborPurchased",
-  "built",
-  "deliveryStarted",
-  "auctionStarted",
-  "outbid",
-  "auctionWon",
-]);
 
 /**
  * How many delivery auctions (`deliveryStarted`) and runoffs (`runoffStarted`) of the game in
@@ -63,6 +49,18 @@ function roundsWith(dir: string, seat: number): { deliveries: number; runoffs: n
       deliveries: count("deliveryStarted", (e) => e.bidders),
       runoffs: count("runoffStarted", (e) => e.players),
     };
+  } finally {
+    db.close();
+  }
+}
+
+/** The idle seats of the `gameFinished` event of the game in `dir`. */
+function finishedIdle(dir: string): number[] | undefined {
+  const db = new DatabaseSync(join(dir, "game.db"), { readOnly: true });
+  try {
+    const row = db.prepare("SELECT json FROM events ORDER BY seq DESC LIMIT 1").get();
+    const last = JSON.parse(String(row?.json)) as { type: string; idle?: number[] };
+    return last.type === "gameFinished" ? last.idle : undefined;
   } finally {
     db.close();
   }
@@ -117,30 +115,9 @@ it("finishes the game through deadlines when an agent is left down", {
     // Killed early, after its first move or so; it is never restarted.
     let steps = 0;
     let killedAt = 0;
-    // Turns in a row without progress (see the header), from the public events.
-    let seen = 0;
-    let quiet = 0;
-    const watch = async (): Promise<void> => {
-      for (;;) {
-        const page = await api<{
-          events: { type: string; seq: number }[];
-          seq: number;
-          more: boolean;
-        }>(launcher.base, human.token, `/api/events?after=${seen}`);
-        if (page?.status !== 200) return;
-        for (const e of page.body.events) {
-          if (PROGRESS.has(e.type)) quiet = 0;
-          else if (e.type === "turnStarted") quiet += 1;
-        }
-        seen = page.body.seq;
-        if (!page.body.more) return;
-      }
-    };
     const result = await playHuman(launcher.base, human.token, {
       timeoutMs: BUDGET_MS,
-      until: () => quiet >= STALL_TURNS,
       onStep: async () => {
-        await watch();
         steps += 1;
         if (steps !== KILL_AT) return;
         process.kill(pid, "SIGKILL");
@@ -152,19 +129,21 @@ it("finishes the game through deadlines when an agent is left down", {
       },
     });
     expect(killedAt).toBeGreaterThan(0);
-    const stalled = result.state.phase !== "finished";
-    if (stalled) {
-      // Stalled (see the header): the deadlines kept playing for the dead seat all along.
-      expect(quiet).toBeGreaterThanOrEqual(STALL_TURNS);
-      expect(result.state.phase).toBe("playing");
-    } else {
-      await launcher.waitFor(/game finished/);
+    expect(result.state.phase).toBe("finished");
+    await launcher.waitFor(/game finished/);
+    // The end by the supply (pg. 18), or, on the paths where the living seats are left with
+    // nothing, the dead economy of the seats still playing, the dead seat idle (R-RULE-37).
+    const reason = result.state.view.phase === "finished" ? result.state.view.endReason : null;
+    expect(["supplyExhausted", "idleSeats", "deadEconomy"]).toContain(reason);
+    if (reason === "idleSeats") {
+      expect(launcher.out).toMatch(/game finished early: a player stopped taking turns/);
     }
     expect(launcher.out).not.toMatch(/Dockside Dora \(agent-2\) restarted/);
     expect(await launcher.stop()).toBe(0);
 
     const db = checkGameDb(launcher.dir, game);
-    if (!stalled) expect(db.open).toBe(0);
+    expect(db.open).toBe(0);
+    if (reason === "idleSeats") expect(finishedIdle(launcher.dir)).toEqual([2]);
     expect(db.resolutions).toBe(db.decisions - db.open);
     const dead = db.rows.filter((r) => r.owner === 2);
     // A decision or two may have been answered before the kill; after that, only timeouts.
@@ -202,7 +181,7 @@ it("finishes the game through deadlines when an agent is left down", {
       db.rows.filter((r) => r.owner === 1 && r.resolved_by === "player").length,
     ).toBeGreaterThan(5);
     await annotate(
-      `dead agent${stalled ? ` (stalled after ${quiet} turns without progress)` : ""}: ${db.decisions} decisions; seat 2: ${timedOut.length} timeouts (${[...kinds].join(", ")}), ${byPlayer.length} before the kill, ${deliveries} auction(s), ${runoffs} runoff(s); ${Date.now() - killedAt} ms (budget ${BUDGET_MS} ms for ${DEAD_DECISIONS})`,
+      `dead agent (game end: ${reason}): ${db.decisions} decisions; seat 2: ${timedOut.length} timeouts (${[...kinds].join(", ")}), ${byPlayer.length} before the kill, ${deliveries} auction(s), ${runoffs} runoff(s); ${Date.now() - killedAt} ms (budget ${BUDGET_MS} ms for ${DEAD_DECISIONS})`,
     );
     expect(timedOut.length).toBeLessThanOrEqual(DEAD_DECISIONS);
   } catch (error) {

@@ -117,7 +117,11 @@ interface ScoreLine {
 async function seatState(
   base: string,
   token: string,
-): Promise<{ phase: string; scores?: { players: ScoreLine[]; winners: number[] } } | null> {
+): Promise<{
+  phase: string;
+  view?: { endReason?: string };
+  scores?: { players: ScoreLine[]; winners: number[] };
+} | null> {
   try {
     const res = await fetch(`${base}/api/state`, {
       headers: { authorization: `Bearer ${token}` },
@@ -131,6 +135,19 @@ async function seatState(
   } catch {
     return null;
   }
+}
+
+/**
+ * Why a game ended early, for the "game finished" line: a dead economy (R-RULE-36), or one of the
+ * seats still playing, the others having stopped taking their turns (R-RULE-37). Nothing for the
+ * normal end by the supply.
+ */
+export function endNote(reason: string | undefined): string {
+  if (reason === "deadEconomy") return " early: no one could act any more";
+  if (reason === "idleSeats") {
+    return " early: a player stopped taking turns, and no one else could act any more";
+  }
+  return "";
 }
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
@@ -411,7 +428,7 @@ async function play(
       if (state?.phase === "finished") {
         finished = true;
         const scores = state.scores;
-        io.out(`[${time()}] game finished`);
+        io.out(`[${time()}] game finished${endNote(state.view?.endReason)}`);
         if (scores) {
           const ranked = [...scores.players].sort((a, b) => b.total - a.total);
           for (const p of ranked) {
