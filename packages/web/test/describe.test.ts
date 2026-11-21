@@ -89,6 +89,23 @@ describe("event log text", () => {
     expect(finished("deadEconomy")).toBe(
       "No one can act any more, so the game is over. Final scoring!",
     );
+    const idle = (players: number[], me: number) =>
+      describeEvent(
+        {
+          type: "gameFinished",
+          reason: "idleSeats",
+          idle: players,
+          scores,
+          visibility: { to: "all" },
+        },
+        nameOf,
+        me,
+      )?.text;
+    expect(idle([1], 0)).toBe(
+      "Marlow stopped taking turns, and no one else can act any more, so the game is over. Final scoring!",
+    );
+    expect(idle([1, 2], 0)).toMatch(/^Marlow and Odessa stopped taking turns, /);
+    expect(idle([0], 0)).toMatch(/^You stopped taking turns, /);
   });
 
   it("says 'your' rather than \"You's\"", () => {

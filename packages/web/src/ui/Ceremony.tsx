@@ -264,7 +264,10 @@ export function Ceremony({
   instant = false,
 }: {
   scores: Scores;
-  /** Why the game ended: a dead economy (R-RULE-36) gets one line of explanation. */
+  /**
+   * Why the game ended: a dead economy (R-RULE-36), or one of the seats still playing (R-RULE-37),
+   * gets one line of explanation.
+   */
   endReason?: GameEndReason;
   onClose: () => void;
   /** Show the end result at once (the ceremony was already watched). */
@@ -342,6 +345,10 @@ export function Ceremony({
             {endReason === "deadEconomy" ? (
               <p className="ceremony-reason" data-testid="end-reason">
                 The game ended early: no one could act any more.
+              </p>
+            ) : endReason === "idleSeats" ? (
+              <p className="ceremony-reason" data-testid="end-reason">
+                The game ended early: the players still taking their turns could not act any more.
               </p>
             ) : null}
           </div>

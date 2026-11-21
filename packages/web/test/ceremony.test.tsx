@@ -67,7 +67,7 @@ describe("the final-scoring ceremony", () => {
     await act(async () => {});
     expect(screen.queryByTestId("end-reason")).toBeNull();
     unmount();
-    render(
+    const { unmount: unmount2 } = render(
       <GameProvider value={makeGameInfo(s)}>
         <Ceremony scores={scores} endReason="deadEconomy" instant onClose={() => {}} />
       </GameProvider>,
@@ -75,6 +75,16 @@ describe("the final-scoring ceremony", () => {
     await act(async () => {});
     expect(screen.getByTestId("end-reason").textContent).toBe(
       "The game ended early: no one could act any more.",
+    );
+    unmount2();
+    render(
+      <GameProvider value={makeGameInfo(s)}>
+        <Ceremony scores={scores} endReason="idleSeats" instant onClose={() => {}} />
+      </GameProvider>,
+    );
+    await act(async () => {});
+    expect(screen.getByTestId("end-reason").textContent).toBe(
+      "The game ended early: the players still taking their turns could not act any more.",
     );
   });
 });

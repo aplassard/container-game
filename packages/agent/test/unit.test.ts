@@ -232,6 +232,21 @@ describe("prompt rendering", () => {
       );
     expect(finished("supplyExhausted")).toBe("the game is over: the supply ran out");
     expect(finished("deadEconomy")).toContain("no one could act any more");
+    const idle = eventText(
+      {
+        seq: 1,
+        at: "",
+        type: "gameFinished",
+        reason: "idleSeats",
+        idle: [2],
+        scores,
+        visibility: { to: "all" },
+      },
+      0,
+    );
+    expect(idle).toBe(
+      "the game is over: P2 stopped taking turns, and no one else could act any more",
+    );
   });
 });
 

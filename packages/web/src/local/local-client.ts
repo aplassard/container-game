@@ -19,6 +19,7 @@ import {
   type PlayerCount,
   type PlayerId,
   type PlayerView,
+  type ResolvedBy,
   resolve,
   type Validation,
   validate,
@@ -199,11 +200,11 @@ export class LocalClient implements GameClient {
     if (!this.state.openDecisions.some((d) => d.id === closeId)) return;
     for (const d of [...this.state.openDecisions]) {
       if (d.kind === "deliveryBid" || d.kind === "runoffBid") {
-        this.apply(d, defaultChoice(this.state, d.id));
+        this.apply(d, defaultChoice(this.state, d.id), "timeout");
       }
     }
     const close = this.state.openDecisions.find((d) => d.id === closeId);
-    if (close) this.apply(close, { kind: "roundClose" });
+    if (close) this.apply(close, { kind: "roundClose" }, "timeout");
     this.reschedule();
   }
 
@@ -268,8 +269,8 @@ export class LocalClient implements GameClient {
     });
   }
 
-  private apply(decision: Decision, choice: Choice): void {
-    const { state, events } = resolve(this.state, decision.id, choice);
+  private apply(decision: Decision, choice: Choice, by: ResolvedBy = "player"): void {
+    const { state, events } = resolve(this.state, decision.id, choice, by);
     this.state = state;
     const at = new Date(this.now()).toISOString();
     // Like the server, the seat's own sequence: only the events it may see are numbered, so the

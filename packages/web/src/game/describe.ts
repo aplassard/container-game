@@ -309,8 +309,10 @@ export function describeEvent(event: GameEvent, nameOf: NameOf, me: PlayerId): L
         "end",
         event.reason === "deadEconomy"
           ? "No one can act any more, so the game is over. Final scoring!"
-          : "The game is over. Final scoring!",
-        [],
+          : event.reason === "idleSeats"
+            ? `${list(event.idle ?? [])} stopped taking turns, and no one else can act any more, so the game is over. Final scoring!`
+            : "The game is over. Final scoring!",
+        event.reason === "idleSeats" ? (event.idle ?? []) : [],
         true,
       );
   }
