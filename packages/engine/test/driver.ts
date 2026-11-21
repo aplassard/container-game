@@ -35,6 +35,7 @@ import {
   emptyCounts,
   type GameConfig,
   type GameState,
+  idleSeats,
   type LotOffer,
   legalMoves,
   loansNeededFor,
@@ -199,20 +200,24 @@ export interface Seat {
 
 /**
  * Every hand is empty and no container is on any board outside the scoring areas, with no auction
- * active. If every player were at the loan limit that would be the engine's dead economy, which
- * ends the game (R-RULE-36); below the limit a player can still borrow, produce and restart the
- * economy. The `loans: false` mode borrows only here, so its games cannot stall forever.
+ * active; idle seats (R-RULE-37) aside, unless every seat is idle. If every player were at the
+ * loan limit that would be the engine's dead economy, which ends the game (R-RULE-36, R-RULE-37);
+ * below the limit a player can still borrow, produce and restart the economy. The `loans: false`
+ * mode borrows only here, so its games cannot stall forever.
  */
 export function stalled(state: GameState): boolean {
+  const idle = idleSeats(state);
+  const ignored = idle.length < state.players.length ? idle : [];
   return (
     state.phase === "playing" &&
     state.delivery === null &&
     state.bank.auctions.length === 0 &&
     state.players.every(
       (p) =>
-        p.cash === 0 &&
-        sumLots(p.factoryLots) + sumLots(p.harborLots) === 0 &&
-        sumCounts(p.ship.cargo) + sumCounts(p.holdingArea) === 0,
+        ignored.includes(p.id) ||
+        (p.cash === 0 &&
+          sumLots(p.factoryLots) + sumLots(p.harborLots) === 0 &&
+          sumCounts(p.ship.cargo) + sumCounts(p.holdingArea) === 0),
     )
   );
 }

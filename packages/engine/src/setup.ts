@@ -122,6 +122,7 @@ export function createGame(config: GameConfig): GameState {
       gameEndTriggered: false,
     },
     delivery: null,
+    liveness: { missedTurns: players.map(() => 0), activeResolved: false },
     openDecisions: [{ id: 0, kind: "turn", player: firstPlayer }],
     nextDecisionId: 1,
     prng,

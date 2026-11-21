@@ -8,6 +8,9 @@
 //   keeps holding, and no cash, loan, building or supply changes. Only seizures move
 //   scoring-area containers to the Bank container lots (pg. 17), which nobody can bid for. So the
 //   predicate is sound: once it holds, no player could ever act toward the game end.
+// - The same for idle seats (R-RULE-37): seat 0 is idle, with cash and containers, and every
+//   decision of it times out. Without the rule, once every other seat is stranded, nothing changes
+//   either, the idle seat's goods included, however the others play.
 
 import fc from "fast-check";
 import { describe, expect, it, vi } from "vitest";
@@ -17,11 +20,15 @@ import {
   type Color,
   checkInvariants,
   createGame,
+  defaultChoice,
   emptyCounts,
   type GameConfig,
   type GameEvent,
   type GameState,
+  IDLE_AFTER_MISSED_TURNS,
+  idleSeatFacts,
   MAX_LOANS,
+  type ResolvedBy,
   resolve,
   sumCounts,
 } from "../src/index.js";
@@ -115,12 +122,37 @@ function frozen(state: GameState): string {
 
 const CAP = 3000;
 
-describe("dead economy exploration (R-RULE-36)", () => {
+/** Seat 0's boards, which only seat 0 could change. */
+function idleBoards(state: GameState): unknown {
+  const p = state.players[0];
+  return p && [p.factoryLots, p.harborLots, p.ship, p.holdingArea, p.scoringArea];
+}
+
+/** `frozen`, and the idle seat 0's boards too. */
+function frozenIdle(state: GameState): string {
+  return `${frozen(state)} ${JSON.stringify(idleBoards(state))}`;
+}
+
+/** `nearDead(start)` with seat 0 idle: $30, no loans, a container in each of its places. */
+function withIdleSeat(start: NearDead): GameState {
+  const state = nearDead(start);
+  giveFactoryLots(state, 0, factory({ 2: { red: 1 } }));
+  giveHarborLots(state, 0, harbor({ 1: { blue: 1 } }));
+  giveCargo(state, 0, { white: 1 });
+  giveHolding(state, 0, { green: 1 });
+  setCash(state, 0, 30);
+  setLoans(state, 0, 0);
+  state.liveness.missedTurns[0] = IDLE_AFTER_MISSED_TURNS;
+  checkInvariants(state);
+  return state;
+}
+
+describe("dead economy exploration (R-RULE-36, R-RULE-37)", () => {
   it("with the rule, every near-dead game finishes, by the supply or a dead economy", async ({
     annotate,
   }) => {
     flags.endOnDeadEconomy = true;
-    const reasons = { supplyExhausted: 0, deadEconomy: 0 };
+    const reasons = { supplyExhausted: 0, deadEconomy: 0, idleSeats: 0 };
     fc.assert(
       fc.property(nearDeadArb, seedArb, (start, driverSeed) => {
         const rng = new Rng(driverSeed);
@@ -197,5 +229,53 @@ describe("dead economy exploration (R-RULE-36)", () => {
     expect(seen.dead).toBeGreaterThan(10);
     expect(seen.seizedFromScoring).toBeGreaterThan(0);
     expect(seen.sails).toBeGreaterThan(0);
+  }, 60_000);
+
+  it("without the rule, an idle seat's economy changes nothing for several full rounds", async ({
+    annotate,
+  }) => {
+    flags.endOnDeadEconomy = false;
+    const seen = { games: 0, dead: 0, steps: 0, idleTimeouts: 0 };
+    try {
+      fc.assert(
+        fc.property(nearDeadArb, seedArb, (start, driverSeed) => {
+          seen.games += 1;
+          const rng = new Rng(driverSeed);
+          let state = withIdleSeat(start);
+          let snapshot: string | null = null;
+          let turnsLeft = 0;
+          for (let step = 0; step < CAP && state.phase !== "finished"; step++) {
+            if (snapshot === null && idleSeatFacts(state)) {
+              snapshot = frozenIdle(state);
+              turnsLeft = 4 * state.players.length;
+              seen.dead += 1;
+            }
+            const picked = randomChoice(state, rng);
+            const owner = state.openDecisions.find((d) => d.id === picked.decisionId);
+            // Seat 0 never answers: its decisions take their timeout default.
+            const idle = owner?.player === 0 || owner?.kind === "roundClose";
+            const choice = idle ? defaultChoice(state, picked.decisionId) : picked.choice;
+            const by: ResolvedBy = idle ? "timeout" : "player";
+            const result = resolve(state, picked.decisionId, choice, by);
+            state = result.state;
+            if (snapshot === null) continue;
+            seen.steps += 1;
+            if (owner?.player === 0) seen.idleTimeouts += 1;
+            checkInvariants(state);
+            expect(idleSeatFacts(state)).toBe(true);
+            expect(frozenIdle(state)).toBe(snapshot);
+            turnsLeft -= result.events.filter((e) => e.type === "turnStarted").length;
+            if (turnsLeft <= 0) return;
+          }
+          if (snapshot === null) expect(state.phase).toBe("finished");
+        }),
+        { numRuns: 60, seed: 20261121 },
+      );
+    } finally {
+      flags.endOnDeadEconomy = true;
+    }
+    await annotate(`explored after the idle-seat predicate held: ${JSON.stringify(seen)}`);
+    expect(seen.dead).toBeGreaterThan(10);
+    expect(seen.idleTimeouts).toBeGreaterThan(0);
   }, 60_000);
 });

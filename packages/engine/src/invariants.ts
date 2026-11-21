@@ -3,7 +3,7 @@
 // `checkInvariants` throws if there is any.
 
 import { sumCounts, sumLots } from "./counts.js";
-import { deadEconomyFacts, gameEndReason } from "./dead-economy.js";
+import { gameEndReason, idleSeatFacts } from "./dead-economy.js";
 import {
   ACTIONS_PER_TURN,
   COLORS,
@@ -507,6 +507,11 @@ function checkTurn(state: GameState, fail: Fail): void {
       "Call Bank in a turn that won a Bank auction or triggered the game end (pg. 12, 18)",
     );
   }
+  // One missed-turn count per seat (R-RULE-37).
+  const { missedTurns } = state.liveness;
+  if (missedTurns.length !== state.players.length || missedTurns.some((n) => n < 0)) {
+    fail("turn", `missed turns [${missedTurns}] is not one count per seat, each at least 0`);
+  }
 }
 
 /**
@@ -699,15 +704,16 @@ function checkDeliveryDecisions(state: GameState, fail: Fail): void {
 }
 
 /**
- * A game ends only for one of its two reasons: the game-end trigger (pg. 18), or a dead economy
- * (R-RULE-36), whose facts then still hold, since the game end and scoring move nothing.
+ * A game ends only for one of its reasons: the game-end trigger (pg. 18), or a dead economy
+ * (R-RULE-36), or one whose seats still playing are all stranded (R-RULE-37); the facts of either
+ * of the last two then still hold, since the game end and scoring move nothing.
  */
 function checkGameEnd(state: GameState, fail: Fail): void {
   if (state.phase === "playing") return;
-  if (gameEndReason(state) === "deadEconomy" && !deadEconomyFacts(state)) {
+  if (gameEndReason(state) === "idleSeats" && !idleSeatFacts(state)) {
     fail(
       "gameEnd",
-      `a game in phase ${state.phase} without the game-end trigger is not a dead economy (pg. 18, R-RULE-36)`,
+      `a game in phase ${state.phase} without the game-end trigger is not a dead economy (pg. 18, R-RULE-36, R-RULE-37)`,
     );
   }
 }
