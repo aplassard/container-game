@@ -75,7 +75,11 @@ final scores are printed and the server stays up so you can look at the board; C
 **Crashes.** Every process is supervised: a crashed agent or server is restarted (with backoff
 from 250 ms up to 5 s) on the same database, and the server applies each decision at most once, so
 a restart never duplicates a move. If an agent stays down, the server's deadlines play for it: a
-missed turn is a pass and a missed bid is $0. If the launcher itself dies, its children stop too.
+missed turn is a pass and a missed bid is $0. A seat that has missed its last 2 turns counts as
+out of the game for its end: once everyone still playing is broke, at the loan limit and has
+nothing left to sell, the game ends early and is scored (the same holds for you, if you set
+`--human-deadline-ms` and stay away; auto-pass is not away). If the launcher itself dies, its
+children stop too.
 
 ## Development
 
