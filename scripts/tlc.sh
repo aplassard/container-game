@@ -25,6 +25,7 @@ MODELS=(
   "ActionSubmit:ActionSubmit.cfg"
   "ActionSubmit:ActionSubmit_actions.cfg"
   "ActionSubmit:ActionSubmit_nodeadline.cfg:liveness-violation"
+  "ActionSubmit:ActionSubmit_idle.cfg"
   "DeliveryAuction:DeliveryAuction.cfg"
   "DeliveryAuction:DeliveryAuction_4p.cfg"
   "BankAuction:BankAuction.cfg"

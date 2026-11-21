@@ -6,7 +6,7 @@ configuration(s).
 
 | Spec | Config(s) | Models |
 |---|---|---|
-| `ActionSubmit.tla` | `ActionSubmit.cfg`, `ActionSubmit_actions.cfg`, `ActionSubmit_nodeadline.cfg` (expected to fail liveness) | decision / submit protocol for turn moves, under a hostile network and crashing clients |
+| `ActionSubmit.tla` | `ActionSubmit.cfg`, `ActionSubmit_actions.cfg`, `ActionSubmit_nodeadline.cfg` (expected to fail liveness), `ActionSubmit_idle.cfg` | decision / submit protocol for turn moves, under a hostile network and crashing clients, with the idle-seat game end |
 | `DeliveryAuction.tla` | `DeliveryAuction.cfg`, `DeliveryAuction_4p.cfg` | one delivery auction end to end: bids, reveal, runoff, seller decision, settlement |
 | `BankAuction.tla` | `BankAuction.cfg`, `BankAuction_default.cfg`, `BankAuction_seize.cfg`, `BankAuction_endless.cfg`, `BankAuction_5p.cfg` | Off-Shore Bank auctions across turns, with interest, forced loans and default; 3–5 players |
 
@@ -51,9 +51,10 @@ about what a CI runner has):
 
 | Model | Distinct states | Depth | 2 cores |
 |---|---|---|---|
-| ActionSubmit | 177,633 | 23 | 38 s |
+| ActionSubmit | 178,632 | 23 | 38 s |
 | ActionSubmit_actions | 19,107 | 18 | 5 s |
 | ActionSubmit_nodeadline | 1,980 (then liveness violated, as required) | – | 2 s |
+| ActionSubmit_idle | 77,046 | 26 | 43 s¹ |
 | DeliveryAuction | 173,474 | 10 | 50 s |
 | DeliveryAuction_4p | 19,482 | 8 | 12 s |
 | BankAuction | 82,510 | 24 | 10 s |
@@ -62,7 +63,10 @@ about what a CI runner has):
 | BankAuction_endless | 7,586 | 55 | 3 s |
 | BankAuction_5p | 11,357 | 25 | 4 s |
 
-Total on 2 cores: about 1 min 57 s from a fresh clone, including JVM start-up.
+Total on 2 cores: about 2 min 35 s from a fresh clone, including JVM start-up.
+
+¹ Measured on a slower machine, where the whole run took 3 min 40 s
+(ActionSubmit 47 s, DeliveryAuction 72 s); expect about 35 s.
 
 No config uses symmetry sets: TLC's liveness checking is unsound with them.
 
@@ -75,6 +79,15 @@ one of:
 - `act`: one of the `ActionsPerTurn` actions;
 - `end`: the player ends the turn;
 - a timeout, recorded as `pass`, which ends the turn.
+
+The game ends after turn `MaxTurns` (the model's cutoff), or earlier, at
+the end of a turn, by the idle-seat rule (R-RULE-37): a player whose last
+`IdleAfter` turns were all resolved by the timer (`IdleIn`) is idle, and
+when some player is idle and some is not, the game may end there
+(`IdleEndAllowed`). Whether it does depends on the economy (every player
+not idle stranded), which is not modelled, so both are allowed. Idleness
+is read from the log's `by` fields alone, which is what makes the
+engine's count replayable.
 
 The rest of the model:
 
@@ -125,6 +138,8 @@ The rest of the model:
 | `RepliesAgree` | invariant | every accepted / already-resolved reply carries the recorded resolution |
 | `ActionsWithinLimit` | invariant | no turn applies more than `ActionsPerTurn` actions |
 | `TimeoutIsPass` | invariant | a timed-out move is recorded as `pass` and the turn ended there |
+| `EarlyEndOnlyIdle` | invariant | a game over before the cutoff ended at the end of its turn with some player idle and some not, as the log decides (R-RULE-37) |
+| `NoDeadlineNeverIdle` | invariant | a player without a deadline is never idle: only the timer misses a turn |
 | `AgentSingleRun` | invariant | at most one model run per decision id across crashes: an **assumption** about Pi Durable (see above) |
 | `ResolutionImmutable` | action property | recorded resolutions never change; the decision table and log only grow |
 | `NoRejectAfterResolve` | action property | a "rejected" reply to a decision's owner is only ever sent while the decision is open |
@@ -133,15 +148,16 @@ The rest of the model:
 
 **Constants:**
 
-| | `ActionSubmit.cfg` | `ActionSubmit_actions.cfg` | `ActionSubmit_nodeadline.cfg` |
-|---|---|---|---|
-| Players | 2 | 2 | 2 |
-| Actions per turn | 2 | 2 | 2 |
-| Turns | 2 (≤ 6 decisions) | 1 | 2 |
-| `NoDeadline` | {} | {} | {1} |
-| `MaxCrashes` | 1 per client | 0 | 0 |
-| `SendBudget` | 2 | 3 | 2 |
-| Purpose | the full adversary | reach a third action attempt in one turn: the main config's 2 submissions cannot (review finding B5) | player 1 has no deadline. `NoDeadlineDecisionsResolved` must fail. Safety must hold, and the timer/submission race on player 2's decisions is reachable |
+| | `ActionSubmit.cfg` | `ActionSubmit_actions.cfg` | `ActionSubmit_nodeadline.cfg` | `ActionSubmit_idle.cfg` |
+|---|---|---|---|---|
+| Players | 2 | 2 | 2 | 2 |
+| Actions per turn | 2 | 2 | 2 | 1 |
+| Turns | 2 (≤ 6 decisions) | 1 | 2 | 4 (≤ 8 decisions) |
+| `IdleAfter` | 1 | 1 | 1 | 2 (the engine's) |
+| `NoDeadline` | {} | {} | {1} | {} |
+| `MaxCrashes` | 1 per client | 0 | 0 | 0 |
+| `SendBudget` | 2 | 3 | 2 | 1 |
+| Purpose | the full adversary; an idle-seat end after turn 1 (`IdleAfter = 1`) | reach a third action attempt in one turn: the main config's 2 submissions cannot (review finding B5) | player 1 has no deadline. `NoDeadlineDecisionsResolved` must fail. Safety must hold, and the timer/submission race on player 2's decisions is reachable | the engine's threshold: player 1's turns 1 and 3 both missed allow an end after turn 3, and a turn it played itself resets the count |
 
 **Which liveness properties hold under which assumption.**
 
@@ -295,7 +311,10 @@ here: the nondeterministic `TriggerEnd` and the `MaxTurns` cutoff already
 admit a game that ends after any turn. The engine may also end such a game
 at a turn start, after interest and the Bank win; it does so only with no
 auction active, so `ResolveAtEnd` has nothing to resolve and nothing the
-spec checks changes.
+spec checks changes. The same holds for its extension to idle seats
+(R-RULE-37): it too ends the game only at a turn boundary with no auction
+active. That end depends on who resolved the turns, which is
+ActionSubmit's business and is modelled there.
 
 **Not modelled:**
 
@@ -388,10 +407,10 @@ Bank lots start as in setup: cash $1/$2/$3, containers 2/1/0.
 | Bound | Value | Where |
 |---|---|---|
 | Client crashes | ≤ 1 per client | ActionSubmit `MaxCrashes` |
-| Distinct submissions on the network | ≤ 2 (`_actions`: 3; `_nodeadline`: 1) | ActionSubmit `SendBudget` |
+| Distinct submissions on the network | ≤ 2 (`_actions`: 3; `_nodeadline`: 1; `_idle`: 1) | ActionSubmit `SendBudget` |
 | Distinct submissions on the network | ≤ 3 (`_4p`: 2) | DeliveryAuction `SendBudget` |
 | Message duplication, delay, reordering, loss | unbounded | history sets: any message can be delivered any number of times, or never |
-| Turns | 2 | ActionSubmit |
+| Turns | 2 (`_idle`: 4) | ActionSubmit |
 | Turns | 4 (`_5p`: 6; `_endless`: unbounded) | BankAuction |
 | Money | $1–$3 per player, loans of $1 | DeliveryAuction, BankAuction |
 
@@ -399,6 +418,15 @@ The bounds limit how many distinct messages the adversary can create, not
 how often they are delivered.
 
 ## Known coverage limits
+
+- **The idle-seat end (R-RULE-37) is checked only against the protocol.**
+  ActionSubmit has only turn moves, so a seat's count can only be reset in
+  its own turn; in the engine a bid or a seller decision it makes itself
+  resets it too (unit-tested in `packages/engine/test/idle-seats.test.ts`).
+  Whether every seat not idle is stranded is the engine's
+  `idleSeatFacts`, checked by the engine's tests, not here. Clients have
+  no clock in the model, so that a restarted agent misses at most one turn
+  is an argument about timings (RULINGS R-RULE-37), not a checked property.
 
 - **`BankAuction_5p.cfg` has no loans.** So no interest or default payment
   has to skip a token there. With two tokens, only bid payments and
@@ -450,6 +478,7 @@ together; they are implementation obligations and integration tests.
 | `log` | the **append-only event log**: one durable record per resolution, written in the same transaction as the decision row and the state change |
 | `Receive(m)` | `POST /games/:g/decisions/:id` (decisionId, choice): runs the checks of R-PROTO-2 in order, inside one transaction |
 | `ResolveAndAdvance`, `Resolve`, `Advance` | the transaction that applies a resolution and issues the next decision(s) |
+| `IdleIn`, `IdleEndAllowed` | the engine's `liveness.missedTurns` (counted in `resolve` from `by`, and in `endTurn`), `idleSeats` and `idleSeatFacts` in `dead-economy.ts`; the server passes the logged `resolved_by` to `resolve` when it applies and when it replays |
 | `TimerFire` / `TimerApply`, `Timeout(d)` | the deadline scheduler: wakes for a decision, then runs a compare-and-set transaction "resolve d with the default if still open" |
 | `CloseRound`, `closeBid` / `closeRunoff` | the round's `roundClose` decision, whose deadline (and every bid's of the round) is the bid window end: one batch of the deadline scheduler times out the open bids, then resolves the close (reveal, next phase) |
 | `View(q)`, `Broadcast` | the per-player **redacted view** (GET, and a push after each commit) |
@@ -565,3 +594,9 @@ Each item becomes a conformance or property test.
     `prng` state never appear in a player view, event, log line or API
     response during a game. Setup is deterministic from the seed, so the seed
     reveals every player's scoring card (R-RULE-13).
+17. **Idle seats are counted from the log (R-RULE-37).** The engine is told
+    who resolved each decision (`by`: the player, or the timeout), when the
+    server applies it and when it replays the log, and counts each seat's
+    missed turns from that alone, never from a clock; a replay gets the same
+    counts and the same game end. Resolutions logged by a build from before
+    the rule replay under the old end (`idle_seats_from`).

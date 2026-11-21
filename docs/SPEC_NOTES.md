@@ -101,6 +101,35 @@ All invariants and liveness properties pass: 177,633 distinct states.
 Liveness held with fairness only on the timer, including with every client
 dead and every message lost. Nothing else was found.
 
+### AS-F7: the idle-seat game end (R-RULE-37, owner decision 2026-11-21; no counterexample)
+
+The engine now ends a game early when every seat that is not idle is
+stranded, a seat being idle once its last 2 turns were resolved by the
+timer. That end reads the log's `by` fields, which is ActionSubmit's
+domain, so the spec gained it: at the end of a turn before the cutoff,
+`ResolveAndAdvance` may end the game when `IdleEndAllowed` holds (some
+player idle per `IdleIn`, some not; the economy is not modelled, so going
+on is allowed too). Two invariants were added to every config:
+`EarlyEndOnlyIdle`, stated independently of `IdleIn` from the players'
+own resolutions, and `NoDeadlineNeverIdle`. A new config,
+`ActionSubmit_idle.cfg`, uses the engine's threshold (`IdleAfter = 2`) over
+5 turns; the others use `IdleAfter = 1`.
+
+TLC found no counterexample against the committed spec: every config
+passes as before (the main config grows from 177,633 to 178,632 states;
+the idle config has 77,046). To show that the new paths are really
+explored, probe invariants (in a scratch copy, not committed) were each
+violated as expected:
+
+| Probe | Config | Shows | Trace |
+|---|---|---|---|
+| `~(over /\ turn < MaxTurns)` | main | an early end, after turn 1 | 3 |
+| `~(over /\ turn = 3)` | idle | an early end after player 1 missed turns 1 and 3 | 7 |
+| `~(turn = 5 /\ IdleIn(log, 1, 4) /\ IdleIn(log, 2, 4))` | idle | both players idle, so no early end, and the game goes on | 9 |
+| `~(turn = 4 /\ ~IdleIn(log, 1, 3) /\ MissedIn(log, 3) /\ \E i \in 1..Len(log) : log[i].by = 1)` | idle | a player that played a turn itself is not idle after missing the next one | 8 |
+
+Mutations (AS-11 to AS-15) are in the table below.
+
 ## DeliveryAuction
 
 ### DA-F1: the design's check order leaks a sealed bid (design-level)
@@ -363,6 +392,11 @@ name differ from the first round.
 | AS-8 | ActionSubmit | agent run dedup lost on crash | AgentSingleRun | AgentSingleRun | 7 |
 | AS-9 | ActionSubmit | no fairness on the timer | EveryDecisionResolved | temporal properties violated | 11 |
 | AS-10 | ActionSubmit | cfg `NoDeadline = {1}` (a player with no deadline) | EveryDecisionResolved | temporal properties violated | 11 |
+| AS-11 | ActionSubmit (idle cfg) | a turn counts as missed when any of its resolutions timed out (a turn played in part, then timed out) | EarlyEndOnlyIdle | EarlyEndOnlyIdle | 9 |
+| AS-12 | ActionSubmit (idle cfg) | the idle-seat end allowed with every player idle | EarlyEndOnlyIdle | EarlyEndOnlyIdle | 9 |
+| AS-13 | ActionSubmit (idle cfg) | idle after the last missed turn only (threshold one too low) | EarlyEndOnlyIdle | EarlyEndOnlyIdle | 7 |
+| AS-14 | ActionSubmit (no-deadline cfg) | every turn counts as missed | EarlyEndOnlyIdle | EarlyEndOnlyIdle | 3 |
+| AS-15 | ActionSubmit (no-deadline cfg) | the timer also resolves the no-deadline player's decisions | NoDeadlineNeverIdle | NoDeadlineNeverIdle | 3 |
 | DA-1 | DeliveryAuction | subsidy not taken from the supply | MoneyConserved | MoneyConserved | 5 |
 | DA-2 | DeliveryAuction | bids not escrowed | BidsCovered | EscrowMatchesBids (BidsCovered: see DA-F6) | 4 |
 | DA-3 | DeliveryAuction | drop the "already resolved" check | ResolutionImmutable | ResolutionImmutable | 4 |
