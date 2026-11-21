@@ -168,6 +168,13 @@ export interface DeliveryAuctionState {
   runoffBidders: PlayerId[];
   /** Bidders with the highest total, in turn order after the seller; set only in `sellerDecision`. */
   finalists: PlayerId[];
+  /**
+   * The open `roundClose` decision of the sealed round that is open now (the bids, or the
+   * runoff): the round closes when it is resolved, at the round's fixed close time, never when its
+   * last bid is in (R-AUC-7, owner decision 2026-11-18). Null in `sellerDecision`, and in an
+   * auction that `GameState.closeOnLastBid` opened (games saved before that decision).
+   */
+  closeDecision: number | null;
 }
 
 /** Where a default seizes a container from (pg. 17); the order is `SEIZURE_ORDER`. */
@@ -195,6 +202,16 @@ export interface RunoffBidDecision extends DecisionBase {
 /** The delivering player accepts (picking among finalists) or buys out (R-RULE-5d). */
 export interface SellerDecision extends DecisionBase {
   kind: "sellerDecision";
+}
+/**
+ * The fixed close of a sealed round (the bids, or the runoff; R-AUC-7, owner decision
+ * 2026-11-18). Opened with the round's bid decisions and owned by the seller, but no one submits
+ * it: the server resolves it with its default (`{ kind: "roundClose" }`) when the round's bid
+ * window ends, after the round's missed bids. It is legal only once every bid of its round is
+ * resolved. Not listed in any view's `decisions` or `waitingFor`.
+ */
+export interface RoundCloseDecision extends DecisionBase {
+  kind: "roundClose";
 }
 /**
  * After an outbid on the container bid tile, the containers have already gone back to their origin
@@ -231,6 +248,7 @@ export type Decision =
   | DeliveryBidDecision
   | RunoffBidDecision
   | SellerDecision
+  | RoundCloseDecision
   | ReturnPlacementDecision
   | SeizureDecision
   | BankPlacementDecision;
@@ -329,6 +347,10 @@ export type SellerChoice =
    */
   | ({ kind: "seller"; action: "accept"; winner?: PlayerId } & WithLoans)
   | ({ kind: "seller"; action: "buyout" } & WithLoans);
+/** Closes a sealed round at its fixed time: the only choice of a `roundClose` decision. */
+export interface RoundCloseChoice {
+  kind: "roundClose";
+}
 /** Where the returned containers go, by lot, within their origin districts. */
 export interface ReturnPlacementChoice {
   kind: "returnPlacement";
@@ -373,6 +395,7 @@ export type Choice =
   | DeliveryBidChoice
   | RunoffBidChoice
   | SellerChoice
+  | RoundCloseChoice
   | ReturnPlacementChoice
   | SeizureChoice
   | BankPlacementChoice;
@@ -383,6 +406,7 @@ export interface ChoiceByDecisionKind {
   deliveryBid: DeliveryBidChoice;
   runoffBid: RunoffBidChoice;
   sellerDecision: SellerChoice;
+  roundClose: RoundCloseChoice;
   returnPlacement: ReturnPlacementChoice;
   seizure: SeizureChoice;
   bankPlacement: BankPlacementChoice;
@@ -398,10 +422,11 @@ export interface ChoiceByDecisionKind {
  * it, each with its own visibility.
  *
  * Sealed rounds: resolving a `deliveryBid` or `runoffBid` decision emits no event visible to
- * anyone but the bidder until the event that closes the round (`bidsRevealed` /
- * `runoffRevealed`), so the other seats cannot tell who has bid (R-AUC-7). The one exception is
- * a `loanTaken` for loans taken with the bid: loan cards are public at once (R-RULE-13, owner
- * decision 2026-11-18).
+ * anyone but the bidder; the round's `roundClose` decision closes it at a fixed time with the
+ * reveal event (`bidsRevealed` / `runoffRevealed`), so the other seats cannot tell who has bid,
+ * the bidders included (R-AUC-7, owner decision 2026-11-18). The one exception is a `loanTaken`
+ * for loans taken with the bid: loan cards are public at once (R-RULE-13, owner decision
+ * 2026-11-18).
  */
 export type Visibility = { to: "all" } | { to: "player"; player: PlayerId };
 
@@ -618,6 +643,13 @@ export interface GameState {
   bank: OffShoreBank;
   turn: TurnState;
   delivery: DeliveryAuctionState | null;
+  /**
+   * Only in games saved before the owner's decision of 2026-11-18 (R-AUC-7), set by the server
+   * while it replays them: delivery auctions opened while it is set have no `roundClose`
+   * decision, and each of their sealed rounds closes when its last bid is resolved. Absent in
+   * every game created since (`createGame` never sets it).
+   */
+  closeOnLastBid?: true;
   openDecisions: Decision[];
   /** The id the next decision gets; ids are never reused (R-PROTO-1). */
   nextDecisionId: number;

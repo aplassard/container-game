@@ -25,6 +25,7 @@ import type {
   FactoryLots,
   HarborLots,
   ReturnPlacementChoice,
+  RoundCloseChoice,
   RunoffBidChoice,
   SailChoice,
   SeizedContainer,
@@ -468,6 +469,16 @@ export function parseDeliveryBidChoice(raw: unknown): Parsed<DeliveryBidChoice> 
 
 export function parseRunoffBidChoice(raw: unknown): Parsed<RunoffBidChoice> {
   return parsed(() => parseSealed(raw, "runoffBid"));
+}
+
+/** `{ kind: "roundClose" }`: the fixed close of a sealed round (R-AUC-7). */
+export function parseRoundCloseChoice(raw: unknown): Parsed<RoundCloseChoice> {
+  return parsed((): RoundCloseChoice => {
+    const obj = fields(raw, "choice", ["kind"]);
+    if (required(obj, "kind", "choice") !== "roundClose")
+      fail("choice.kind", 'must be "roundClose"');
+    return { kind: "roundClose" };
+  });
 }
 
 /**

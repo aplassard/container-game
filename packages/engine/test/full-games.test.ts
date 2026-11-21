@@ -38,7 +38,7 @@ import {
   validate,
 } from "../src/index.js";
 import { seedArb } from "./arbitraries.js";
-import { Rng, randomChoice, stalled } from "./driver.js";
+import { Rng, randomChoice, stalled, timeoutCandidates } from "./driver.js";
 
 /** The engine's tsconfig has no Node types; tests only read two environment variables. */
 const env = (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env;
@@ -95,7 +95,7 @@ function playChecked(config: GameConfig, driverSeed: number, behaviour: Behaviou
     let choice: Choice = picked.choice;
     if (rng.int(100) < behaviour.timeoutPercent) {
       // A missed deadline: the server applies the default of some open decision (R-PROTO-3).
-      decisionId = rng.pick(state.openDecisions).id;
+      decisionId = rng.pick(timeoutCandidates(state)).id;
       choice = defaultChoice(state, decisionId);
     }
     const where = `step ${log.length} decision ${decisionId} ${JSON.stringify(choice)}`;

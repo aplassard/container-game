@@ -442,6 +442,7 @@ describe("finalScores and the finished state", () => {
       bidders: [],
       runoffBidders: [],
       finalists: [],
+      closeDecision: null,
     };
     expect(() => finalScores(withDelivery)).toThrow(/delivery auction/);
   });

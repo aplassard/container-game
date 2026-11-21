@@ -192,6 +192,7 @@ describe("sealed envelopes", () => {
       seller: 1,
       phase: "bidding",
       cargo: { ...emptyCounts(), red: 1 },
+      closesAt: null,
       // As the engine serves it: another bidder's status is sealed (null), ours is shown.
       bidders: [0, 2].map((p) => ({
         player: p,

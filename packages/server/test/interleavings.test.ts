@@ -110,10 +110,15 @@ class Harness {
     expect(new Set(ids).size).toBe(ids.length);
     for (const { seat } of this.server.seatList()) {
       const state = this.server.stateFor(seat);
-      expect(state.view).toEqual(viewFor(this.shadow, seat));
+      // The server fills in the open round's close time (R-AUC-7), the same for every seat.
+      const closesAt = this.server.stateFor(0).view.delivery?.closesAt ?? null;
+      expect(state.view).toEqual(viewFor(this.shadow, seat, () => closesAt));
       for (const d of state.decisions) {
         if (this.kinds[seat] === "agent") expect(d.deadline).not.toBeNull();
+        // A sealed round's bids, the human's included, close with the round.
+        if (d.kind === "deliveryBid" || d.kind === "runoffBid") expect(d.deadline).toBe(closesAt);
       }
+      if (this.shadow.delivery?.closeDecision != null) expect(closesAt).not.toBeNull();
     }
   }
 

@@ -62,6 +62,7 @@ export {
 export { createGame, validateConfig } from "./setup.js";
 export type * from "./types.js";
 export {
+  type DeadlineOf,
   type DeliveryBidderView,
   type DeliveryView,
   eventsFor,

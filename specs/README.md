@@ -54,8 +54,8 @@ about what a CI runner has):
 | ActionSubmit | 177,633 | 23 | 38 s |
 | ActionSubmit_actions | 19,107 | 18 | 5 s |
 | ActionSubmit_nodeadline | 1,980 (then liveness violated, as required) | – | 2 s |
-| DeliveryAuction | 143,668 | 9 | 31 s |
-| DeliveryAuction_4p | 35,630 | 10 | 14 s |
+| DeliveryAuction | 173,474 | 10 | 50 s |
+| DeliveryAuction_4p | 19,482 | 8 | 12 s |
 | BankAuction | 82,510 | 24 | 10 s |
 | BankAuction_default | 75,046 | 24 | 8 s |
 | BankAuction_seize | 2,838 | 18 | 1 s |
@@ -166,10 +166,15 @@ The rest of the model:
 **What it models.** Player 1 sails to Container Island with `Cargo`
 containers, and players 2..N bid. The steps:
 
-- **Bidding.** All bid decisions are open at once.
-- **Reveal.** When the last bid decision is resolved, the bid phase closes
-  in the same transaction. If several players tie for the highest bid, the
-  runoff decisions are issued; otherwise the seller decision is.
+- **Bidding.** All bid decisions are open at once, with the round's close
+  decision (`closeBid`, the seller's; no one submits it).
+- **Reveal.** At the round's fixed close (`CloseRound`, the server's timer at
+  the bid window end, owner decision 2026-11-18): the bids still open time
+  out ($0) and the round closes, in one step. The close is enabled in every
+  state of an open round, bids in or not, and never comes with a bid. If
+  several players tie for the highest bid, the runoff decisions are issued
+  with the runoff's own close (`closeRunoff`); otherwise the seller
+  decision is.
 - **Seller decision.** Accept, picking a winner among the still-tied
   bidders; or buy out (R-AUC-5).
 - **Settlement.**
@@ -180,7 +185,8 @@ Further details:
   (R-AUC-1).
 - **Loans.** A bid, runoff or seller decision may take a loan in the same
   step (R-AUC-6).
-- **Timeouts.** They apply R-AUC-2/3/4 atomically.
+- **Timeouts.** They apply R-AUC-2/3/4 atomically: a bid's at its round's
+  close, the seller's at its own deadline.
 - **Clients.** The same adversary as ActionSubmit, for bidders and seller
   alike. A crash is a client that sends nothing; a restart with lost memory
   is a client that sends a different choice.
@@ -192,8 +198,8 @@ Further details:
     because both are rejected before any other field is read.
 - **Privacy.** `sent` is a history of what the server disclosed: entries
   `[to, about, kind, roundOpen]`. `roundOpen` is ground truth, not the
-  spec's `phase`: whether any decision of that bidding round (initial bids,
-  or runoff bids) was still open when the disclosure was made.
+  spec's `phase`: whether any decision of that bidding round (its bids, or
+  its close) was still open when the disclosure was made.
   - The server pushes every party its view after each commit, and a pull
     returns the same view until the next commit. So
     `sent' = sent \cup Broadcast'` at each commit records every view that
@@ -212,7 +218,16 @@ Further details:
   distribution is in BankAuction);
 - container colours;
 - loans beyond one per decision;
-- the auction's place in the turn (it ends the seller's turn, R-RULE-6).
+- the auction's place in the turn (it ends the seller's turn, R-RULE-6);
+- time. `CloseRound` may come in any state of an open round, so every
+  window end is covered, but nothing in the model ties it to a time fixed
+  when the round opened: `FixedClose` and `CloseNeverWaits` say only that
+  the close is never in a bid's step and never waits for the bids. That the
+  close time, and everything observed until and at it, is independent of
+  the bids is checked by `packages/server/test/sealed.test.ts`;
+- the order inside the close's batch: `CloseRound` times out the open bids
+  and closes in one step; the server must time the bids out first
+  (obligation 4).
 
 **Properties checked:**
 
@@ -226,14 +241,16 @@ Further details:
 | `BidsCovered` | invariant | a bidder's total never exceeds its cash plus loans |
 | `MissedIsZero` | invariant | a missed bid or runoff bid is $0 with no loan |
 | `SellerTimeoutDefault` | invariant | a missed seller decision accepts the earliest tied finalist after the seller |
-| `SealedBids` | invariant | `SealedAmounts`: no message disclosing a bidder's initial (resp. runoff) amount to anyone else, the seller included, is sent while any initial-bid (resp. runoff) decision is still open; and `SealedStatus`: while a round is open, every view a party gets shows it the same about the other parties (amounts, whether they have bid, the decisions it waits for), so nobody learns who has bid before the round closes (owner decision 2026-11-18). Loan counts are not compared: they are public at once (`LoansPublic`) |
+| `SealedBids` | invariant | `SealedAmounts`: no message disclosing a bidder's initial (resp. runoff) amount to anyone else, the seller included, is sent while that round is open; and `SealedStatus`: while a round is open, every view a party gets, a bidder's included, shows it the same about the other parties (amounts, whether they have bid, the decisions it waits for), so nobody learns who has bid before the round closes (owner decision 2026-11-18). Loan counts are not compared: they are public at once (`LoansPublic`) |
 | `LoansPublic` | invariant | every view shows every party's loans as they are, at once, a loan taken with a sealed bid included (pg. 16, R-RULE-13; owner decision 2026-11-18) |
+| `CloseNeverWaits` | invariant | in every state of an open round, bids in or not, the close can come next (`ENABLED CloseRound`): the close never waits for the bids. The model has no time, so this does not say *when* the close comes; that it comes at a time fixed when the round opened is checked by the server's non-interference test (obligation 8) |
+| `FixedClose` | action property | a round closes only in a step of the server's own (its close and the missed bids, all by timeout), never in a bid's step (the step that accepts a submission): no bidder learns from its own bid that it was the last (owner decision 2026-11-18, DA-F10) |
 | `RunoffOnlyTied` | invariant | runoff decisions go only to bidders tied for the highest initial bid |
 | `ChoicesMatchKind` | invariant | only choices of the decision's own kind are ever applied |
 | `SettlementCorrect` | invariant | winner is a highest total bidder; on accept, seller +2×bid, winner −bid, supply −bid, containers to the winner; on buyout, seller −bid, bank +bid, containers to the seller; losers whole |
 | `AllResolvedWhenDone` | invariant | settlement only after every decision is resolved |
 | `ResolutionImmutable` | action property | resolutions never change |
-| `AuctionResolves` | liveness | every auction settles |
+| `AuctionResolves` | liveness | every auction settles (weak fairness on the seller's timeout and on `CloseRound`) |
 
 **Constants.** Both configs: $1 each, loans of $1 (max 1), 1 container,
 supply $10, bank $6.
@@ -434,6 +451,7 @@ together; they are implementation obligations and integration tests.
 | `Receive(m)` | `POST /games/:g/decisions/:id` (decisionId, choice): runs the checks of R-PROTO-2 in order, inside one transaction |
 | `ResolveAndAdvance`, `Resolve`, `Advance` | the transaction that applies a resolution and issues the next decision(s) |
 | `TimerFire` / `TimerApply`, `Timeout(d)` | the deadline scheduler: wakes for a decision, then runs a compare-and-set transaction "resolve d with the default if still open" |
+| `CloseRound`, `closeBid` / `closeRunoff` | the round's `roundClose` decision, whose deadline (and every bid's of the round) is the bid window end: one batch of the deadline scheduler times out the open bids, then resolves the close (reveal, next phase) |
 | `View(q)`, `Broadcast` | the per-player **redacted view** (GET, and a push after each commit) |
 | `ReadView`, `StartRun`, `Send` | the **agent loop**: read view → for each open decision, `conversation.submit({requestId: decisionId, …})` → the model's `submit` tool POSTs (decisionId, choice); the tool is `replay: "safe"` |
 | `net`, `replies`, `sent` | not stored. They are proof devices for what crossed the network. |
@@ -453,18 +471,29 @@ Each item becomes a conformance or property test.
    anyone but its owner.
 3. **One transaction per resolution.** The decision table row, the
    event-log append, the state change and the next decision(s) are
-   committed in one atomic commit. Phase closes and reveals happen in the
-   transaction that resolves the phase's last decision.
+   committed in one atomic commit. A sealed round's close and reveal happen
+   in the transaction that resolves its `roundClose` decision, at the
+   round's fixed close time, never in a bid's (owner decision 2026-11-18).
 4. **Timeouts are compare-and-set.** The deadline transaction re-checks that
    the decision is still open and is otherwise a no-op. Defaults:
    - turn move: `pass`, which ends the turn;
    - bid and runoff bid: $0 with no loan;
    - seller: accept, with a tie going to the earliest tied bidder after the
      seller.
+
+   Deadlines that pass at the same time fire in one batch, in (deadline, id)
+   order, whatever order the clock fires their timers in: a sealed round's
+   bids share its `roundClose`'s deadline and have lower ids, so they time
+   out before their round closes (`CloseRound` does both in one step). A
+   round's close also times out any of its due bids still open (one whose
+   own timeout failed), so the close is never late because a bid was missed.
 5. **Deadlines.**
    - Every agent decision has a deadline. The human has none by default;
      a human deadline is optional (owner decision R-PROTO-3). Liveness
      depends on deadlines.
+   - A sealed round's bids, the human's included, and its `roundClose`
+     share one deadline: the round's bid window end, fixed when it opens
+     (owner decision 2026-11-18).
    - On server boot, every open decision's deadline is re-armed from the
      persisted decision table. A deadline that passed while the server was
      down fires at once. The specs' timer fairness assumes this.
@@ -491,9 +520,13 @@ Each item becomes a conformance or property test.
      events, sequence numbers, wake-ups, replies) changes when it bids or
      times out, except the loans it takes with the bid: those are public at
      once (a `loanTaken` event and its loan count, owner decision
-     2026-11-18), even though they can suggest that it is bidding. Checked
-     by `SealedStatus` and `LoansPublic` for the view, and by
-     `packages/server/test/sealed.test.ts` for the rest.
+     2026-11-18), even though they can suggest that it is bidding. The other
+     bidders included: the round closes at its fixed time, never when its
+     last bid is in, so the close tells no one who had bid. The model checks
+     the view (`SealedStatus`, `LoansPublic`) and that the close never comes
+     in a bid's step and never waits for the bids (`FixedClose`,
+     `CloseNeverWaits`); `packages/server/test/sealed.test.ts` checks the
+     rest, the close's timing included, up to and including the close.
    - Escrow moves are not public events before the reveal. This is **not**
      model-checked (the specs have no event log of public events) and must
      be covered by a redaction test.

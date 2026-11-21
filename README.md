@@ -23,7 +23,9 @@ Nothing is opened for you unless you pass `--open`.
 
 In the browser you play your turns and answer bids and auctions through the action panel and its
 dialogs. The **Auto-pass my turns** switch submits the default for each of your decisions (a pass,
-a $0 bid) if you only want to watch. When the game ends the cards are revealed in the **final
+a $0 bid) if you only want to watch. A delivery auction's sealed bids close at a fixed time, shown
+as a countdown, the same for every bidder, you included: a bid not made by then counts as $0, and
+the bids all open together then, never earlier. When the game ends the cards are revealed in the **final
 scoring** ceremony: each player's cash, island, leftovers and loans, and the winner. The launcher
 prints the same ranking in the terminal.
 
@@ -42,6 +44,7 @@ Options (`npm start -- --help` lists them all):
 | `--seed <int>` | random | deal a specific game (never printed or logged) |
 | `--agent-deadline-ms <n>` | 90000 | time a computer player has per decision (at least 2000) |
 | `--human-deadline-ms <n>` | none | give yourself a deadline too |
+| `--bid-window-ms <n>` | the agent deadline, at most 60000 | how long each sealed round of a delivery auction stays open, for every bidder, you included; it closes then, never earlier (at least 1000) |
 | `--agent-margin-ms <n>` | the agent's | how early an agent falls back before its deadline |
 | `--agent-max-restarts <n>` | 10 | crashes per minute after which an agent is left down |
 
@@ -122,7 +125,11 @@ What is checked:
   make the game wait.
 - **DeliveryAuction** (3 and 4 players): money and containers are
   conserved, bids are escrowed and never disclosed while their bidding round
-  is open, settlement is correct, and every auction resolves.
+  is open, nor whether anyone has bid, a round never closes in a bid's step
+  and its close never waits for the bids (the model has no time: that the
+  close comes at a time fixed when the round opens is checked by the
+  server's non-interference test), settlement is correct, and every
+  auction resolves.
 - **BankAuction** (3–5 players): conservation, interest, forced loans and
   default, reserve tokens and storage limits, the minimum raise, the
   auction-token lot freeze, the auction limits per player count, the win at

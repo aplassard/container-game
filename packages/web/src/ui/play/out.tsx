@@ -20,6 +20,7 @@ import { cardValue, sumCounts } from "../../game/counts.js";
 import { countsText, lotName, poss } from "../../game/describe.js";
 import { Box, BoxPile } from "../Box.js";
 import { useGame } from "../context.js";
+import { RoundClock } from "../RoundClock.js";
 import { usePlay } from "./context.js";
 import {
   AmountInput,
@@ -45,7 +46,7 @@ function BidComposer({
   moves: DeliveryBidMoves | RunoffBidMoves;
   runoff: boolean;
 }) {
-  const { nameOf } = useGame();
+  const { nameOf, view } = useGame();
   const { close } = usePlay();
   const [amount, setAmount] = useState(0);
   const built = runoff
@@ -64,12 +65,13 @@ function BidComposer({
               .filter((p) => p !== moves.player)
               .map(nameOf)
               .join(", ")}
-            . Add a sealed amount on top of your bid.
+            . Add a sealed amount on top of your bid. All runoff bids open together when the runoff
+            closes.
           </>
         ) : (
           <>
-            {nameOf(moves.seller)} is selling {countsText(moves.cargo)}. Bids are sealed until
-            everyone has bid.
+            {nameOf(moves.seller)} is selling {countsText(moves.cargo)}. Every bid opens at the same
+            moment, when the round closes at its fixed time, never earlier.
           </>
         )
       }
@@ -107,6 +109,12 @@ function BidComposer({
         the cargo to your island; if not, you get it back.
       </p>
       <LoanNote loans={loans} sealed />
+      {view.delivery?.closesAt ? (
+        <p className="bid-window" data-testid="bid-window">
+          <RoundClock closesAt={view.delivery.closesAt} prefix="This round closes in" />
+          <span> for everyone. No bid by then counts as $0{runoff ? " added" : ""}.</span>
+        </p>
+      ) : null}
     </Modal>
   );
 }

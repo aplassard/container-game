@@ -62,21 +62,26 @@ function biddingState(): GameState {
 }
 
 function resolveAs(state: GameState, owner: number, choice: unknown): GameState {
-  const decision = state.openDecisions.find((d) => d.player === owner);
+  const decision = state.openDecisions.find((d) => d.player === owner && d.kind !== "roundClose");
   if (!decision) throw new Error(`no open decision for ${owner}`);
   return resolve(state, decision.id, choice).state;
+}
+
+/** The sealed round's fixed close (R-AUC-7), as the server resolves it. */
+function closeRound(state: GameState): GameState {
+  return resolve(state, state.delivery?.closeDecision, { kind: "roundClose" }).state;
 }
 
 function runoffState(): GameState {
   let state = biddingState();
   state = resolveAs(state, 1, { kind: "deliveryBid", amount: 4 });
-  return resolveAs(state, 2, { kind: "deliveryBid", amount: 4 });
+  return closeRound(resolveAs(state, 2, { kind: "deliveryBid", amount: 4 }));
 }
 
 function sellerState(): GameState {
   let state = runoffState();
   state = resolveAs(state, 1, { kind: "runoffBid", amount: 1 });
-  return resolveAs(state, 2, { kind: "runoffBid", amount: 1 });
+  return closeRound(resolveAs(state, 2, { kind: "runoffBid", amount: 1 }));
 }
 
 function firstId(state: GameState): number {

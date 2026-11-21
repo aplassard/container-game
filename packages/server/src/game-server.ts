@@ -15,6 +15,15 @@
 // checks that the replay reproduces every persisted event and the decision table exactly (else it
 // throws), then re-arms every open decision's deadline from the table; overdue ones fire at once.
 //
+// Sealed rounds close at a fixed time (R-AUC-7, owner decision 2026-11-18): a round's bid
+// decisions and its `roundClose` all get the round's bid window end as their deadline, whoever
+// owns them, the human included. At that time the missed bids time out first (lower ids), then
+// the close, in one batch. The window end is in the decision table, so a restart re-arms it, and
+// a window that ended while the server was down closes at boot. Games created before the fixed
+// close (no `fixed_close_from` in their meta) replay under the engine's `closeOnLastBid`; the
+// first boot by this build records the next resolution number there, from which their auctions
+// open with a fixed close too.
+//
 // Secrets: the seed lives only in the meta table; tokens only as SHA-256 hashes. No method returns
 // the seed, the PRNG state, another seat's secrets, or a stored resolution to anyone but its owner.
 //
@@ -61,19 +70,20 @@ import {
 } from "./db.js";
 import { type Logger, silentLogger } from "./log.js";
 import { hashToken, MIN_TOKEN_LENGTH, matchToken } from "./tokens.js";
-import type {
-  Deadlines,
-  EventsPage,
-  GameSetup,
-  OpenDecision,
-  ResolutionRecord,
-  ResolvedBy,
-  SeatInfo,
-  SeatKind,
-  SeatState,
-  ServedEvent,
-  StoredResolution,
-  SubmitResult,
+import {
+  bidWindowOf,
+  type Deadlines,
+  type EventsPage,
+  type GameSetup,
+  type OpenDecision,
+  type ResolutionRecord,
+  type ResolvedBy,
+  type SeatInfo,
+  type SeatKind,
+  type SeatState,
+  type ServedEvent,
+  type StoredResolution,
+  type SubmitResult,
 } from "./types.js";
 
 /** Points inside `apply` where a test can inject a failure (a crash). */
@@ -103,6 +113,13 @@ export interface ServerOptions {
    */
   onBroken?: (reason: string) => void;
   /**
+   * Testing only: behave as builds before the fixed close of sealed rounds (R-AUC-7, owner
+   * decision 2026-11-18) did, to make the databases they wrote: `create` records no
+   * `fixed_close_from` and stores the deadlines as given, and neither `create` nor `open`
+   * upgrades such a game, so its sealed rounds close on their last bid.
+   */
+  closeOnLastBid?: boolean;
+  /**
    * `open` only: the setup the caller expects (a launcher's game file). On any mismatch the open
    * fails before a deadline is re-armed or fired, naming the fields but no values.
    */
@@ -117,6 +134,9 @@ const MAX_NAME_LENGTH = 64;
 /** A failing deadline timeout is retried after min(2^k s, 60 s), at most this many times. */
 export const MAX_TIMEOUT_FAILURES = 8;
 const TIMEOUT_RETRY_MAX_MS = 60_000;
+/** The reply to a submission for a sealed round's `roundClose`: no one submits it. */
+export const ROUND_CLOSE_REASON =
+  "the round closes by itself at its fixed close time (delivery.closesAt); there is nothing to submit";
 /** The key of the test-only accessor of the resolution log (not exported from the package). */
 const RESOLUTION_LOG = Symbol("resolutionLog");
 
@@ -265,9 +285,13 @@ export class GameServer {
         meta.run("schema", SCHEMA_VERSION);
         meta.run("game_id", randomUUID());
         meta.run("config", JSON.stringify(setup.config));
-        meta.run("deadlines", JSON.stringify(setup.deadlines));
+        const legacy = options.closeOnLastBid === true;
+        const deadlines = legacy ? setup.deadlines : normalDeadlines(setup.deadlines);
+        meta.run("deadlines", JSON.stringify(deadlines));
         meta.run("created_at", String(now));
         meta.run("setup_digest", setupDigest(setup.config));
+        // Every auction of this game closes its sealed rounds at a fixed time (R-AUC-7).
+        if (!legacy) meta.run("fixed_close_from", "1");
         const seat = db.prepare(
           "INSERT INTO seats (seat, name, kind, token_hash) VALUES (?, ?, ?, ?)",
         );
@@ -279,6 +303,7 @@ export class GameServer {
           const kind = setup.seats.find((s) => s.seat === d.player)?.kind ?? "agent";
           decision.run(d.id, d.player, d.kind, deadlineFor(kind, setup.deadlines, now));
         }
+        // (A new game opens no sealed round.)
         options.faults?.create?.();
       });
       if (!memory) {
@@ -327,8 +352,18 @@ export class GameServer {
       if (meta.get("setup_digest") !== setupDigest(config)) {
         throw new ReplayMismatchError("the game config does not match its setup digest");
       }
-      const deadlines = JSON.parse(meta.get("deadlines") ?? "null") as Deadlines;
+      const deadlines = normalDeadlines(JSON.parse(meta.get("deadlines") ?? "null") as Deadlines);
       const gameId = meta.get("game_id") ?? "";
+      const from = meta.get("fixed_close_from");
+      const fixedCloseFrom = from === undefined ? null : Number(from);
+      if (
+        fixedCloseFrom !== null &&
+        (!Number.isSafeInteger(fixedCloseFrom) ||
+          fixedCloseFrom < 1 ||
+          String(fixedCloseFrom) !== from)
+      ) {
+        throw new ReplayMismatchError("fixed_close_from is not a resolution number");
+      }
       const seats = db
         .prepare("SELECT seat, name, kind, token_hash FROM seats ORDER BY seat")
         .all()
@@ -340,7 +375,22 @@ export class GameServer {
             hash: blob(r, "token_hash"),
           }),
         );
-      const replayed = replay(db, config);
+      const replayed = replay(db, config, fixedCloseFrom);
+      // The switch is recorded at a boot, for the next resolution: never beyond the log's end
+      // (a later value would bring back close-on-last-bid for resolutions not yet made).
+      if (fixedCloseFrom !== null && fixedCloseFrom > replayed.resolutions + 1) {
+        throw new ReplayMismatchError("fixed_close_from is beyond the resolution log");
+      }
+      if (fixedCloseFrom === null && options.closeOnLastBid !== true) {
+        // A game saved before the fixed close: its replayed auctions closed on their last bid;
+        // from the next resolution on, new auctions close at a fixed time.
+        transaction(db, () => {
+          db.prepare("INSERT INTO meta (key, value) VALUES ('fixed_close_from', ?)").run(
+            String(replayed.resolutions + 1),
+          );
+        });
+        delete replayed.state.closeOnLastBid;
+      }
       server = new GameServer(
         db,
         gameId,
@@ -415,16 +465,18 @@ export class GameServer {
       this.arm(id, at);
       return;
     }
+    // Every deadline that has passed fires in this batch, in (deadline, id) order whichever timer
+    // woke us: the clock does not order timers due at the same time, and a sealed round's bids
+    // must time out before its roundClose, which shares their deadline and has a higher id
+    // (R-AUC-7, R-AUC-8). The seats are woken once, after all of them: were each timeout its own
+    // wake-up, a seat whose own bid timed out could tell from being woken twice that another
+    // bidder was still open at the deadline. Decisions whose timeout failed wait for their own
+    // retry timer; `id` itself may be such a retry, and then takes its place in the order.
     this.batch(() => {
-      this.fireTimeout(id);
-      // Every other deadline that has passed fires in the same batch, and the seats are woken
-      // once, after all of them. The bids of a delivery round share one deadline: were each
-      // timeout its own wake-up, a seat whose own bid timed out could tell from being woken
-      // twice that another bidder was still open at the deadline, i.e. that it timed out too
-      // (R-AUC-7). Decisions whose timeout failed wait for their own retry timer.
-      const tried = new Set([id]);
+      const tried = new Set<number>();
       for (;;) {
-        const next = this.dueDeadline(tried);
+        let next = this.dueDeadline(tried);
+        if (!tried.has(id) && (next === null || this.firesBefore(id, next))) next = id;
         if (next === null || this.closed || this.broken) break;
         tried.add(next);
         this.timers.get(next)?.cancel();
@@ -432,6 +484,13 @@ export class GameServer {
         this.fireTimeout(next);
       }
     });
+  }
+
+  /** Whether open decision `a`'s deadline comes before `b`'s (then the lower id). */
+  private firesBefore(a: number, b: number): boolean {
+    const at = this.deadlines.get(a) ?? Number.POSITIVE_INFINITY;
+    const bt = this.deadlines.get(b) ?? Number.POSITIVE_INFINITY;
+    return at < bt || (at === bt && a < b);
   }
 
   /** The open decision whose deadline passed first (then the lowest id), not in `skip`. */
@@ -541,6 +600,9 @@ export class GameServer {
       if (!row || row.owner !== seat) return { status: "not_owner" };
       // 2. Already resolved: echo the stored resolution to its owner, whatever was resubmitted.
       if (row.status === "resolved") return { status: "already_resolved", resolution: stored(row) };
+      // A sealed round's close is the server's, at its fixed time: the same reply always, so it
+      // tells the seller nothing about the round's bids (R-AUC-7).
+      if (row.kind === "roundClose") return { status: "rejected", reason: ROUND_CLOSE_REASON };
       // 3. Legality, on a plain-JSON snapshot of the choice (what is validated is what is stored).
       const plain = snapshot(choice);
       if (!plain.ok) return { status: "rejected", reason: plain.reason };
@@ -562,10 +624,30 @@ export class GameServer {
       const row = this.decisionRow(decisionId);
       if (row?.status !== "open" || row.deadlineAt === null) return false;
       if (this.clock.now() < row.deadlineAt) return false;
+      if (row.kind === "roundClose") this.timeOutRoundBids();
       const choice = defaultChoice(this.state, decisionId);
       this.apply(this.openDecision(decisionId), choice, "timeout");
       return true;
     });
+  }
+
+  /**
+   * Before a sealed round's close: times out, in id order, every bid of the round still open whose
+   * deadline has passed (they share the close's). Normally the batch has done so already; this
+   * covers a bid whose own timeout failed and waits for its retry, so the close never fails, and
+   * is never late, only because a bid was missed (R-AUC-7).
+   */
+  private timeOutRoundBids(): void {
+    const now = this.clock.now();
+    const bids = this.state.openDecisions
+      .filter((d) => d.kind === "deliveryBid" || d.kind === "runoffBid")
+      .sort((a, b) => a.id - b.id);
+    for (const d of bids) {
+      const at = this.deadlines.get(d.id);
+      if (at === undefined || at === null || now < at) continue;
+      this.apply(d, defaultChoice(this.state, d.id), "timeout");
+      this.timeoutFailures.delete(d.id);
+    }
   }
 
   /**
@@ -605,8 +687,15 @@ export class GameServer {
       });
       fault("events");
       const lastSeq = firstSeq + result.events.length - 1;
+      // A sealed round opened here closes at a fixed time, its bid window end: the deadline of
+      // its roundClose and of every bid of the round, whoever owns it (R-AUC-7).
+      const sealed = opened.some((d) => d.kind === "roundClose");
+      const windowEnd = now + bidWindowOf(this.deadlineConfig);
       for (const d of opened) {
-        const deadline = deadlineFor(this.kindOf(d.player), this.deadlineConfig, now);
+        const deadline =
+          sealed && SEALED_ROUND_KINDS.has(d.kind)
+            ? windowEnd
+            : deadlineFor(this.kindOf(d.player), this.deadlineConfig, now);
         deadlineOf.set(d.id, deadline);
         this.stmts.insertDecision.run(
           d.id,
@@ -667,7 +756,9 @@ export class GameServer {
   /** What `seat` may know now (`GET /api/state`). */
   stateFor(seat: PlayerId): SeatState {
     this.usable();
-    const view = viewFor(this.state, this.seatIndex(seat));
+    const view = viewFor(this.state, this.seatIndex(seat), (id) =>
+      isoOrNull(this.deadlines.get(id) ?? null),
+    );
     const decisions = view.decisions.map(
       (d): OpenDecision => ({ ...d, deadline: isoOrNull(this.deadlines.get(d.id) ?? null) }),
     );
@@ -785,6 +876,12 @@ export class GameServer {
     if (setup.deadlines?.agentMs !== this.deadlineConfig.agentMs) out.push("deadlines.agentMs");
     if ((setup.deadlines?.humanMs ?? null) !== this.deadlineConfig.humanMs) {
       out.push("deadlines.humanMs");
+    }
+    if (
+      typeof setup.deadlines?.agentMs === "number" &&
+      bidWindowOf(setup.deadlines) !== bidWindowOf(this.deadlineConfig)
+    ) {
+      out.push("deadlines.bidWindowMs");
     }
     const seats = Array.isArray(setup.seats) ? setup.seats : [];
     if (seats.length !== this.seats.length) out.push("seats");
@@ -964,7 +1061,26 @@ function checkSetup(setup: GameSetup): void {
   if (deadlines.humanMs !== null && !positive(deadlines.humanMs)) {
     throw new RangeError("humanMs must be a positive integer or null");
   }
+  if (deadlines.bidWindowMs !== undefined && !positive(deadlines.bidWindowMs)) {
+    throw new RangeError("bidWindowMs must be a positive integer");
+  }
 }
+
+/** `deadlines` with its bid window filled in (the default when missing). */
+function normalDeadlines(deadlines: Deadlines): Deadlines {
+  return {
+    agentMs: deadlines.agentMs,
+    humanMs: deadlines.humanMs,
+    bidWindowMs: bidWindowOf(deadlines),
+  };
+}
+
+/** The decisions of a sealed round, all of which close at its bid window end (R-AUC-7). */
+const SEALED_ROUND_KINDS: ReadonlySet<DecisionKind> = new Set([
+  "deliveryBid",
+  "runoffBid",
+  "roundClose",
+]);
 
 function deadlineFor(kind: SeatKind, deadlines: Deadlines, now: number): number | null {
   if (kind === "agent") return now + deadlines.agentMs;
@@ -1078,13 +1194,17 @@ export function matchesStoredRow(
 
 /**
  * Rebuilds the state from `createGame(config)` and the resolution log, checking it against the
- * persisted events and decision table. Throws ReplayMismatchError on any difference.
+ * persisted events and decision table. Throws ReplayMismatchError on any difference. Resolutions
+ * before `fixedCloseFrom` (all of them when it is null: a game saved before the fixed close) are
+ * replayed under the engine's `closeOnLastBid`, as they were made.
  */
 function replay(
   db: DatabaseSync,
   config: GameConfig,
+  fixedCloseFrom: number | null,
 ): { state: GameState; lastSeq: number; resolutions: number } {
   let state = createGame(config);
+  if (fixedCloseFrom === null || fixedCloseFrom > 1) state.closeOnLastBid = true;
   const initial = new Set(state.openDecisions.map((d) => d.id));
   const resolutions = db
     .prepare("SELECT n, decision_id, choice_json, resolved_by FROM resolutions ORDER BY n")
@@ -1109,6 +1229,7 @@ function replay(
     const n = int(r, "n");
     const id = int(r, "decision_id");
     if (n !== i + 1) fail(`resolution log gap at ${i + 1}`);
+    if (n === fixedCloseFrom) delete state.closeOnLastBid;
     if (!state.openDecisions.some((d) => d.id === id)) fail(`resolution ${n}: ${id} is not open`);
     const choice = JSON.parse(text(r, "choice_json")) as unknown;
     const row = decisionRows.get(id);
@@ -1147,6 +1268,9 @@ function replay(
     state = result.state;
   }
   if (e !== eventRows.length) fail(`${eventRows.length - e} persisted events beyond the replay`);
+  // The next resolution is made under the fixed close (the caller refuses a `fixedCloseFrom`
+  // beyond it).
+  if (fixedCloseFrom !== null) delete state.closeOnLastBid;
   // The decision table: exactly the decisions ever opened, open ones exactly the state's.
   const open = new Set(state.openDecisions.map((d) => d.id));
   for (const d of state.openDecisions) opened.set(d.id, d);

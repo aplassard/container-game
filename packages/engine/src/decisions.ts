@@ -26,9 +26,11 @@ import {
 import { playerAt } from "./board.js";
 import {
   applyDeliveryBid,
+  applyRoundClose,
   applyRunoffBid,
   applySellerChoice,
   checkDeliveryBid,
+  checkRoundClose,
   checkRunoffBid,
   checkSellerChoice,
   defaultDeliveryBid,
@@ -42,6 +44,7 @@ import {
   parseBankPlacementChoice,
   parseDeliveryBidChoice,
   parseReturnPlacementChoice,
+  parseRoundCloseChoice,
   parseRunoffBidChoice,
   parseSeizureChoice,
   parseSellerChoice,
@@ -64,6 +67,8 @@ import type {
   PlayerState,
   ReturnPlacementChoice,
   ReturnPlacementDecision,
+  RoundCloseChoice,
+  RoundCloseDecision,
   RunoffBidChoice,
   RunoffBidDecision,
   SeizureChoice,
@@ -108,6 +113,7 @@ const OTHER_CHOICE_KINDS: Record<string, keyof ChoiceByDecisionKind> = {
   deliveryBid: "deliveryBid",
   runoffBid: "runoffBid",
   seller: "sellerDecision",
+  roundClose: "roundClose",
   returnPlacement: "returnPlacement",
   seizure: "seizure",
   bankPlacement: "bankPlacement",
@@ -147,6 +153,7 @@ export type Checked =
   | { ok: true; kind: "deliveryBid"; decision: DeliveryBidDecision; choice: DeliveryBidChoice }
   | { ok: true; kind: "runoffBid"; decision: RunoffBidDecision; choice: RunoffBidChoice }
   | { ok: true; kind: "sellerDecision"; decision: SellerDecision; choice: SellerChoice }
+  | { ok: true; kind: "roundClose"; decision: RoundCloseDecision; choice: RoundCloseChoice }
   | { ok: false; reason: string };
 
 /** The reason `validate` gives when the engine itself fails while checking (a bug, not the player's). */
@@ -225,6 +232,14 @@ export function checkMove(state: GameState, decisionId: unknown, untrusted: unkn
       return problem
         ? { ok: false, reason: problem }
         : { ok: true, kind: "sellerDecision", decision, choice: parsed.value };
+    }
+    case "roundClose": {
+      const parsed = parseOther(decision, fields, "roundClose", parseRoundCloseChoice);
+      if (!parsed.ok) return parsed;
+      const problem = checkRoundClose(state, decision);
+      return problem
+        ? { ok: false, reason: problem }
+        : { ok: true, kind: "roundClose", decision, choice: parsed.value };
     }
   }
 }
@@ -425,13 +440,16 @@ export function resolve(state: GameState, decisionId: unknown, choice: unknown):
       // Continue the game-end resolution, or the turn's bankAuctions step (then its actions).
       events.push(...(draft.phase === "ending" ? endGame(draft) : resumeTurnStart(draft, true)));
       break;
-    // Delivery auction decisions (pg. 15-16). Each bid applies once; the one that closes a round
-    // also reveals it and opens the next phase (R-AUC-8).
+    // Delivery auction decisions (pg. 15-16). Each bid applies once; a round's `roundClose`
+    // reveals it at the round's fixed close time and opens the next phase (R-AUC-7, R-AUC-8).
     case "deliveryBid":
       events.push(...applyDeliveryBid(draft, checked.decision, checked.choice));
       break;
     case "runoffBid":
       events.push(...applyRunoffBid(draft, checked.decision, checked.choice));
+      break;
+    case "roundClose":
+      events.push(...applyRoundClose(draft));
       break;
     case "sellerDecision":
       events.push(...applySellerChoice(draft, checked.decision, checked.choice));
@@ -508,7 +526,8 @@ function applyAction(draft: GameState, choice: TurnChoice): GameEventBody[] {
  * What a timeout applies (R-PROTO-3). A missed turn move is a pass: the turn ends (R-PROTO-4,
  * R-RULE-25). A missed delivery or runoff bid is $0 with no loan; a missed seller decision
  * accepts with no loan, a surviving tie going to the finalist earliest in turn order after the
- * seller (R-AUC-2..4). A missed seizure choice takes from the cheapest lot, then by colour order,
+ * seller (R-AUC-2..4). A sealed round's `roundClose` has only its default: the round closes
+ * (R-AUC-7). A missed seizure choice takes from the cheapest lot, then by colour order,
  * and pays in colour order (R-PROTO-8). A missed re-placement leaves the returned containers in
  * the lots they came from; a missed Bank placement pays in colour order (R-PROTO-8, R-RULE-29).
  */
@@ -531,5 +550,7 @@ export function defaultChoice(state: GameState, decisionId: unknown): Choice {
       return defaultRunoffBid();
     case "sellerDecision":
       return defaultSellerChoice(state);
+    case "roundClose":
+      return { kind: "roundClose" };
   }
 }

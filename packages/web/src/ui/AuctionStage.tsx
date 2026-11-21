@@ -5,6 +5,8 @@
 //
 // While a round is open, whether another bidder has bid is sealed too (R-AUC-7): its envelope is
 // "in private", one look whether it has bid or not. Only your own envelope shows your status.
+// A round closes at its fixed time, shown to everyone as a countdown, never when its last bid is
+// in: the envelopes open only then (owner decision 2026-11-18).
 
 import type { DeliveryBidderView, DeliveryView } from "@container/engine";
 import { type CSSProperties, useEffect, useMemo, useRef, useState } from "react";
@@ -13,6 +15,7 @@ import { lastSettledAuction } from "../game/auction.js";
 import { cardValue, sumCounts } from "../game/counts.js";
 import { BoxPile } from "./Box.js";
 import { useGame } from "./context.js";
+import { RoundClock } from "./RoundClock.js";
 
 const LINGER_MS = 5000;
 
@@ -159,6 +162,14 @@ export function AuctionStage({ events }: { events: readonly SeqEvent[] }) {
   const best = Math.max(...totals);
   const revealed = d.bidders.some((b) => b.bid !== null);
   const worth = cardValue(view.you.scoringCard, d.cargo);
+  const own = view.you.delivery;
+  const myEnvelope = d.bidders.find((b) => b.player === me);
+  // Your own amount for the open round is in: it stays sealed until the round's close.
+  const sealedMine =
+    !result &&
+    myEnvelope !== undefined &&
+    ((d.phase === "bidding" && own?.bid != null) ||
+      (d.phase === "runoff" && myEnvelope.inRunoff && own?.runoffBid != null));
   return (
     <section
       className={`stage${result ? " stage-done" : ""}`}
@@ -171,6 +182,9 @@ export function AuctionStage({ events }: { events: readonly SeqEvent[] }) {
         <span className="stage-phase">
           {result ? (result.action === "accept" ? "Sold" : "Bought out") : PHASE_TEXT[d.phase]}
         </span>
+        {!result && d.phase !== "sellerDecision" ? (
+          <RoundClock closesAt={d.closesAt} testId="stage-closes" />
+        ) : null}
         <button
           type="button"
           className="icon-btn stage-hide"
@@ -220,12 +234,30 @@ export function AuctionStage({ events }: { events: readonly SeqEvent[] }) {
             </>
           )}
         </p>
+      ) : sealedMine ? (
+        <p className="stage-note" data-testid="stage-sealed-note">
+          Your {d.phase === "runoff" ? "runoff " : ""}bid is sealed
+          {d.closesAt ? (
+            <>
+              {" "}
+              —{" "}
+              <RoundClock
+                closesAt={d.closesAt}
+                prefix="the round closes in"
+                testId="sealed-clock"
+              />
+            </>
+          ) : null}
+          . Every envelope opens then, together.
+        </p>
       ) : d.phase === "bidding" ? (
         <p className="stage-note">
-          Each bidder seals one amount in private; they all open together.
+          Each bidder seals one amount in private; they all open together when the round closes.
         </p>
       ) : d.phase === "runoff" ? (
-        <p className="stage-note">A tie: the tied bidders seal an amount to add, in private.</p>
+        <p className="stage-note">
+          A tie: the tied bidders seal an amount to add, in private, until the runoff closes.
+        </p>
       ) : (
         <p className="stage-note">
           {d.seller === me ? "You" : nameOf(d.seller)}{" "}

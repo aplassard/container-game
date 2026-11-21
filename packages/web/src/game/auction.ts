@@ -65,6 +65,7 @@ export function lastSettledAuction(
     })),
     runoffBidders: [...inRunoff],
     finalists: [],
+    closesAt: null,
   };
   return { seq: settledEvent.seq, view, result: settledEvent };
 }

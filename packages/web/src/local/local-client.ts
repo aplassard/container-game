@@ -2,11 +2,16 @@
 // It serves exactly what the server would — `viewFor` and `eventsFor` for the human seat — so
 // the UI is developed against the redacted shapes. Demo / dev / test only; never used by the
 // real launcher.
+//
+// Like the server, it closes a sealed delivery round at a fixed time, its bid window end
+// (`bidWindowMs` after it opened), never earlier: then every bid still open, the human's
+// included, takes its default ($0), and the round's `roundClose` is resolved (R-AUC-7).
 
 import {
   type Choice,
   createGame,
   type Decision,
+  defaultChoice,
   eventsFor,
   type GameConfig,
   type GameLength,
@@ -51,7 +56,12 @@ export interface LocalClientOptions {
   now?: () => number;
   /** Start without the bot timer (fixtures step the game themselves, then call `resume`). */
   paused?: boolean;
+  /** How long a sealed delivery round stays open, for every seat (default 15 s). */
+  bidWindowMs?: number;
 }
+
+/** The demo's bid window when none is given. */
+export const DEMO_BID_WINDOW_MS = 15_000;
 
 type Waiter = () => void;
 
@@ -75,6 +85,10 @@ export class LocalClient implements GameClient {
   private readonly botDeadlineMs: number;
   private readonly opened = new Map<number, number>();
   private readonly listeners = new Set<() => void>();
+  private readonly bidWindowMs: number;
+  /** The decisions of sealed rounds with a fixed close: they share the round's window end. */
+  private readonly sealed = new Set<number>();
+  private readonly closeTimers = new Map<number, ReturnType<typeof setTimeout>>();
 
   constructor(options: LocalClientOptions) {
     const config: GameConfig = {
@@ -87,6 +101,7 @@ export class LocalClient implements GameClient {
     this.autoplay = options.autoplayHuman ?? false;
     this.botDelayMs = options.botDelayMs ?? 700;
     this.botDeadlineMs = options.botDeadlineMs ?? 90_000;
+    this.bidWindowMs = options.bidWindowMs ?? DEMO_BID_WINDOW_MS;
     this.now = options.now ?? (() => Date.now());
     this.rng = new Rng(options.seed ^ 0x5eed);
     this.seats = this.state.players.map((p) => ({
@@ -155,16 +170,49 @@ export class LocalClient implements GameClient {
   }
 
   private markOpened(): void {
-    for (const d of this.state.openDecisions) {
-      if (!this.opened.has(d.id)) this.opened.set(d.id, this.now());
+    const fresh = this.state.openDecisions.filter((d) => !this.opened.has(d.id));
+    const round = fresh.find((d) => d.kind === "roundClose");
+    for (const d of fresh) {
+      this.opened.set(d.id, this.now());
+      if (round && (d.kind === "deliveryBid" || d.kind === "runoffBid" || d === round)) {
+        this.sealed.add(d.id);
+      }
+    }
+    if (round && !this.closed) {
+      const id = round.id;
+      this.closeTimers.set(
+        id,
+        setTimeout(() => {
+          this.closeTimers.delete(id);
+          if (!this.closed) this.closeRound(id);
+        }, this.bidWindowMs),
+      );
     }
   }
 
+  /**
+   * The fixed close of the sealed round `closeId` (R-AUC-7): every bid of the round still open
+   * takes its default ($0, as a missed deadline would), then the round closes. Nothing if the
+   * round is closed already.
+   */
+  private closeRound(closeId: number): void {
+    if (!this.state.openDecisions.some((d) => d.id === closeId)) return;
+    for (const d of [...this.state.openDecisions]) {
+      if (d.kind === "deliveryBid" || d.kind === "runoffBid") {
+        this.apply(d, defaultChoice(this.state, d.id));
+      }
+    }
+    const close = this.state.openDecisions.find((d) => d.id === closeId);
+    if (close) this.apply(close, { kind: "roundClose" });
+    this.reschedule();
+  }
+
   async getState(): Promise<StateSnapshot> {
-    const view = viewFor(this.state, this.human);
+    const view = viewFor(this.state, this.human, (id) => this.deadlineOf(id));
+    // The human has no deadline, but in a sealed round: there, the round's close (R-AUC-7).
     const decisions: OpenDecision[] = view.decisions.map((d) => ({
       ...d,
-      deadline: null,
+      deadline: this.sealed.has(d.id) ? this.deadlineOf(d.id) : null,
     }));
     // Like the server: bot (agent) decisions carry the time at which they would time out.
     const served: ServedView = {
@@ -187,7 +235,9 @@ export class LocalClient implements GameClient {
   /** When a bot's open decision would time out (demo display only). */
   deadlineOf(decisionId: number): string | null {
     const at = this.opened.get(decisionId);
-    return at === undefined ? null : new Date(at + this.botDeadlineMs).toISOString();
+    if (at === undefined) return null;
+    const length = this.sealed.has(decisionId) ? this.bidWindowMs : this.botDeadlineMs;
+    return new Date(at + length).toISOString();
   }
 
   async getEvents(after: number, waitMs: number, signal?: AbortSignal): Promise<EventsPage> {
@@ -233,7 +283,7 @@ export class LocalClient implements GameClient {
 
   async submit(decisionId: number, choice: Choice): Promise<SubmitResult> {
     const decision = this.state.openDecisions.find((d) => d.id === decisionId);
-    if (!decision || decision.player !== this.human) {
+    if (!decision || decision.player !== this.human || decision.kind === "roundClose") {
       // Unknown, resolved or someone else's: as the server, never reveal which.
       return { status: "not_owner" };
     }
@@ -244,9 +294,11 @@ export class LocalClient implements GameClient {
     return { status: "accepted", seq: this.highWater() };
   }
 
-  /** The next decision a bot should take, if any. */
+  /** The next decision a bot should take, if any (never a round's close: that is the clock's). */
   private nextBotDecision(): Decision | null {
-    const open = this.state.openDecisions.filter((d) => d.player !== this.human || this.autoplay);
+    const open = this.state.openDecisions.filter(
+      (d) => (d.player !== this.human || this.autoplay) && d.kind !== "roundClose",
+    );
     if (open.length === 0) return null;
     return open[this.rng.int(open.length)] ?? null;
   }
@@ -262,13 +314,29 @@ export class LocalClient implements GameClient {
     if (!this.nextBotDecision()) return;
     this.timer = setTimeout(() => {
       this.timer = null;
-      this.step();
+      this.playBot();
       this.schedule();
     }, this.botDelayMs);
   }
 
-  /** Plays one bot decision now. Returns false when no bot decision is open. */
+  /**
+   * Plays one bot decision now; with none open but a sealed round whose bids are all in, closes
+   * that round at once, as if its window had ended (tests and fixtures step the game this way).
+   * Returns false when there is nothing to do.
+   */
   step(): boolean {
+    if (this.playBot()) return true;
+    const close = this.state.openDecisions.find((d) => d.kind === "roundClose");
+    const bids = this.state.openDecisions.some(
+      (d) => d.kind === "deliveryBid" || d.kind === "runoffBid",
+    );
+    if (!close || bids) return false;
+    this.closeRound(close.id);
+    return true;
+  }
+
+  /** Plays one bot decision now. Returns false when no bot decision is open. */
+  private playBot(): boolean {
     const decision = this.nextBotDecision();
     if (!decision) return false;
     const view = viewFor(this.state, decision.player);
@@ -301,6 +369,8 @@ export class LocalClient implements GameClient {
     this.closed = true;
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
+    for (const t of this.closeTimers.values()) clearTimeout(t);
+    this.closeTimers.clear();
     for (const w of [...this.waiters]) w();
   }
 }

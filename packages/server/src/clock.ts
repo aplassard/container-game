@@ -56,16 +56,19 @@ interface PendingTimer {
 
 /**
  * A clock that only moves when told to. `advance` / `advanceTo` fire every timer that falls due,
- * earliest first (ties in the order they were scheduled), each at its own time, including timers
- * scheduled by the callbacks themselves.
+ * earliest first, each at its own time, including timers scheduled by the callbacks themselves.
+ * Ties fire in the order they were scheduled, or in reverse with `ties: "reversed"`: the `Clock`
+ * contract does not order them, so tests can check that nothing relies on it.
  */
 export class ManualClock implements Clock {
   private time: number;
   private order = 0;
   private readonly timers = new Map<number, PendingTimer>();
+  private readonly reversed: boolean;
 
-  constructor(start = 1_700_000_000_000) {
+  constructor(start = 1_700_000_000_000, options: { ties?: "scheduled" | "reversed" } = {}) {
     this.time = start;
+    this.reversed = options.ties === "reversed";
   }
 
   now(): number {
@@ -112,7 +115,10 @@ export class ManualClock implements Clock {
   private earliest(): PendingTimer | undefined {
     let best: PendingTimer | undefined;
     for (const t of this.timers.values()) {
-      if (!best || t.at < best.at || (t.at === best.at && t.order < best.order)) best = t;
+      const earlierTie = this.reversed
+        ? t.order > (best?.order ?? 0)
+        : t.order < (best?.order ?? 0);
+      if (!best || t.at < best.at || (t.at === best.at && earlierTie)) best = t;
     }
     return best;
   }

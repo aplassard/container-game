@@ -258,6 +258,37 @@ a seat whose own bid timed out could tell that another bid was still
 open at the deadline. The server now fires all due deadlines in one batch
 and wakes the seats once.
 
+### DA-F10: the last bid closed its round (design-level, owner decision 2026-11-18)
+
+The owner decided that a bidder must not be able to infer that someone has
+not bid yet. With rounds closing in the transaction of their last bid, a
+bidder whose accepted bid did not close the round learnt that another
+bidder had not bid, and the bidder whose bid closed it learnt that it was
+the last. `SealedStatus` cannot see this: it compares views within an open
+round, and the leak is the step in which the round closes. I added the
+action property `FixedClose` (a round closes only in a step that resolves
+nothing by a player) and ran it on the model as it was. `FixedClose`
+violated, 5 states: (2) bidder 2's bid decision times out; (3)-(4) the
+adversary sends bidder 3's $0 bid (and a forged one); (5) the server
+accepts bidder 3's bid, the last open one, and the round closes in that
+same step (a runoff opens): bidder 3 learns from its own accepted bid that
+bidder 2 had bid. Fix: a round closes only at a fixed time. The model
+gives each round a close decision (`closeBid`, `closeRunoff`, the
+seller's, never submittable: a submission for it is always rejected the
+same way) and a server step `CloseRound`, enabled in every state of an
+open round, which times out the bids still open and resolves the close in
+one step, then reveals and opens the next phase. A bid only escrows; bids
+no longer time out on their own. `RoundOpen` counts the close decision, so
+a round with every bid in is still open. Weak fairness on `CloseRound`
+keeps `AuctionResolves`. A second new invariant, `CloseNeverWaits`
+(`ENABLED CloseRound` in every state of an open round), states that the
+close does not wait for the bids: a model where it did would close "at the
+last bid" one step later and still satisfy `FixedClose`.
+
+With the fix, every property passes: 173,474 distinct states (3 players)
+and 19,482 (4 players). The 4-player space shrank because a bid no longer
+times out on its own.
+
 ## BankAuction
 
 ### BA-F1: interest paid into the lot holding the token (implementation obligation)
@@ -349,6 +380,9 @@ name differ from the first round.
 | DA-15 | DeliveryAuction (4p) | waited-for decisions drop a bidder once it has bid | SealedBids (SealedStatus) | SealedBids | 2 |
 | DA-16 | DeliveryAuction (4p) | views show whether others have made their runoff bid | SealedBids (SealedStatus) | SealedBids | 5 |
 | DA-17 | DeliveryAuction | a loan taken with a bid hidden from the others until the reveal (the DA-F9 fix, reversed by the owner) | LoansPublic | LoansPublic | 3 |
+| DA-18 | DeliveryAuction | the last bid closes its round (close-on-last-bid restored, DA-F10) | FixedClose | FixedClose | 5 |
+| DA-19 | DeliveryAuction | the close waits until every bid of the round is in | CloseNeverWaits | CloseNeverWaits (initial state) | 1 |
+| DA-20 | DeliveryAuction | a bidder's view drops the other bidders who have bid from what it waits for | SealedBids (SealedStatus) | SealedBids | 3 |
 | BA-1 | BankAuction | outbid cash not returned | MoneyConserved | MoneyConserved | 12 |
 | BA-2 | BankAuction | outbid containers not returned | ContainersConserved | ContainersConserved | 12 |
 | BA-3 | BankAuction | outbid player's reserve tokens kept | ReserveTokensMatchTile | ReserveTokensMatchTile | 9 |

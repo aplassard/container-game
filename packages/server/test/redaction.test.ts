@@ -18,6 +18,7 @@ import {
   setup,
   tempDb,
   tokenFor,
+  WINDOW_MS,
 } from "./helpers.js";
 
 const KINDS = ["human", "agent", "agent"] as const;
@@ -68,60 +69,62 @@ function decisionOf(server: GameServer, seat: number, kind: string) {
 }
 
 describe("obligation 8: sealed bids over the API", () => {
-  it("the bid amount, and whether the bid timed out, are invisible to the others until the bidding closes", () => {
+  it("the bid amount, and whether the bid timed out, are invisible to the others until the round's fixed close", () => {
     // Three worlds that differ only in the agent's sealed bid: $0, $2, or a missed deadline ($0).
+    // The human bids $0 at once in each; the round closes at its window end in each.
     const worlds = ["zero", "two", "timeout"].map((how) => {
       const w = auctionGame();
+      const t0 = w.clock.now();
+      const h = decisionOf(w.server, 0, "deliveryBid");
+      expect(w.server.submit(0, h.id, { kind: "deliveryBid", amount: 0 }).status).toBe("accepted");
       const d = decisionOf(w.server, w.agent, "deliveryBid");
-      if (how === "timeout") {
-        w.clock.advance(90_000);
-        expect(resolutionLogOf(w.server).at(-1)).toMatchObject({ decisionId: d.id, by: "timeout" });
-      } else {
-        w.clock.advance(90_000 - 1);
+      w.clock.advanceTo(t0 + WINDOW_MS - 1);
+      if (how !== "timeout") {
         const amount = how === "two" ? 2 : 0;
         expect(w.server.submit(w.agent, d.id, { kind: "deliveryBid", amount }).status).toBe(
           "accepted",
         );
-        w.clock.advance(1);
       }
-      return w;
+      return { ...w, t0, bid: d.id };
     });
     const [zero, two, timedOut] = worlds;
     assert(zero && two && timedOut, "three worlds");
-    // The human (the only other bidder, still bidding) and the seller see the same in all three.
-    for (const seat of [0, zero.seller]) {
-      if (seat === zero.agent) continue;
+    // Just before the close: the human (the other bidder, its bid in) and the seller see the
+    // same in all three.
+    const others = [0, 1, 2].filter((s) => s !== zero.agent);
+    for (const seat of others) {
       expect(observed(two.server, seat)).toBe(observed(zero.server, seat));
       expect(observed(timedOut.server, seat)).toBe(observed(zero.server, seat));
       // (Commit times are left out: see the timing note in docs/API.md.)
     }
     // Not vacuous: the bidder itself sees its own amount.
     expect(observed(two.server, zero.agent)).not.toBe(observed(zero.server, zero.agent));
+    // The window ends: the timeout, then the close, in every world.
+    for (const w of worlds) w.clock.advanceTo(w.t0 + WINDOW_MS);
+    expect(resolutionLogOf(timedOut.server).at(-2)).toMatchObject({
+      decisionId: timedOut.bid,
+      by: "timeout",
+    });
     // Only the owner learns `by: timeout`, from its own resubmission.
-    const d = resolutionLogOf(timedOut.server).at(-1);
-    assert(d, "a resolution");
     expect(
-      timedOut.server.submit(timedOut.agent, d.decisionId, { kind: "deliveryBid", amount: 1 }),
+      timedOut.server.submit(timedOut.agent, timedOut.bid, { kind: "deliveryBid", amount: 1 }),
     ).toMatchObject({ status: "already_resolved", resolution: { by: "timeout" } });
-    for (const seat of [0, 1, 2].filter((s) => s !== timedOut.agent)) {
-      expect(timedOut.server.submit(seat, d.decisionId, {})).toEqual({ status: "not_owner" });
+    for (const seat of others) {
+      expect(timedOut.server.submit(seat, timedOut.bid, {})).toEqual({ status: "not_owner" });
     }
-
-    // The human bids $0 in each world. In "zero" and "timeout" the round closes on a tie and the
-    // runoff opens; the reveal now shows the amounts, so "two" differs (and must).
-    for (const w of worlds) {
-      const h = decisionOf(w.server, 0, "deliveryBid");
-      expect(w.server.submit(0, h.id, { kind: "deliveryBid", amount: 0 }).status).toBe("accepted");
-    }
+    // In "zero" and "timeout" the round closed on a tie and the runoff opened; the reveal shows
+    // the amounts, so "two" differs (and must); a timeout and a $0 bid never differ.
     expect(observed(two.server, 0)).not.toBe(observed(zero.server, 0));
-    for (const seat of [0, 1, 2].filter((s) => s !== zero.agent)) {
+    for (const seat of others) {
       expect(observed(timedOut.server, seat)).toBe(observed(zero.server, seat));
     }
 
-    // Runoff between the human and the agent: again a sealed round.
-    const runoffWorlds = [zero, timedOut];
-    const [r0, r1] = runoffWorlds;
-    assert(r0 && r1, "two runoff worlds");
+    // Runoff between the human and the agent: again a sealed round, with its own window.
+    const [r0, r1] = [zero, timedOut];
+    for (const w of [r0, r1]) {
+      const h = decisionOf(w.server, 0, "runoffBid");
+      expect(w.server.submit(0, h.id, { kind: "runoffBid", amount: 0 }).status).toBe("accepted");
+    }
     const a0 = decisionOf(r0.server, r0.agent, "runoffBid");
     expect(r0.server.submit(r0.agent, a0.id, { kind: "runoffBid", amount: 1 }).status).toBe(
       "accepted",
@@ -130,24 +133,31 @@ describe("obligation 8: sealed bids over the API", () => {
     expect(r1.server.submit(r1.agent, a1.id, { kind: "runoffBid", amount: 0 }).status).toBe(
       "accepted",
     );
-    for (const seat of [0, 1, 2].filter((s) => s !== r0.agent)) {
+    for (const seat of others) {
       expect(observed(r1.server, seat)).toBe(observed(r0.server, seat));
     }
-    // A runoff timeout looks the same as a $0 runoff bid to the others.
+    // A runoff timeout looks the same as a $0 runoff bid to the others, the close included.
     const third = auctionGame();
-    third.clock.advance(90_000); // the agent's bid times out
-    const hb = decisionOf(third.server, 0, "deliveryBid");
-    third.server.submit(0, hb.id, { kind: "deliveryBid", amount: 0 });
-    third.clock.advance(90_000); // and its runoff bid
-    expect(resolutionLogOf(third.server).at(-1)).toMatchObject({ by: "timeout" });
-    for (const seat of [0, 1, 2].filter((s) => s !== third.agent)) {
+    const t3 = third.clock.now();
+    third.server.submit(0, decisionOf(third.server, 0, "deliveryBid").id, {
+      kind: "deliveryBid",
+      amount: 0,
+    });
+    third.clock.advanceTo(t3 + WINDOW_MS); // the agent's bid times out; the round closes
+    third.server.submit(0, decisionOf(third.server, 0, "runoffBid").id, {
+      kind: "runoffBid",
+      amount: 0,
+    });
+    for (const seat of others) {
       expect(observed(third.server, seat)).toBe(observed(r1.server, seat));
     }
-    // The human closes the runoff: the reveal now tells the two runoff worlds apart.
-    for (const w of [r0, r1]) {
-      const h = decisionOf(w.server, 0, "runoffBid");
-      w.server.submit(0, h.id, { kind: "runoffBid", amount: 0 });
+    for (const w of [r0, r1]) w.clock.advanceTo(w.t0 + 2 * WINDOW_MS);
+    third.clock.advanceTo(t3 + 2 * WINDOW_MS); // and its runoff bid
+    expect(resolutionLogOf(third.server).filter((r) => r.by === "timeout").length).toBe(4);
+    for (const seat of others) {
+      expect(observed(third.server, seat)).toBe(observed(r1.server, seat));
     }
+    // The runoff's close tells the two runoff worlds apart: it reveals the amounts.
     expect(observed(r1.server, 0)).not.toBe(observed(r0.server, 0));
     for (const w of [...worlds, third]) w.server.close();
   });

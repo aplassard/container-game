@@ -32,3 +32,4 @@ export {
 } from "./log.js";
 export { hashToken, MAX_TOKEN_LENGTH, MIN_TOKEN_LENGTH } from "./tokens.js";
 export type * from "./types.js";
+export { bidWindowOf, defaultBidWindowMs } from "./types.js";

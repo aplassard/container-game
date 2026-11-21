@@ -170,11 +170,15 @@ function checkViews(
     assert(!hasKey(view, ["seed", "prng"]), `${at}: seed or prng in the view`);
     assert(view.you.player === p && view.phase === state.phase, `${at}: wrong viewer or phase`);
     // Own decisions are exactly the open decisions p owns; the rest are waited for.
-    const mine = open.filter((d) => d.player === p).map((d) => `${d.id}:${d.kind}`);
+    const mine = open
+      .filter((d) => d.player === p && d.kind !== "roundClose")
+      .map((d) => `${d.id}:${d.kind}`);
     // Waited for: the others' open decisions, but a sealed round's decisions as opened (from the
     // public events), resolved or not, until the round closes.
     const sealedKind = (kind: string) => kind === "deliveryBid" || kind === "runoffBid";
-    const others = [...open.filter((d) => !sealedKind(d.kind)), ...sealedRound]
+    // A sealed round's roundClose is in no view's decisions or waitingFor: no one decides it.
+    const decided = open.filter((d) => d.kind !== "roundClose");
+    const others = [...decided.filter((d) => !sealedKind(d.kind)), ...sealedRound]
       .filter((d) => d.player !== p)
       .sort((a, b) => a.id - b.id)
       .map((d) => `${d.id}:${d.kind}:${d.player}`);
@@ -235,10 +239,15 @@ function checkViews(
       assert(viewJson(ownBid, p) !== json, `${at}: own sealed bid not in the view`);
     }
   }
-  // Every open decision is in exactly one seat's own list.
+  // Every open decision but a sealed round's close is in exactly one seat's own list.
   assert(
     JSON.stringify([...owned].sort((a, b) => a - b)) ===
-      JSON.stringify(open.map((d) => d.id).sort((a, b) => a - b)),
+      JSON.stringify(
+        open
+          .filter((d) => d.kind !== "roundClose")
+          .map((d) => d.id)
+          .sort((a, b) => a - b),
+      ),
     `${where}: own decisions over all seats are not the open decisions`,
   );
 }
@@ -306,8 +315,23 @@ function playFromViews(
     assert(JSON.stringify(state) === snapshot, `${where}: viewFor changed the state`);
     checkViews(state, views, coverage, where, sealedRound);
     if (state.phase === "finished" || steps >= maxSteps) return state;
-    // The owner of a random open decision chooses from its own view only.
+    // The owner of a random open decision chooses from its own view only. With nothing left to
+    // decide, a sealed round closes at its fixed time, as the server closes it (R-AUC-7).
     const offers = views.flatMap((view) => view.decisions.map((decision) => ({ view, decision })));
+    const close = state.delivery?.closeDecision ?? null;
+    if (offers.length === 0 && close !== null) {
+      const result = resolve(state, close, { kind: "roundClose" });
+      checkEvents(state, close, result.events, where);
+      sealedRound = [];
+      for (const e of result.events) {
+        if (e.type === "decisionOpened" && e.decision.kind === "runoffBid") {
+          sealedRound.push({ ...e.decision });
+        }
+      }
+      state = result.state;
+      steps += 1;
+      continue;
+    }
     const { view, decision } = offers.length > 1 ? rng.pick(offers) : (offers[0] ?? missing());
     const me = view.players[view.you.player] ?? missing();
     const seat: Seat = {
@@ -329,13 +353,11 @@ function playFromViews(
         sealedRound.push({ ...e.decision });
       }
     }
-    // Sealed status: a bid that leaves its round open is invisible to every other seat, but for
-    // its loans, which are public at once (owner decision 2026-11-18).
+    // Sealed status: every bid, the last of its round included, is invisible to every other seat,
+    // the other bidders included, but for its loans, which are public at once (owner decision
+    // 2026-11-18): no bid closes its round (R-AUC-7, owner decision 2026-11-18).
     const kind = decision.kind;
-    if (
-      (kind === "deliveryBid" || kind === "runoffBid") &&
-      result.state.openDecisions.some((d) => d.kind === kind)
-    ) {
+    if (kind === "deliveryBid" || kind === "runoffBid") {
       const bidder = view.you.player;
       const loans = "loans" in choice ? (choice.loans ?? 0) : 0;
       coverage.sealedSteps += 1;

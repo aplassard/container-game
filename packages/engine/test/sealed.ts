@@ -49,16 +49,20 @@ export function numericLeaves(
 
 /**
  * The problems with `events`, the events of resolving one `deliveryBid` or `runoffBid` decision of
- * `bidder`: before the round's reveal event (if any), every event must be private to the bidder
- * and one of the sealed-round types, apart from at most one public `loanTaken` of the bidder's
- * own loans (public at once, owner decision 2026-11-18); nothing else may reach another seat, not
- * even that the bidder has bid (R-AUC-7). An empty list means nothing leaked.
+ * `bidder`: every event must be private to the bidder and one of the sealed-round types, apart
+ * from at most one public `loanTaken` of the bidder's own loans (public at once, owner decision
+ * 2026-11-18); nothing else may reach another seat, not even that the bidder has bid, and no bid
+ * closes its round: the round closes at its fixed time, so its close says nothing about who bid
+ * last (R-AUC-7, owner decision 2026-11-18). An empty list means nothing leaked.
  */
 export function sealedRoundLeaks(events: readonly GameEvent[], bidder: PlayerId): string[] {
   const problems: string[] = [];
   let loans = 0;
   for (const event of events) {
-    if (event.type === "bidsRevealed" || event.type === "runoffRevealed") break;
+    if (event.type === "bidsRevealed" || event.type === "runoffRevealed") {
+      problems.push(`the bid closed its round (${event.type})`);
+      break;
+    }
     if (isBidLoan(event, bidder) && loans === 0) {
       loans += 1;
     } else if (event.visibility.to === "all") {

@@ -213,6 +213,8 @@ function checkDeliveryStep(
               .filter((b) => runoffBidders.includes(b.player) && b.runoffBid === null)
               .map((b) => `runoffBid:${b.player}`)
           : [`sellerDecision:${after.delivery.seller}`];
+    // A sealed round closes at its fixed time, with its roundClose (R-AUC-7).
+    if (phase !== "sellerDecision") expected.push(`roundClose:${after.delivery.seller}`);
     assert(
       open.join() === expected.sort().join(),
       `${where}: open decisions [${open}] in the ${phase} phase, expected [${expected}]`,

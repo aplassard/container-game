@@ -28,12 +28,15 @@ node packages/server/dist/main.js --game <game.json> --db <file> --port <n> \
       { "seat": 1, "name": "Agent 1", "kind": "agent", "token": "<random>" },
       { "seat": 2, "name": "Agent 2", "kind": "agent", "token": "<random>" }
     ],
-    "deadlines": { "agentMs": 90000, "humanMs": null }
+    "deadlines": { "agentMs": 90000, "humanMs": null, "bidWindowMs": 60000 }
   }
   ```
 
   One seat per player, listed in seat order 0..N-1; tokens distinct. `agentMs` is required (agents
   always have a deadline); `humanMs: null` means the human has none (the default, R-PROTO-3).
+  `bidWindowMs` is how long each sealed delivery round stays open, for every bidder, the human
+  included (R-AUC-7, R-AUC-8; owner decision 2026-11-18). It is optional: without it (game files
+  and databases written before it existed) the window is min(60000, `agentMs`).
 - `--db`: the game's SQLite file. If it does not exist, the game is created from the game file. If
   it exists, the game is reopened (replayed and verified) and the game file must match it exactly
   (config, seed, deadlines, seat names, kinds and tokens); on any mismatch the process exits with
@@ -102,8 +105,11 @@ type OpenDecision = OwnDecision & { deadline: string | null };
   else's open decisions (`view.waitingFor`). It never contains another player's cash, scoring card
   or unrevealed bid, the seed or the PRNG state (R-RULE-13, obligation 16).
 - Sealed rounds (R-AUC-7, owner decision 2026-11-18): while a delivery auction's bidding round or
-  runoff is open, nothing served tells the caller whether another bidder has bid in it (a bidder
-  can still infer something from the round being open; see "Known limits"). In
+  runoff is open, nothing served tells the caller whether another bidder has bid in it, the
+  caller being a bidder or not. A round closes only at its fixed close time, never when its last
+  bid is in (R-AUC-8): `view.delivery.closesAt` (ISO 8601) is that time, the same for every seat,
+  set when the round opens; it is null outside a sealed round (and in a round of a game saved
+  before the fixed close, which closes on its last bid). In
   `view.delivery.bidders`, another bidder's `hasBid` (in the runoff, `hasRunoffBid`) is `null`
   (not shown) until the round closes, then `true`; the caller's own is always `true` / `false`.
   `view.waitingFor` keeps listing every other bidder's decision of the open round, resolved or not,
@@ -113,11 +119,20 @@ type OpenDecision = OwnDecision & { deadline: string | null };
   names it again (`bidsRevealed.bids[].loans`, `runoffRevealed.bids[].loans`). What such a loan
   shows about the bid is listed under "Known limits". Apart from its loans,
   another seat's bid changes nothing in the caller's state, `seq`, events, long-polls or stream
-  until the round closes.
+  until the round closes, nor at the close (a $0 bid and a timeout look the same; only amounts
+  differ in the reveal).
+- A round's close is a decision of kind `roundClose`, owned by the seller, opened after the round's
+  bids (public `decisionOpened`) and resolved by the server at `closesAt` (public
+  `decisionResolved`, then the reveal). It is in no seat's `decisions` or `waitingFor`. While the
+  round is open, a submission for it gets `422 {"status":"rejected","reason":…}` from the seller
+  (the same reason whatever the bids) and `not_owner` from anyone else; once the round has closed,
+  the seller gets `already_resolved` with `{"kind":"roundClose"}` and `by: "timeout"`, like any
+  resolved decision.
 - `decisions` are the same decisions as `view.decisions` plus their `deadline`: `{ id, kind,
   moves, deadline }`, where `moves` is the engine helper output for the kind (`TurnMoves`,
   `DeliveryBidMoves`, `RunoffBidMoves`, `SellerMoves`, `ReturnPlacementMoves`,
-  `BankPlacementMoves`, `SeizureMoves`). `deadline` is null for the human by default.
+  `BankPlacementMoves`, `SeizureMoves`). `deadline` is null for the human by default, except for
+  a sealed round's bid: there it is the round's `closesAt`, for every bidder.
 - Usually there is at most one open decision per seat; during a delivery auction every bidder has
   one at the same time. While an out-of-turn decision (outbid re-placement, seizure, Bank
   placement) is open, the active player has no turn decision (R-PROTO-7).
@@ -176,6 +191,12 @@ same as `view.endReason` (`"supplyExhausted"` or `"deadEconomy"`, R-RULE-36). A 
 under a build from before R-RULE-36 was decided keeps its stored event, which has no `reason`;
 such a game always ended by the supply.
 
+A game saved by a build from before the fixed close of sealed rounds (R-AUC-8, 2026-11-18)
+replays as it was played: its auctions have no `roundClose`, and each of their rounds closed in the
+transaction of its last bid. The first reopening by a current build records where the game stands
+(`fixed_close_from` in the database's meta table): the auction in progress, if any, finishes under
+the old rule, and every auction opened after that closes at a fixed time.
+
 A game saved by a build from before who has bid was sealed (R-AUC-7, 2026-11-18) reopens with its
 events as they were stored: the sealed bids it already had keep their public `decisionResolved` and
 `bidPlaced` / `runoffBidPlaced` events, and its `bidsRevealed` / `runoffRevealed` events have no
@@ -224,9 +245,12 @@ it open. It ends when the server shuts down; reconnect with `after=<last id>`.
 
 - Every agent-owned decision gets `deadline = opened + agentMs`. Human-owned decisions get none
   unless `humanMs` is set (R-PROTO-3).
+- The exception is a sealed delivery round: its bid decisions, every bidder's (the human's
+  included), and its `roundClose` all get `deadline = opened + bidWindowMs`, the round's
+  `closesAt` (R-AUC-7, R-AUC-8). Agents should treat it like any decision deadline.
 - Deadlines that have passed at the same moment fire together: the server resolves all of them,
-  then wakes the long-polls and streams once (the bids of a delivery round share one deadline, and
-  separate wake-ups would show a seat that another bid was still open, R-AUC-7).
+  then wakes the long-polls and streams once. A round's close is such a moment: its missed bids
+  time out first ($0), then the round closes and is revealed, and every seat is woken once.
 - When a deadline passes, the server resolves the decision itself with the engine's
   `defaultChoice`, recorded `by: "timeout"` (R-PROTO-4, R-AUC-2..4, R-PROTO-8): a missed turn move
   is a pass (the turn ends), a missed bid or runoff bid is $0 with no loan, a missed seller
@@ -248,9 +272,9 @@ it open. It ends when the server shuts down; reconnect with `after=<last id>`.
 - Whether a bid or runoff bid was resolved by timeout, to anyone but its owner (R-AUC-7).
 - While a round is open, any sign of whether a given seat has bid in it (owner decision
   2026-11-18): no response, event, `seq`, wake-up or stream byte changes when another seat bids or
-  times out, except for the loans it takes with its bid, which are public at once (see "Known
-  limits"). What a seat can infer from the round itself (it is still open, or it closed) is not
-  hidden; see "Known limits".
+  times out, for any seat, the round's other bidders included, except for the loans it takes with
+  its bid, which are public at once (see "Known limits"); and the round's close comes at its fixed
+  time whatever the bids.
 - The seed and the PRNG state, in any response, event, or log line, during or after the game
   (obligation 16). Tokens, in any response or log line.
 - The resolution log (it holds sealed bids) — it is internal to the server.
@@ -265,27 +289,13 @@ malformed paths).
 
 ## Known limits
 
-- **What a bidder can infer from the round itself.** A round closes in the transaction that
-  resolves its last bid (R-AUC-8), and the close is public. So:
-  - a bidder whose own bid did not close the round knows that at least one other bidder of the
-    round has not bid yet. With two bidders in the round (every 3-player auction, and most runoffs)
-    that names the other bidder: it has not bid, for as long as the round stays open;
-  - a bidder whose own bid closes the round learns that it was the last (its `accepted` reply's
-    seq already includes the reveal);
-  - beyond that, nothing: which of several other bidders are still deciding, and in what order the
-    others bid, are never shown.
-  The seller, and in a runoff the bidders not in it, learn nothing at all until the close (apart
-  from what a loan taken with a bid shows, below). Hiding
-  this from the bidders would need rounds that close only at a fixed time, which is a different
-  rule; the owner's decision is implemented within close-on-the-last-bid.
 - **Loans taken with a sealed bid are public at once** (owner decision 2026-11-18). A loan during
   an open round can only be taken with a bid or runoff bid (R-AUC-6). The owner accepts what a
   public `loanTaken` of a bidder then shows to every seat, the seller included (at the table the
   loan card goes next to the player's board at once, pg. 16):
-  - that it has bid, and when (the event comes at the moment of the bid);
-  - partial order: if the round stays open after the loan, the borrower was not the last to bid;
-    if the loan comes in the same commit (the same wake-up, page or stream write) as the reveal,
-    it was the last;
+  - that it has bid, and when (the event comes at the moment of the bid); so, between bidders who
+    both borrowed, the order of their bids. Never that it was the last, nor that another bidder
+    has not bid: the round closes at its fixed time, never with a bid (R-AUC-8);
   - a range for the amount: cash can be derived from the public log, and the web client and the
     agent take the fewest loans that cover the bid, so a 1-loan bid is, by inference, between
     cash + $1 and cash + $10, and a 2-loan bid between cash + $11 and cash + $20. An inference,
@@ -293,12 +303,10 @@ malformed paths).
 
   The amount, the escrow, and everything about a bid taken without a loan (whether it was made,
   and when) are not shown before the close.
-- **The closing moment.** If a round closes exactly at the shared agent deadline, an observer can
-  guess that the last bid timed out ($0, R-AUC-2). The amounts are revealed at that moment anyway;
-  the `by` stays hidden, and a timed-out bid is otherwise indistinguishable from a $0 bid.
 - **Timing side channels (not modelled).** Response times can vary while another seat's bid is
-  being written (requests wait for the one writer), and a human with a longer deadline than the
-  agents makes the round's close time say more about the human's bid. Neither carries an amount.
+  being written (requests wait for the one writer). It carries no amount.
+- **Games saved before the fixed close.** The auction such a game was in when it was reopened still
+  closes on its last bid (see Events), with what that told the bidders.
 - The server's log lines and its database are the operator's (the launcher keeps them in the
   0700 data directory): the database holds every sealed bid, and debug log lines name decisions
   as they resolve. They are not served to any seat.

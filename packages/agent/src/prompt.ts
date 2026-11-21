@@ -22,7 +22,7 @@ Your turn: up to 2 actions, then end the turn (unused actions are lost). The sam
 - Produce: pay a $1 wage to the player on your right; each of your factories makes 1 container of its colour (as many as your free factory storage allows) into your factory district, where you set its sale price ($1-$4).
 - Factory Purchase: buy containers from an opponent's factory district at their prices (paid to them) into your harbor district (storage: 1 per warehouse) and price them for resale ($2-$6).
 - Sail: ships move between the open sea and one place (an opponent's harbor, the Off-Shore Bank, or Container Island); going anywhere means sailing to the sea first. Arriving at a harbor you may buy there at once (free); later a Harbor Purchase action buys there too. A ship holds 5 containers. Nobody may buy their own containers.
-- Delivery: sailing a loaded ship to Container Island auctions all its cargo. Each opponent makes one sealed bid (nobody sees who has bid until all bids open together, but a loan taken with a bid is public at once); if the highest bids tie, the tied bidders each add one sealed runoff bid, and if still tied you pick among them. You then accept the best bid (you get the bid PLUS the same amount again from the bank; the cargo goes to the winner's island) or buy the cargo yourself by paying that amount to the Bank. Accepting is usually best. Delivering ends your turn.
+- Delivery: sailing a loaded ship to Container Island auctions all its cargo. Each opponent makes one sealed bid before the round closes at a fixed time, the same for every bidder (nobody sees who has bid; all bids open together at that time, never earlier, even when everyone has bid; a missing bid counts as $0; but a loan taken with a bid is public at once); if the highest bids tie, the tied bidders each add one sealed runoff bid, closing the same way, and if still tied you pick among them. You then accept the best bid (you get the bid PLUS the same amount again from the bank; the cargo goes to the winner's island) or buy the cargo yourself by paying that amount to the Bank. Accepting is usually best. Delivering ends your turn.
 - Build: you start with 1 factory and 1 warehouse. More factories cost $6, $9, $12 (at most 4, all different colours; each adds 2 factory storage); more warehouses cost $4, $5, $6, $7 (at most 5).
 - Call Bank: auction one Off-Shore Bank lot: bid cash on a lot of containers, or bid your own factory/harbor containers on a lot of cash. Others may outbid you (by at least 1); if your bid still stands at the start of your next turn you win it (no Call Bank in that turn). Won containers wait in your holding area until your ship loads them at the Bank.
 - Reprice: rearrange the prices of one of your districts.
@@ -167,7 +167,7 @@ export function decisionPrompt(input: DecisionPromptInput): string {
   const d = view.delivery;
   if (d) {
     lines.push(
-      `Delivery auction: P${d.seller} sells ${counts(d.cargo)} (${d.phase}); bids ${d.bidders
+      `Delivery auction: P${d.seller} sells ${counts(d.cargo)} (${d.phase}${d.closesAt ? `, this sealed round closes at ${d.closesAt}` : ""}); bids ${d.bidders
         .map(
           (b) =>
             `P${b.player} ${b.bid === null ? (b.hasBid === null ? "hidden until the reveal" : b.hasBid ? "sealed" : "pending") : `$${b.bid}`}`,

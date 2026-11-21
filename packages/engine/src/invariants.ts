@@ -645,10 +645,19 @@ function checkSeizure(state: GameState, d: SeizureDecision, fail: Fail): void {
   for (const problem of problems) fail("decisions", `seizure ${d.id}: ${problem}`);
 }
 
-/** During a delivery auction the open decisions are exactly those of its phase (R-AUC-8). */
+/**
+ * During a delivery auction the open decisions are exactly those of its phase (R-AUC-8): in a
+ * sealed round, its unresolved bids and, unless the auction closes on its last bid (games saved
+ * before 2026-11-18), the round's `roundClose`, owned by the seller, until the round closes.
+ */
 function checkDeliveryDecisions(state: GameState, fail: Fail): void {
   const delivery = state.delivery;
-  const deliveryKinds: readonly string[] = ["deliveryBid", "runoffBid", "sellerDecision"];
+  const deliveryKinds: readonly string[] = [
+    "deliveryBid",
+    "runoffBid",
+    "sellerDecision",
+    "roundClose",
+  ];
   if (!delivery) {
     for (const d of state.openDecisions) {
       if (deliveryKinds.includes(d.kind))
@@ -667,10 +676,17 @@ function checkDeliveryDecisions(state: GameState, fail: Fail): void {
       .map((b) => `runoffBid:${b.player}:${b.runoffDecision}`);
   } else {
     expected = [`sellerDecision:${delivery.seller}`];
+    if (delivery.closeDecision !== null) {
+      fail("decisions", "a roundClose is recorded after the sealed rounds closed");
+    }
   }
-  // A bidder's recorded decision id is its open decision's id (the views list it, R-AUC-7).
+  if (delivery.phase !== "sellerDecision" && delivery.closeDecision !== null) {
+    expected.push(`roundClose:${delivery.seller}:${delivery.closeDecision}`);
+  }
+  // A bidder's recorded decision id is its open decision's id (the views list it, R-AUC-7), and
+  // the recorded roundClose is the open one.
   const actual = state.openDecisions.map((d) =>
-    d.kind === "deliveryBid" || d.kind === "runoffBid"
+    d.kind === "deliveryBid" || d.kind === "runoffBid" || d.kind === "roundClose"
       ? `${d.kind}:${d.player}:${d.id}`
       : `${d.kind}:${d.player}`,
   );

@@ -12,6 +12,8 @@ describe("full game", () => {
       config: { players: 3, length: "short", seed: 11 },
       agentSeats: [0, 1, 2],
       deadlineMs: 20_000,
+      // Sealed rounds close at a fixed time (R-AUC-7): long enough for the model to bid.
+      bidWindowMs: 2_500,
     });
     await stub.start();
     const dir = tempDir();
@@ -22,6 +24,7 @@ describe("full game", () => {
           token: stub.tokens[seat] ?? "",
           dbPath: join(dir, `a${seat}.sqlite`),
           seed: seat + 1,
+          settings: { marginMs: 200 },
         }),
       ),
     );
@@ -30,11 +33,14 @@ describe("full game", () => {
       const results = await Promise.all(agents.map((a) => a.run(controller.signal)));
       expect(results).toEqual(["finished", "finished", "finished"]);
       expect(stub.state.phase).toBe("finished");
-      // Every decision was resolved by its owner exactly once, none by timeout.
+      // Every decision was resolved by its owner exactly once, none by timeout but the sealed
+      // rounds' fixed closes (R-AUC-7).
       const accepted = stub.submissions.filter((s) => s.status === "accepted");
       const ids = accepted.map((s) => s.decisionId);
       expect(new Set(ids).size).toBe(ids.length);
-      expect([...stub.resolutions.values()].filter((r) => r.by === "timeout")).toEqual([]);
+      const timedOut = [...stub.resolutions.values()].filter((r) => r.by === "timeout");
+      expect(timedOut.filter((r) => r.choice.kind !== "roundClose")).toEqual([]);
+      expect(timedOut.length).toBeGreaterThan(0);
       expect(
         stub.submissions.filter((s) => s.status === "not_owner" || s.status === "rejected"),
       ).toEqual([]);
