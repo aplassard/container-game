@@ -102,7 +102,7 @@ class Harness {
   check(): void {
     const fresh = resolutionLogOf(this.server, this.applied);
     for (const r of fresh) {
-      this.shadow = resolve(this.shadow, r.decisionId, r.choice).state;
+      this.shadow = resolve(this.shadow, r.decisionId, r.choice, r.by).state;
       checkInvariants(this.shadow);
       this.applied = r.n;
     }
@@ -265,12 +265,12 @@ function runCase(players: PlayerCount, seed: number, driverSeed: number, ops: Op
     h.check();
     const ids = resolutionLogOf(h.server).map((r) => r.decisionId);
     expect(ids.length).toBe(new Set(ids).size);
-    // Never stuck: every game finishes, a dead economy included (R-RULE-36). Every decision ever
-    // opened was resolved, and no deadline is left armed.
+    // Never stuck: every game finishes, a dead economy included (R-RULE-36, R-RULE-37). Every
+    // decision ever opened was resolved, and no deadline is left armed.
     expect(h.server.phase).toBe("finished");
     expect(allOpen(h.server)).toEqual([]);
     expect(h.clock.pending()).toBe(0);
-    return gameEndReason(h.shadow) === "deadEconomy";
+    return gameEndReason(h.shadow) !== "supplyExhausted";
   } finally {
     h.server.close();
   }
@@ -299,7 +299,7 @@ describe("random interleavings (ActionSubmit adversary)", () => {
         examples: [[3, 517_562_980_426, 13, ["crash", "submit", "timeout", "restart"]]],
       },
     );
-    // Every game finished (runCase checks it); a dead economy is rare here (R-RULE-36).
+    // Every game finished (runCase checks it); a dead economy is rare here (R-RULE-36, R-RULE-37).
     await annotate(`${runs} games finished, ${dead} by a dead economy`);
   });
 

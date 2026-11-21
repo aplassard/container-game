@@ -24,6 +24,13 @@
 // first boot by this build records the next resolution number there, from which their auctions
 // open with a fixed close too.
 //
+// Idle seats (R-RULE-37, owner decision 2026-11-21): the engine counts a seat's missed turns from
+// who resolved each decision, so `apply` and the replay pass it the logged `resolved_by`. Games
+// created before that decision (no `idle_seats_from` in their meta) may have played on past a
+// point where the rule would end them; their logged resolutions replay under the engine's
+// `idleSeatsPlayOn`, and the first boot by this build records the next resolution number there,
+// from which idle seats count as stranded (so a stalled old game ends at its next turn boundary).
+//
 // Secrets: the seed lives only in the meta table; tokens only as SHA-256 hashes. No method returns
 // the seed, the PRNG state, another seat's secrets, or a stored resolution to anyone but its owner.
 //
@@ -119,6 +126,13 @@ export interface ServerOptions {
    * upgrades such a game, so its sealed rounds close on their last bid.
    */
   closeOnLastBid?: boolean;
+  /**
+   * Testing only: behave as builds before idle seats counted as stranded (R-RULE-37, owner
+   * decision 2026-11-21) did: `create` records no `idle_seats_from`, and neither `create` nor
+   * `open` upgrades such a game, so its game end ignores no seat. `closeOnLastBid` implies it
+   * (those builds were earlier still).
+   */
+  beforeIdleSeats?: boolean;
   /**
    * `open` only: the setup the caller expects (a launcher's game file). On any mismatch the open
    * fails before a deadline is re-armed or fired, naming the fields but no values.
@@ -292,6 +306,8 @@ export class GameServer {
         meta.run("setup_digest", setupDigest(setup.config));
         // Every auction of this game closes its sealed rounds at a fixed time (R-AUC-7).
         if (!legacy) meta.run("fixed_close_from", "1");
+        // Its idle seats count as stranded from the start (R-RULE-37).
+        if (!beforeIdleSeats(options)) meta.run("idle_seats_from", "1");
         const seat = db.prepare(
           "INSERT INTO seats (seat, name, kind, token_hash) VALUES (?, ?, ?, ?)",
         );
@@ -354,16 +370,8 @@ export class GameServer {
       }
       const deadlines = normalDeadlines(JSON.parse(meta.get("deadlines") ?? "null") as Deadlines);
       const gameId = meta.get("game_id") ?? "";
-      const from = meta.get("fixed_close_from");
-      const fixedCloseFrom = from === undefined ? null : Number(from);
-      if (
-        fixedCloseFrom !== null &&
-        (!Number.isSafeInteger(fixedCloseFrom) ||
-          fixedCloseFrom < 1 ||
-          String(fixedCloseFrom) !== from)
-      ) {
-        throw new ReplayMismatchError("fixed_close_from is not a resolution number");
-      }
+      const fixedCloseFrom = resolutionFrom(meta, "fixed_close_from");
+      const idleSeatsFrom = resolutionFrom(meta, "idle_seats_from");
       const seats = db
         .prepare("SELECT seat, name, kind, token_hash FROM seats ORDER BY seat")
         .all()
@@ -375,11 +383,14 @@ export class GameServer {
             hash: blob(r, "token_hash"),
           }),
         );
-      const replayed = replay(db, config, fixedCloseFrom);
-      // The switch is recorded at a boot, for the next resolution: never beyond the log's end
-      // (a later value would bring back close-on-last-bid for resolutions not yet made).
+      const replayed = replay(db, config, fixedCloseFrom, idleSeatsFrom);
+      // A switch is recorded at a boot, for the next resolution: never beyond the log's end
+      // (a later value would bring back the old rule for resolutions not yet made).
       if (fixedCloseFrom !== null && fixedCloseFrom > replayed.resolutions + 1) {
         throw new ReplayMismatchError("fixed_close_from is beyond the resolution log");
+      }
+      if (idleSeatsFrom !== null && idleSeatsFrom > replayed.resolutions + 1) {
+        throw new ReplayMismatchError("idle_seats_from is beyond the resolution log");
       }
       if (fixedCloseFrom === null && options.closeOnLastBid !== true) {
         // A game saved before the fixed close: its replayed auctions closed on their last bid;
@@ -390,6 +401,16 @@ export class GameServer {
           );
         });
         delete replayed.state.closeOnLastBid;
+      }
+      if (idleSeatsFrom === null && !beforeIdleSeats(options)) {
+        // A game saved before idle seats counted as stranded: its replayed turn boundaries ended
+        // nothing for them; from the next resolution on, they do (R-RULE-37).
+        transaction(db, () => {
+          db.prepare("INSERT INTO meta (key, value) VALUES ('idle_seats_from', ?)").run(
+            String(replayed.resolutions + 1),
+          );
+        });
+        delete replayed.state.idleSeatsPlayOn;
       }
       server = new GameServer(
         db,
@@ -656,7 +677,7 @@ export class GameServer {
    */
   private apply(decision: Decision, choice: Choice, by: ResolvedBy): void {
     const before = this.state;
-    const result = resolve(before, decision.id, choice);
+    const result = resolve(before, decision.id, choice, by);
     checkInvariants(result.state);
     const still = new Set(result.state.openDecisions.map((d) => d.id));
     for (const d of before.openDecisions) {
@@ -1117,6 +1138,26 @@ function snapshot(choice: unknown): { ok: true; value: unknown } | { ok: false; 
   return { ok: true, value: JSON.parse(json) as unknown };
 }
 
+/** Whether `options` make the server behave as a build before R-RULE-37 (testing only). */
+function beforeIdleSeats(options: ServerOptions): boolean {
+  return options.beforeIdleSeats === true || options.closeOnLastBid === true;
+}
+
+/**
+ * The resolution number a meta switch (`fixed_close_from`, `idle_seats_from`) records, or null
+ * when the game has none (it was saved before that switch existed). Throws ReplayMismatchError
+ * for anything but a plain positive integer.
+ */
+function resolutionFrom(meta: ReadonlyMap<string, string>, key: string): number | null {
+  const from = meta.get(key);
+  if (from === undefined) return null;
+  const n = Number(from);
+  if (!Number.isSafeInteger(n) || n < 1 || String(n) !== from) {
+    throw new ReplayMismatchError(`${key} is not a resolution number`);
+  }
+  return n;
+}
+
 function errorName(error: unknown): string {
   return error instanceof Error ? error.name : typeof error;
 }
@@ -1193,18 +1234,22 @@ export function matchesStoredRow(
 }
 
 /**
- * Rebuilds the state from `createGame(config)` and the resolution log, checking it against the
- * persisted events and decision table. Throws ReplayMismatchError on any difference. Resolutions
- * before `fixedCloseFrom` (all of them when it is null: a game saved before the fixed close) are
- * replayed under the engine's `closeOnLastBid`, as they were made.
+ * Rebuilds the state from `createGame(config)` and the resolution log, each resolution applied by
+ * whoever made it (`resolved_by`), checking it against the persisted events and decision table.
+ * Throws ReplayMismatchError on any difference. Resolutions before `fixedCloseFrom` (all of them
+ * when it is null: a game saved before the fixed close) are replayed under the engine's
+ * `closeOnLastBid`, and those before `idleSeatsFrom` (likewise) under its `idleSeatsPlayOn`, as
+ * they were made.
  */
 function replay(
   db: DatabaseSync,
   config: GameConfig,
   fixedCloseFrom: number | null,
+  idleSeatsFrom: number | null,
 ): { state: GameState; lastSeq: number; resolutions: number } {
   let state = createGame(config);
   if (fixedCloseFrom === null || fixedCloseFrom > 1) state.closeOnLastBid = true;
+  if (idleSeatsFrom === null || idleSeatsFrom > 1) state.idleSeatsPlayOn = true;
   const initial = new Set(state.openDecisions.map((d) => d.id));
   const resolutions = db
     .prepare("SELECT n, decision_id, choice_json, resolved_by FROM resolutions ORDER BY n")
@@ -1230,8 +1275,10 @@ function replay(
     const id = int(r, "decision_id");
     if (n !== i + 1) fail(`resolution log gap at ${i + 1}`);
     if (n === fixedCloseFrom) delete state.closeOnLastBid;
+    if (n === idleSeatsFrom) delete state.idleSeatsPlayOn;
     if (!state.openDecisions.some((d) => d.id === id)) fail(`resolution ${n}: ${id} is not open`);
     const choice = JSON.parse(text(r, "choice_json")) as unknown;
+    const by = text(r, "resolved_by") as ResolvedBy;
     const row = decisionRows.get(id);
     if (
       !row ||
@@ -1244,7 +1291,7 @@ function replay(
     const kind = state.openDecisions.find((d) => d.id === id)?.kind ?? "turn";
     let result: ReturnType<typeof resolve>;
     try {
-      result = resolve(state, id, choice);
+      result = resolve(state, id, choice, by);
     } catch {
       throw new ReplayMismatchError(`resolution ${n} does not apply`);
     }
@@ -1269,8 +1316,9 @@ function replay(
   }
   if (e !== eventRows.length) fail(`${eventRows.length - e} persisted events beyond the replay`);
   // The next resolution is made under the fixed close (the caller refuses a `fixedCloseFrom`
-  // beyond it).
+  // beyond it), and with idle seats stranded if `idleSeatsFrom` is set (likewise).
   if (fixedCloseFrom !== null) delete state.closeOnLastBid;
+  if (idleSeatsFrom !== null) delete state.idleSeatsPlayOn;
   // The decision table: exactly the decisions ever opened, open ones exactly the state's.
   const open = new Set(state.openDecisions.map((d) => d.id));
   for (const d of state.openDecisions) opened.set(d.id, d);

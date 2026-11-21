@@ -206,7 +206,7 @@ describe("obligation 16: the seed and the PRNG state are never output", () => {
       }
     }
     for (const r of resolutionLogOf(server)) {
-      shadow = resolve(shadow, r.decisionId, r.choice).state;
+      shadow = resolve(shadow, r.decisionId, r.choice, r.by).state;
       secrets.add(shadow.prng);
     }
     for (const { seat } of server.seatList()) {
