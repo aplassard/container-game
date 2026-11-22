@@ -118,7 +118,7 @@ function playGame(
     if (decidable.length === 0) {
       const close = open[0];
       if (!close) throw new Error("no decision");
-      state = resolve(state, close.id, { kind: "roundClose" }).state;
+      state = resolve(state, close.id, { kind: "roundClose" }, "player").state;
       continue;
     }
     const decision = decidable[rng.int(0, decidable.length - 1)];
@@ -142,7 +142,7 @@ function playGame(
     if (!expanded.ok) throw new Error(`scripted pick ${pick.option} failed: ${expanded.reason}`);
     recent.push(`${decision.player}:${pick.option}`);
     if (recent.length > 30) recent.shift();
-    state = resolve(state, decision.id, expanded.choice).state;
+    state = resolve(state, decision.id, expanded.choice, "player").state;
   }
   if (state.phase !== "finished") {
     const summary = state.players.map(

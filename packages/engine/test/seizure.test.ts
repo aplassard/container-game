@@ -168,7 +168,7 @@ describe("seizure choice checks", () => {
       containers: containers.map((c) => ({ ...c, lot: null })),
     };
     expect(validate(paused, id, omitted)).toEqual({ ok: true });
-    expect(resolve(paused, id, omitted)).toEqual(resolve(paused, id, explicit));
+    expect(resolve(paused, id, omitted, "player")).toEqual(resolve(paused, id, explicit, "player"));
   });
 
   it("still requires a lot in a district when it is omitted", () => {

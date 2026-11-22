@@ -157,7 +157,7 @@ export function play(state: GameState, choice: unknown): { state: GameState; eve
   const id = openId(state);
   const verdict = validate(state, id, choice);
   if (!verdict.ok) throw new Error(`expected a legal choice, got: ${verdict.reason}`);
-  const result = resolve(deepFreeze(structuredCloneJson(state)), id, choice);
+  const result = resolve(deepFreeze(structuredCloneJson(state)), id, choice, "player");
   checkInvariants(result.state);
   return result;
 }
@@ -182,7 +182,7 @@ export function expectRejected(
   if (verdict.ok) return;
   if (typeof reason === "string") expect(verdict.reason).toContain(reason);
   else expect(verdict.reason).toMatch(reason);
-  expect(() => resolve(state, decisionId, choice)).toThrow(IllegalMoveError);
+  expect(() => resolve(state, decisionId, choice, "player")).toThrow(IllegalMoveError);
   expect(state).toEqual(before);
 }
 

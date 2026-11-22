@@ -474,7 +474,7 @@ describe("finalScores and the finished state", () => {
     for (const id of [0, 1, state.nextDecisionId - 1, state.nextDecisionId, -1, 1.5, "0", null]) {
       for (const choice of [{ kind: "endTurn" }, { kind: "deliveryBid", amount: 0 }, {}, null]) {
         expect(validate(state, id, choice).ok).toBe(false);
-        expect(() => resolve(state, id, choice)).toThrow(IllegalMoveError);
+        expect(() => resolve(state, id, choice, "player")).toThrow(IllegalMoveError);
       }
       expect(() => defaultChoice(state, id)).toThrow(IllegalMoveError);
     }

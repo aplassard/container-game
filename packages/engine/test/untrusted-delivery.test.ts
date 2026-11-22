@@ -64,12 +64,12 @@ function biddingState(): GameState {
 function resolveAs(state: GameState, owner: number, choice: unknown): GameState {
   const decision = state.openDecisions.find((d) => d.player === owner && d.kind !== "roundClose");
   if (!decision) throw new Error(`no open decision for ${owner}`);
-  return resolve(state, decision.id, choice).state;
+  return resolve(state, decision.id, choice, "player").state;
 }
 
 /** The sealed round's fixed close (R-AUC-7), as the server resolves it. */
 function closeRound(state: GameState): GameState {
-  return resolve(state, state.delivery?.closeDecision, { kind: "roundClose" }).state;
+  return resolve(state, state.delivery?.closeDecision, { kind: "roundClose" }, "player").state;
 }
 
 function runoffState(): GameState {
@@ -132,7 +132,7 @@ for (const [kind, build] of [
 
     it("accepts -0 as $0 and keeps the state plain JSON", () => {
       const state = build();
-      const after = resolve(state, firstId(state), { kind, amount: -0 }).state;
+      const after = resolve(state, firstId(state), { kind, amount: -0 }, "player").state;
       expect(JSON.parse(JSON.stringify(after))).toEqual(after);
     });
 
@@ -204,7 +204,7 @@ const DELIVERY_STATES: GameState[] = (() => {
           perPhase.set(key, (perPhase.get(key) ?? 0) + 1);
           found.push(deepFreeze(structuredCloneJson(step.before)));
         }
-        return resolve(step.before, step.decisionId, step.choice).state;
+        return resolve(step.before, step.decisionId, step.choice, "player").state;
       },
       { loans: seed % 2 === 0 },
     );
@@ -221,11 +221,11 @@ function checkUntrusted(state: GameState, decisionId: unknown, choice: unknown):
   const verdict = validate(state, decisionId, choice);
   expect(verdict.ok).toBe(strict.ok);
   if (verdict.ok) {
-    resolve(state, decisionId, choice);
+    resolve(state, decisionId, choice, "player");
   } else {
     expect(verdict.reason.length).toBeGreaterThan(0);
     expect(verdict.reason.length).toBeLessThan(REASON_BOUND);
-    expect(() => resolve(state, decisionId, choice)).toThrow();
+    expect(() => resolve(state, decisionId, choice, "player")).toThrow();
   }
   expect(JSON.stringify(state)).toBe(before);
 }

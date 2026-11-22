@@ -125,7 +125,7 @@ describe("hostile loan moves", () => {
         return 1;
       },
     };
-    const { state } = resolve(fixture(), 0, choice);
+    const { state } = resolve(fixture(), 0, choice, "player");
     expect(state.players[0]?.loans).toBe(1);
     expect(reads).toBe(1);
   });

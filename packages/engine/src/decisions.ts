@@ -405,7 +405,7 @@ export function validate(state: GameState, decisionId: unknown, choice: unknown)
  * Resolves an open decision. Pure: the input state is not changed. Throws IllegalMoveError if
  * `validate` would reject the choice.
  *
- * `by` says who resolved it: the decision's owner (`player`, the default), or the server at its
+ * `by` says who resolved it: the decision's owner (`player`), or the server at its
  * deadline (`timeout`, with `defaultChoice`). It only feeds the seats' liveness (R-RULE-37): a
  * decision a seat resolves itself shows that the seat is still playing. A sealed round's
  * `roundClose` is the server's in either case. The server records `by` in its resolution log, so
@@ -415,7 +415,7 @@ export function resolve(
   state: GameState,
   decisionId: unknown,
   choice: unknown,
-  by: ResolvedBy = "player",
+  by: ResolvedBy,
 ): Resolution {
   const checked = checkMove(state, decisionId, choice);
   if (!checked.ok) throw new IllegalMoveError(decisionId, checked.reason);

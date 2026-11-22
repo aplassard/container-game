@@ -393,7 +393,7 @@ describe("Call Bank: outbidding (pg. 12-13)", () => {
   it("leaves the returned containers where they came from on timeout (R-PROTO-8)", () => {
     const state = play(example(), bidContainers(2, factory(), harbor({ 3: { red: 3 } }))).state;
     const id = openId(state);
-    const after = resolve(state, id, defaultChoice(state, id)).state;
+    const after = resolve(state, id, defaultChoice(state, id), "player").state;
     expect(player(after, 1).harborLots).toEqual(player(state, 1).harborLots);
   });
 });

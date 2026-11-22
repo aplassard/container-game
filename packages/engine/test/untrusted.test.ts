@@ -45,7 +45,7 @@ function expectBadId(id: unknown): void {
   }
   expect(checkMove(state, id, { kind: "endTurn" }).ok).toBe(false);
   for (const call of [
-    () => resolve(state, id, { kind: "endTurn" }),
+    () => resolve(state, id, { kind: "endTurn" }, "player"),
     () => defaultChoice(state, id),
   ]) {
     let thrown: unknown;
@@ -160,7 +160,7 @@ describe("hostile choices", () => {
         return "endTurn";
       },
     };
-    const { state } = resolve(fixture(), 0, choice);
+    const { state } = resolve(fixture(), 0, choice, "player");
     expect(state.turn.activePlayer).toBe(1);
     expect(reads).toBe(1);
   });
@@ -334,7 +334,7 @@ describe("validate stays total", () => {
     // resolve rethrows the engine's own error, which is not an IllegalMoveError.
     let thrown: unknown;
     try {
-      resolve(broken, 0, choice);
+      resolve(broken, 0, choice, "player");
     } catch (error) {
       thrown = error;
     }

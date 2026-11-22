@@ -644,7 +644,7 @@ export function playRandomGame(
   driverSeed: number,
   maxSteps: number,
   onStep: (step: Step) => GameState = (step) =>
-    resolve(step.before, step.decisionId, step.choice).state,
+    resolve(step.before, step.decisionId, step.choice, "player").state,
   options: { loans?: boolean } = {},
 ): { state: GameState; steps: number } {
   const rng = new Rng(driverSeed, options);
