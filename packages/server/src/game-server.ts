@@ -30,6 +30,8 @@
 // point where the rule would end them; their logged resolutions replay under the engine's
 // `idleSeatsPlayOn`, and the first boot by this build records the next resolution number there,
 // from which idle seats count as stranded (so a stalled old game ends at its next turn boundary).
+// Both switches are written only once the open is accepted: an open refused for a game file that
+// does not match (`expect`) leaves the database as it was.
 //
 // Secrets: the seed lives only in the meta table; tokens only as SHA-256 hashes. No method returns
 // the seed, the PRNG state, another seat's secrets, or a stored resolution to anyone but its owner.
@@ -354,6 +356,12 @@ export class GameServer {
   ): GameServer {
     const log = options.logger ?? silentLogger;
     let server: GameServer;
+    /**
+     * Meta switches to record for a game saved by an earlier build. They are written only once
+     * the open is accepted (after the `expect` check, before any deadline is re-armed), so a
+     * refused open leaves the database as it was.
+     */
+    const upgrades: [key: string, value: string][] = [];
     try {
       const meta = new Map(
         db
@@ -395,21 +403,13 @@ export class GameServer {
       if (fixedCloseFrom === null && options.closeOnLastBid !== true) {
         // A game saved before the fixed close: its replayed auctions closed on their last bid;
         // from the next resolution on, new auctions close at a fixed time.
-        transaction(db, () => {
-          db.prepare("INSERT INTO meta (key, value) VALUES ('fixed_close_from', ?)").run(
-            String(replayed.resolutions + 1),
-          );
-        });
+        upgrades.push(["fixed_close_from", String(replayed.resolutions + 1)]);
         delete replayed.state.closeOnLastBid;
       }
       if (idleSeatsFrom === null && !beforeIdleSeats(options)) {
         // A game saved before idle seats counted as stranded: its replayed turn boundaries ended
         // nothing for them; from the next resolution on, they do (R-RULE-37).
-        transaction(db, () => {
-          db.prepare("INSERT INTO meta (key, value) VALUES ('idle_seats_from', ?)").run(
-            String(replayed.resolutions + 1),
-          );
-        });
+        upgrades.push(["idle_seats_from", String(replayed.resolutions + 1)]);
         delete replayed.state.idleSeatsPlayOn;
       }
       server = new GameServer(
@@ -441,6 +441,17 @@ export class GameServer {
       if (mismatches.length > 0) {
         server.close();
         throw new Error(`the game file does not match the database: ${mismatches.join(", ")}`);
+      }
+    }
+    if (upgrades.length > 0) {
+      try {
+        transaction(db, () => {
+          const insert = db.prepare("INSERT INTO meta (key, value) VALUES (?, ?)");
+          for (const [key, value] of upgrades) insert.run(key, value);
+        });
+      } catch (error) {
+        server.close();
+        throw error;
       }
     }
     server.rearm();
