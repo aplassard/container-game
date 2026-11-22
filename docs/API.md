@@ -201,7 +201,8 @@ replays as it was played: its turns kept passing even when only an idle seat had
 The first reopening by a current build records where the game stands (`idle_seats_from` in the
 database's meta table), and from the next resolution on idle seats count: such a stalled game
 ends at its next turn boundary. The missed turns are counted from the stored `resolved_by` of
-every resolution, the old ones included.
+every resolution, the old ones included. Both switches are recorded only by a reopening that is
+accepted: one refused because the game file does not match the database writes nothing.
 
 A game saved by a build from before the fixed close of sealed rounds (R-AUC-8, 2026-11-18)
 replays as it was played: its auctions have no `roundClose`, and each of their rounds closed in the

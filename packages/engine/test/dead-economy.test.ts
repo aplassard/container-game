@@ -170,7 +170,12 @@ describe("a dead economy ends the game at once (R-RULE-36)", () => {
     const [seizure] = paused.openDecisions;
     expect(seizure?.kind).toBe("seizure");
     if (!seizure) return;
-    const { state: after, events } = resolve(paused, seizure.id, defaultChoice(paused, seizure.id));
+    const { state: after, events } = resolve(
+      paused,
+      seizure.id,
+      defaultChoice(paused, seizure.id),
+      "player",
+    );
     expect(after.phase).toBe("finished");
     expect(gameFinished(events).reason).toBe("deadEconomy");
   });
@@ -187,7 +192,7 @@ describe("a dead economy ends the game at once (R-RULE-36)", () => {
     while (s.phase === "playing" && s.openDecisions.some((d) => d.kind !== "turn")) {
       const [d] = s.openDecisions;
       if (!d) break;
-      ({ state: s, events } = resolve(s, d.id, defaultChoice(s, d.id)));
+      ({ state: s, events } = resolve(s, d.id, defaultChoice(s, d.id), "player"));
     }
     expect(s.phase).toBe("finished");
     expect(eventTypes(events)).toContain("deliverySettled");

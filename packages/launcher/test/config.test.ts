@@ -12,6 +12,8 @@ import {
   defaultDataDir,
   type GameFile,
   loadGame,
+  MIN_AGENT_DEADLINE_MS,
+  MIN_DEADLINE_MS,
   type Options,
   parseGameFile,
   parseOptions,
@@ -277,6 +279,36 @@ describe("game file", () => {
       for (const s of g.seats) expect(text).not.toContain(s.token);
     }
     expect(() => parseGameFile("{nope")).toThrow(/not valid JSON/);
+  });
+
+  it("refuses a game file whose deadlines are below this build's minimums, saying why", () => {
+    const g = createGameFile(options(["--seed", String(SEED)]));
+    const at = (deadlines: Partial<GameFile["deadlines"]>) =>
+      JSON.stringify({ ...g, deadlines: { ...g.deadlines, ...deadlines } });
+    // At the minimums, it reads.
+    const edge = { agentMs: MIN_AGENT_DEADLINE_MS, humanMs: MIN_DEADLINE_MS };
+    expect(parseGameFile(at({ ...edge, bidWindowMs: MIN_DEADLINE_MS })).deadlines).toEqual({
+      ...edge,
+      bidWindowMs: MIN_DEADLINE_MS,
+    });
+    // An agent deadline of 1-2 s, which builds before 2026-11-16 allowed: refused, not clamped
+    // (the server holds the same deadlines and would refuse a changed file).
+    for (const agentMs of [1_000, MIN_AGENT_DEADLINE_MS - 1]) {
+      expect(() => parseGameFile(at({ agentMs }))).toThrow(
+        /agent deadline \(deadlines\.agentMs\) is below this build's minimum of 2000 ms: an earlier build made it, and it cannot be resumed; start a new game/,
+      );
+    }
+    expect(() => parseGameFile(at({ humanMs: MIN_DEADLINE_MS - 1 }))).toThrow(/deadlines\.humanMs/);
+    expect(() => parseGameFile(at({ bidWindowMs: MIN_DEADLINE_MS - 1 }))).toThrow(
+      /deadlines\.bidWindowMs/,
+    );
+    // Through --resume, the same message.
+    const dir = writeNewGame(join(temp(), "old"), {
+      ...g,
+      deadlines: { ...g.deadlines, agentMs: 1_500 },
+    });
+    writeFileSync(join(dir, "game.db"), "");
+    expect(() => loadGame(dir)).toThrow(/^cannot resume: the game file's agent deadline/);
   });
 
   it("loadGame refuses a missing, empty or unstarted directory", () => {

@@ -36,7 +36,7 @@ const TRACE: Traced[] = (() => {
           seed,
           700,
           (step) => {
-            const { state, events } = resolve(step.before, step.decisionId, step.choice);
+            const { state, events } = resolve(step.before, step.decisionId, step.choice, "player");
             steps.push({ before: step.before, after: state, choice: step.choice, events });
             return state;
           },

@@ -59,7 +59,7 @@ const AUCTIONS: Auction[] = (() => {
           (step) => {
             const decision = step.before.openDecisions.find((d) => d.id === step.decisionId);
             if (!decision) throw new Error("no such decision");
-            const { state, events } = resolve(step.before, step.decisionId, step.choice);
+            const { state, events } = resolve(step.before, step.decisionId, step.choice, "player");
             const traced = {
               before: step.before,
               after: state,
@@ -261,7 +261,7 @@ describe("specs/DeliveryAuction.tla properties on random games", () => {
         if (d.kind !== "deliveryBid" && d.kind !== "runoffBid") continue;
         const choice = defaultChoice(s, d.id);
         expect(choice).toEqual({ kind: d.kind, amount: 0 });
-        const after = resolve(s, d.id, choice).state;
+        const after = resolve(s, d.id, choice, "player").state;
         expect(after.players.map((p) => [p.cash, p.loans])).toEqual(
           s.players.map((p) => [p.cash, p.loans]),
         );
@@ -448,7 +448,7 @@ describe("specs/DeliveryAuction.tla properties on random games", () => {
         // In the server's order: a round's close after its bids (lower ids, same deadline).
         const [d] = state.openDecisions;
         if (!d) throw new Error("an auction state with no open decision");
-        state = resolve(state, d.id, defaultChoice(state, d.id)).state;
+        state = resolve(state, d.id, defaultChoice(state, d.id), "player").state;
         steps += 1;
       }
       expect(state.delivery).toBeNull();

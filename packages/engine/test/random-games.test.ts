@@ -433,11 +433,16 @@ function checkedStep(
   const verdict = validate(before, decisionId, choice);
   assert(verdict.ok, `${where}: rejected: ${verdict.ok ? "" : verdict.reason}`);
   // Pure: resolving a deep-frozen copy works (any write would throw) and the input is unchanged.
-  const result = resolve(deepFreeze(JSON.parse(snapshot) as GameState), decisionId, choice);
+  const result = resolve(
+    deepFreeze(JSON.parse(snapshot) as GameState),
+    decisionId,
+    choice,
+    "player",
+  );
   assert(JSON.stringify(before) === snapshot, `${where}: input mutated`);
   // Deterministic: the same inputs give the same outputs.
   const serialized = JSON.stringify(result);
-  const again = resolve(JSON.parse(snapshot) as GameState, decisionId, choice);
+  const again = resolve(JSON.parse(snapshot) as GameState, decisionId, choice, "player");
   assert(JSON.stringify(again) === serialized, `${where}: not deterministic`);
   // Plain JSON, so the state and events round-trip through JSON unchanged.
   assertPlainJson(result, "result");

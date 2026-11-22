@@ -1,6 +1,9 @@
 // "Auto-pass my turns": while on, each of the human's open decisions gets the default choice
-// (end the turn, bid nothing, accept the sale, …) after a short pause, so a game can be run to
-// its end. A visible, ordinary player choice: the same defaults a missed deadline would apply.
+// (end the turn, bid nothing, accept the sale, …) after a short pause, so the human can watch the
+// game play on without answering. A visible, ordinary player choice: the same defaults a missed
+// deadline would apply, but submitted as the human's own, so the seat is not idle (R-RULE-37).
+// The game still ends only by the supply or a dead economy: if the human still has cash while
+// everyone else is stranded, its passes keep the game going.
 
 import { useEffect, useRef } from "react";
 import { defaultFor } from "../../game/choices.js";

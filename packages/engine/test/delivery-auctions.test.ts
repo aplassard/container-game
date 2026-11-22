@@ -86,7 +86,7 @@ function act(
   const id = idOf(state, kind, owner);
   const verdict = validate(state, id, choice);
   if (!verdict.ok) throw new Error(`expected a legal choice, got: ${verdict.reason}`);
-  const result = resolve(deepFreeze(structuredCloneJson(state)), id, choice);
+  const result = resolve(deepFreeze(structuredCloneJson(state)), id, choice, "player");
   checkInvariants(result.state);
   return result;
 }
@@ -1108,7 +1108,7 @@ describe("timeout defaults (R-AUC-2..4) and liveness", () => {
       expect(state.openDecisions.length).toBeGreaterThan(0);
       const [decision] = state.openDecisions;
       if (!decision) break;
-      state = resolve(state, decision.id, defaultChoice(state, decision.id)).state;
+      state = resolve(state, decision.id, defaultChoice(state, decision.id), "player").state;
       checkInvariants(state);
       steps += 1;
     }
@@ -1360,7 +1360,12 @@ describe("the fixed close of a sealed round (R-AUC-7, owner decision 2026-11-18)
   it("closes after a missed bid's default like after a submitted $0, and the seat views agree", () => {
     const missed = sailed(atOcean());
     const id2 = idOf(missed, "deliveryBid", 2);
-    const timedOut = resolve(bid(missed, 1, 0).state, id2, defaultChoice(missed, id2)).state;
+    const timedOut = resolve(
+      bid(missed, 1, 0).state,
+      id2,
+      defaultChoice(missed, id2),
+      "player",
+    ).state;
     const submitted = bids(missed, [
       [1, 0],
       [2, 0],

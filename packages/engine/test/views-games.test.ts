@@ -320,7 +320,7 @@ function playFromViews(
     const offers = views.flatMap((view) => view.decisions.map((decision) => ({ view, decision })));
     const close = state.delivery?.closeDecision ?? null;
     if (offers.length === 0 && close !== null) {
-      const result = resolve(state, close, { kind: "roundClose" });
+      const result = resolve(state, close, { kind: "roundClose" }, "player");
       checkEvents(state, close, result.events, where);
       sealedRound = [];
       for (const e of result.events) {
@@ -342,7 +342,7 @@ function playFromViews(
     const choice = chooseFor(decision, seat, rng);
     const verdict = validate(state, decision.id, choice);
     assert(verdict.ok, `${where}: a choice from the view was rejected: ${JSON.stringify(verdict)}`);
-    const result = resolve(state, decision.id, choice);
+    const result = resolve(state, decision.id, choice, "player");
     checkEvents(state, decision.id, result.events, where);
     for (const e of result.events) {
       if (e.type === "bidsRevealed" || e.type === "runoffRevealed") sealedRound = [];

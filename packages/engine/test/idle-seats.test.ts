@@ -114,7 +114,7 @@ describe("the missed-turn count (R-RULE-37)", () => {
     player(state, 0).ship.location = "ocean";
     state.liveness.missedTurns = [0, 1, 1];
     checkInvariants(state);
-    let s = resolve(state, 0, { kind: "sail", to: "island" }).state;
+    let s = resolve(state, 0, { kind: "sail", to: "island" }, "player").state;
     const bids = s.openDecisions.filter((d) => d.kind === "deliveryBid");
     expect(bids.map((d) => d.player).sort()).toEqual([1, 2]);
     for (const d of bids) {
@@ -296,7 +296,7 @@ describe("idle seats and replays (R-RULE-37)", () => {
     expect(JSON.stringify(s)).toBe(JSON.stringify(end));
     // The same choices, all by the players themselves: nobody is idle, and the game plays on.
     let all = stuckBut(2);
-    for (const r of log) all = resolve(all, r.id, r.choice).state;
+    for (const r of log) all = resolve(all, r.id, r.choice, "player").state;
     expect(all.phase).toBe("playing");
   });
 

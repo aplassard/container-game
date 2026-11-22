@@ -80,7 +80,7 @@ describe("options layer", () => {
     for (let i = 0; i < 5000 && !state.openDecisions.some((d) => d.kind === "deliveryBid"); i++) {
       const d = state.openDecisions[0];
       if (!d) break;
-      state = resolve(state, d.id, play(state, d)).state;
+      state = resolve(state, d.id, play(state, d), "player").state;
     }
     const bid = state.openDecisions.find((d) => d.kind === "deliveryBid");
     if (!bid) throw new Error("no delivery bid reached");
@@ -161,7 +161,7 @@ describe("options layer", () => {
           return;
         }
       }
-      state = resolve(state, d.id, play(state, d)).state;
+      state = resolve(state, d.id, play(state, d), "player").state;
     }
     throw new Error("no single-colour purchase option reached");
   });
@@ -208,7 +208,7 @@ describe("prompt rendering", () => {
     state.supply.containers.red -= 1;
     const turn = state.openDecisions[0];
     if (!turn) throw new Error("no turn");
-    state = resolve(state, turn.id, { kind: "sail", to: "island" }).state;
+    state = resolve(state, turn.id, { kind: "sail", to: "island" }, "player").state;
     const bidder = (seller + 1) % 3;
     const at = "2026-11-18T12:00:00.000Z";
     const view = viewFor(state, bidder, (id) => (id === state.delivery?.closeDecision ? at : null));

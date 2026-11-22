@@ -384,7 +384,7 @@ describe("the seizure decision (R-PROTO-7, R-PROTO-8)", () => {
       containers: [{ color: "blue", lot: 1 }],
       paymentOrder: ["blue"],
     });
-    const after = resolve(state, 1, defaultChoice(state, 1)).state;
+    const after = resolve(state, 1, defaultChoice(state, 1), "player").state;
     expect(player(after, 1).harborLots).toEqual(harbor({ 1: { white: 1 }, 3: { red: 1 } }));
   });
 
@@ -520,7 +520,7 @@ describe("the seizure decision (R-PROTO-7, R-PROTO-8)", () => {
   it("is resolved purely, like every decision", () => {
     const state = harborChoice();
     const snapshot = structuredCloneJson(state);
-    resolve(deepFreeze(structuredCloneJson(state)), 1, defaultChoice(state, 1));
+    resolve(deepFreeze(structuredCloneJson(state)), 1, defaultChoice(state, 1), "player");
     expect(state).toEqual(snapshot);
   });
 });
@@ -579,7 +579,7 @@ describe("cross-check with the spec's InterestCorrect", () => {
     const supplyBefore = state.supply.cash;
     let { state: after } = startTurnOf1(state);
     if (after.openDecisions[0]?.kind === "seizure") {
-      after = resolve(after, openId(after), defaultChoice(after, openId(after))).state;
+      after = resolve(after, openId(after), defaultChoice(after, openId(after)), "player").state;
     }
 
     const due = loans;

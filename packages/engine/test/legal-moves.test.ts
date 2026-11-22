@@ -235,7 +235,7 @@ describe("legalMoves", () => {
               throw new Error(`legalMoves omits a legal move: ${JSON.stringify(choice)}`);
             }
           }
-          return resolve(step.before, step.decisionId, step.choice).state;
+          return resolve(step.before, step.decisionId, step.choice, "player").state;
         });
       }),
       { numRuns: 30 },

@@ -24,7 +24,7 @@ const SEIZURE_STATES: GameState[] = (() => {
       seed,
       400,
       (step) => {
-        const next = resolve(step.before, step.decisionId, step.choice).state;
+        const next = resolve(step.before, step.decisionId, step.choice, "player").state;
         // The first seizure of each game, so the states come from different games.
         if (!taken && next.openDecisions[0]?.kind === "seizure") {
           taken = true;
@@ -65,7 +65,7 @@ const { BANK_STATES, CALL_BANK_STATES } = (() => {
       ) {
         callBank.push(deepFreeze(structuredCloneJson(before)));
       }
-      return resolve(before, step.decisionId, step.choice).state;
+      return resolve(before, step.decisionId, step.choice, "player").state;
     });
   }
   return { BANK_STATES: bank, CALL_BANK_STATES: callBank };
@@ -95,10 +95,10 @@ function checkUntrusted(state: GameState, decisionId: unknown, choice: unknown):
   expect(verdict.ok).toBe(strict.ok);
   expect(typeof verdict.ok).toBe("boolean");
   if (verdict.ok) {
-    resolve(state, decisionId, choice);
+    resolve(state, decisionId, choice, "player");
   } else {
     expect(verdict.reason.length).toBeGreaterThan(0);
-    expect(() => resolve(state, decisionId, choice)).toThrow();
+    expect(() => resolve(state, decisionId, choice, "player")).toThrow();
   }
   expect(JSON.stringify(state)).toBe(before);
 }

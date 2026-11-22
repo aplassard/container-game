@@ -212,7 +212,7 @@ describe("resolve", () => {
   it("never mutates its input (deep-frozen) and shares nothing with the caller's choice", () => {
     const state = deepFreeze(fixture());
     const choice = { kind: "produce", colors: ["red"], factoryLots: factory({ 1: { red: 2 } }) };
-    const result = resolve(state, 0, choice);
+    const result = resolve(state, 0, choice, "player");
     choice.factoryLots[1].red = 99;
     expect(player(result.state, 0).factoryLots[1].red).toBe(2);
     const produced = result.events.find((e) => e.type === "produced");
@@ -224,11 +224,13 @@ describe("resolve", () => {
   it("is deterministic", () => {
     const state = fixture();
     const choice = { kind: "sail", to: { harbor: 2 } };
-    expect(resolve(state, 0, choice)).toEqual(resolve(structuredCloneJson(state), 0, choice));
+    expect(resolve(state, 0, choice, "player")).toEqual(
+      resolve(structuredCloneJson(state), 0, choice, "player"),
+    );
   });
 
   it("tags every event as public and records no choice in decisionResolved", () => {
-    const { events } = resolve(fixture(), 0, { kind: "build", building: "warehouse" });
+    const { events } = resolve(fixture(), 0, { kind: "build", building: "warehouse" }, "player");
     for (const e of events) expect(e.visibility).toEqual({ to: "all" });
     expect(events[0]).toEqual({
       type: "decisionResolved",
@@ -240,7 +242,7 @@ describe("resolve", () => {
 
   it("works from createGame", () => {
     const state = createGame({ players: 4, length: "short", seed: 3 });
-    const next = resolve(state, openId(state), { kind: "endTurn" }).state;
+    const next = resolve(state, openId(state), { kind: "endTurn" }, "player").state;
     expect(next.turn.activePlayer).toBe((state.firstPlayer + 1) % 4);
   });
 });

@@ -137,7 +137,7 @@ describe("turn structure", () => {
     expect(eventTypes(events)).toEqual(["decisionResolved", "turnEnded", "gameFinished"]);
     checkInvariants(finished);
     expect(validate(finished, 2, END)).toEqual({ ok: false, reason: "decision 2 is not open" });
-    expect(() => resolve(finished, 2, END)).toThrow(IllegalMoveError);
+    expect(() => resolve(finished, 2, END, "player")).toThrow(IllegalMoveError);
     expect(() => defaultChoice(finished, 2)).toThrow(IllegalMoveError);
   });
 
@@ -151,7 +151,7 @@ describe("turn structure", () => {
       factoryLots: factory({ 1: { red: 2 } }),
     }).state;
     const id = openId(triggered);
-    const finished = resolve(triggered, id, defaultChoice(triggered, id)).state;
+    const finished = resolve(triggered, id, defaultChoice(triggered, id), "player").state;
     expect(finished.phase).toBe("finished");
   });
 

@@ -161,7 +161,7 @@ describe("dead economy exploration (R-RULE-36, R-RULE-37)", () => {
         for (let step = 0; step < CAP && state.phase !== "finished"; step++) {
           // A game in play is never dead at a turn's actions: the engine ended it at the boundary.
           const { decisionId, choice } = randomChoice(state, rng);
-          const result = resolve(state, decisionId, choice);
+          const result = resolve(state, decisionId, choice, "player");
           state = result.state;
           last = result.events.at(-1) ?? last;
         }
@@ -197,7 +197,7 @@ describe("dead economy exploration (R-RULE-36, R-RULE-37)", () => {
             }
             const scoring = state.players.map((p) => sumCounts(p.scoringArea));
             const { decisionId, choice } = randomChoice(state, rng);
-            const result = resolve(state, decisionId, choice);
+            const result = resolve(state, decisionId, choice, "player");
             state = result.state;
             if (snapshot === null) continue;
             seen.steps += 1;

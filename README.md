@@ -69,7 +69,8 @@ lines; look there when the terminal reports a crash). The
 launcher's own output is one line per notable event (a restart, a crash loop, the game's end).
 
 **Stopping and resuming.** Ctrl-C stops every process cleanly. `npm start -- --resume <dir>`
-continues the game where it stopped (the launcher prints the exact command). When the game ends the
+continues the game where it stopped (the launcher prints the exact command). A game whose agent
+deadline is under 2 s (earlier builds allowed 1 s) cannot be resumed; the launcher says so. When the game ends the
 final scores are printed and the server stays up so you can look at the board; Ctrl-C to quit.
 
 **Crashes.** Every process is supervised: a crashed agent or server is restarted (with backoff

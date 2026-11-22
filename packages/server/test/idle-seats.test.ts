@@ -3,6 +3,7 @@
 // a resolution and when it replays the log. Games saved before the rule replay as they were made,
 // and from their first boot by this build on, idle seats count as stranded.
 
+import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { type GameState, idleSeatFacts } from "@container/engine";
 import { describe, expect, it } from "vitest";
@@ -205,6 +206,27 @@ describe("games saved before idle seats counted as stranded (R-RULE-37)", () => 
     }
     setMeta(path, "idle_seats_from", String(n + 1));
     GameServer.open(path, { clock }).close();
+  });
+
+  it("records the switches only once an open is accepted: a refused open leaves the database as it was", () => {
+    // A game made by a build from before the fixed close (so before idle seats too).
+    const gameSetup = setup();
+    const { server, path, clock } = createServer(gameSetup, { closeOnLastBid: true });
+    const rng = new Rng(4);
+    for (let i = 0; i < 12; i++) stepWithSeatDown(server, rng);
+    const n = resolutionLogOf(server).length;
+    server.close();
+    const before = readFileSync(path);
+    // Opened with a game file that does not match: refused, nothing written.
+    const wrong = { ...gameSetup, config: { ...gameSetup.config, length: "standard" as const } };
+    expect(() => GameServer.open(path, { clock, expect: wrong })).toThrow(/config\.length/);
+    expect(meta(path, "fixed_close_from")).toBeUndefined();
+    expect(meta(path, "idle_seats_from")).toBeUndefined();
+    expect(readFileSync(path).equals(before)).toBe(true);
+    // Opened with the right one: both recorded, for the next resolution.
+    GameServer.open(path, { clock, expect: gameSetup }).close();
+    expect(meta(path, "fixed_close_from")).toBe(String(n + 1));
+    expect(meta(path, "idle_seats_from")).toBe(String(n + 1));
   });
 
   it("records no switch in a game made by such a build, nor in one before the fixed close", () => {
