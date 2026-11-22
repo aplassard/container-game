@@ -1,7 +1,13 @@
 export { triggersGameEnd } from "./actions/produce.js";
 export { paymentLots } from "./bank.js";
 export { emptyCounts, emptyFactoryLots, emptyHarborLots, sumCounts, sumLots } from "./counts.js";
-export { deadEconomyFacts, gameEndReason, isDeadEconomy } from "./dead-economy.js";
+export {
+  deadEconomyFacts,
+  gameEndReason,
+  idleSeatFacts,
+  idleSeats,
+  isDeadEconomy,
+} from "./dead-economy.js";
 export {
   defaultChoice,
   IllegalMoveError,

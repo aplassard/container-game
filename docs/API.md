@@ -139,8 +139,11 @@ type OpenDecision = OwnDecision & { deadline: string | null };
 - The engine opens the first decision at creation without an event: read `/api/state` first, then
   follow the events.
 - When `phase` is `"finished"`, `view.endReason` says why the game ended: `"supplyExhausted"` (the
-  supply ran out of 2 colours and the last turn was completed, pg. 18) or `"deadEconomy"` (no
-  player could act toward the end any more, so the game ended at once, R-RULE-36).
+  supply ran out of 2 colours and the last turn was completed, pg. 18), `"deadEconomy"` (no
+  player could act toward the end any more, so the game ended at once, R-RULE-36) or
+  `"idleSeats"` (the same, except for seats that had stopped taking their turns: each missed its
+  last 2 turns, every decision of them resolved by a timeout, R-RULE-37). The view never says how
+  many turns a seat has missed.
 
 ## `POST /api/decisions/:id`
 
@@ -186,10 +189,19 @@ it can see, which is also how many it can see. A seat's seqs never depend on the
 see: with a global number, the gaps would let it count another seat's private events (during a
 sealed round, whether another bidder has bid, R-AUC-7).
 
-The last event of a game is the public `{ type: "gameFinished", reason, scores }`. `reason` is the
-same as `view.endReason` (`"supplyExhausted"` or `"deadEconomy"`, R-RULE-36). A game that finished
-under a build from before R-RULE-36 was decided keeps its stored event, which has no `reason`;
-such a game always ended by the supply.
+The last event of a game is the public `{ type: "gameFinished", reason, scores }`, or
+`{ type: "gameFinished", reason: "idleSeats", idle, scores }`. `reason` is the same as
+`view.endReason` (`"supplyExhausted"`, `"deadEconomy"`, R-RULE-36, or `"idleSeats"`, R-RULE-37);
+`idle` lists the idle seats, in seat order, and is there only for `"idleSeats"`. A game that
+finished under a build from before R-RULE-36 was decided keeps its stored event, which has no
+`reason`; such a game always ended by the supply.
+
+A game saved by a build from before idle seats counted as stranded (R-RULE-37, 2026-11-21)
+replays as it was played: its turns kept passing even when only an idle seat had anything left.
+The first reopening by a current build records where the game stands (`idle_seats_from` in the
+database's meta table), and from the next resolution on idle seats count: such a stalled game
+ends at its next turn boundary. The missed turns are counted from the stored `resolved_by` of
+every resolution, the old ones included.
 
 A game saved by a build from before the fixed close of sealed rounds (R-AUC-8, 2026-11-18)
 replays as it was played: its auctions have no `roundClose`, and each of their rounds closed in the

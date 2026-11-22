@@ -143,3 +143,11 @@ export const ONCE_PER_TURN_ACTIONS = frozen(["produce", "callBank"] as const);
 
 /** The game ends when the supply has 0 containers in at least 2 colours (pg. 18; R-RULE-7b). */
 export const GAME_END_EMPTY_COLORS = 2;
+
+/**
+ * A seat is idle once this many of its own turns in a row, its latest ones, were missed: each
+ * ended by a timeout with no decision of the turn resolved by the seat itself. The dead-economy
+ * end then ignores the seat (R-RULE-37, owner decision 2026-11-21). One missed turn is not enough:
+ * an agent that crashes and is restarted can lose one.
+ */
+export const IDLE_AFTER_MISSED_TURNS = 2;

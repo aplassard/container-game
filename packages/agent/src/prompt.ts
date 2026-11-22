@@ -111,7 +111,9 @@ export function eventText(e: ServerEvent, you: number): string | null {
     case "gameFinished":
       return e.reason === "deadEconomy"
         ? "the game is over: no one could act any more (no cash, every loan taken, nothing to sell)"
-        : "the game is over: the supply ran out";
+        : e.reason === "idleSeats"
+          ? `the game is over: ${(e.idle ?? []).map(who).join(" and ")} stopped taking turns, and no one else could act any more`
+          : "the game is over: the supply ran out";
     case "bidEscrowed":
       return `your ${e.round} bid of $${e.amount} is in escrow`;
     default:

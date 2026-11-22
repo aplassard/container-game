@@ -17,9 +17,9 @@ import {
 import {
   cashBid,
   containerBid,
+  dead,
   eventTypes,
   factory,
-  fixture,
   giveCargo,
   giveFactoryLots,
   giveHarborLots,
@@ -32,17 +32,6 @@ import {
   setLoans,
   structuredCloneJson,
 } from "./fixtures.js";
-
-/** Player 0's turn: every player broke, at 2 loans, with empty boards; no auction is active. */
-export function dead(): GameState {
-  const state = fixture();
-  for (const p of state.players) {
-    giveFactoryLots(state, p.id, factory());
-    setCash(state, p.id, 0);
-    setLoans(state, p.id, MAX_LOANS);
-  }
-  return state;
-}
 
 /**
  * Every near-dead variation of `dead()`: one thing that keeps the economy alive. None is on player

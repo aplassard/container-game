@@ -91,7 +91,15 @@ another date.
   (every hand empty, every player at the loan limit, no container on any
   board outside the scoring areas, no Bank or delivery auction), the game
   ends at once and is scored normally. Only that state ends the game: a
-  stalled game that someone could still restart plays on.
+  stalled game that someone could still restart plays on. Extended to idle
+  seats by R-RULE-37.
+- **R-RULE-37: a dead seat counts as stuck.** Decided by owner, 2026-11-21:
+  "A dead seat counts as stuck. A seat that has missed every turn since
+  some point counts as having no possible move, so the dead-economy rule
+  ends the game and scores it." This extends R-RULE-36 ("end it and
+  score"). A seat that missed its last 2 turns is idle; when every seat that
+  is not idle is stranded as in R-RULE-36, the game ends at once and is
+  scored. See R-RULE-37 for the threshold, the edge cases and old games.
 
 There are no open owner decisions.
 
@@ -141,6 +149,7 @@ There are no open owner decisions.
 - **Ruling:**
   - The decision is recorded as `pass` and the turn ends at once.
   - Remaining actions and free actions are forfeited.
+  - A turn in which the player resolved no decision itself counts as missed: two in a row make the seat idle for the game end (R-RULE-37).
   - The turn-start steps (interest, then the Bank auction win) come before the first turn move, so they have already happened. They are server steps. Where one of them needs a choice, it is a separate decision with its own owner and default (R-PROTO-8), resolved before the first turn move is issued.
 - **Rationale:** This is the only default that is always legal and needs no choice from the player.
 
@@ -726,9 +735,34 @@ See R-RULE-26 (purchases) and R-RULE-8a (Bank bids). Delivery bids may be $0 (R-
 - **Ruling:**
   - When the game reaches that state, it ends at once and goes to the normal final scoring (pg. 18-19, R-RULE-14). Scoring-area containers still there are scored; they are not seized first. "At once" is read as the next turn boundary, before the next interest step.
   - The engine checks the state at every turn boundary: when a turn ends (before the next turn's interest), and when a turn's start steps (interest, a default and its seizure, a Bank win) are done, before its first move. The check is `isDeadEconomy` in `packages/engine/src/dead-economy.ts`.
-  - Only that state ends the game. A stalled game that someone could still restart (a player with $1, a loan left to take, a container on a board, a held bid tile, a delivery auction) plays on.
+  - Only that state ends the game. A stalled game that someone could still restart (a player with $1, a loan left to take, a container on a board, a held bid tile, a delivery auction) plays on. Except that a seat that has stopped taking its turns counts as stranded, whatever it holds (R-RULE-37).
   - The `gameFinished` event says why the game ended: `reason` is `supplyExhausted` or `deadEconomy`. A finished player view carries the same `endReason`. The event log and the final scoring ceremony say that no one could act any more.
 - **Rationale:** Nothing can change any more except seizures of scoring-area containers and wasted moves, so passing turns forever only keeps the players from their scores.
+
+### R-RULE-37: Idle seats in a dead economy
+- **Question:** A seat whose agent is dead (or whose human is away, with a deadline) only passes, by timeout, and keeps its cash. What if everyone else is stranded?
+- **Rulebook:** not in rulebook — digital adaptation.
+- **Status:** Decided by the owner (2026-11-21): "A dead seat counts as stuck. A seat that has missed every turn since some point counts as having no possible move, so the dead-economy rule ends the game and scores it." It extends R-RULE-36.
+- **Facts:**
+  - A missed turn is a pass (R-PROTO-4) and a missed bid $0 (R-AUC-2), so a dead seat never spends its cash. R-RULE-36 needs every player at $0, so it never fires while a dead seat has cash.
+  - Once the seats still playing are at the loan limit with empty hands and nothing left to sell, nobody can make progress: they cannot pay for anything, and the dead seat never buys, produces or sails. Turns pass forever.
+  - The launcher's dead-agent game (3 players, short, one agent killed early): in an engine-only simulation of that game over 300 move orders, about 1 in 8 ended so. The full-stack test had to stop such games after 45 turns without progress.
+- **Ruling:**
+  - **Missed turn.** A seat's own turn in which it resolved none of the turn's decisions itself: each was resolved by a timeout, and so the turn ended by a timeout. A turn the seat played even in part (a loan taken, one action, a seizure or Bank placement at its turn start) is not missed. Any decision the seat resolves itself, in its turn or not (a bid, a seller decision, a re-placement), sets its count back to 0. A missed bid does not count, only turns do. A sealed round's `roundClose` belongs to no one here: the server always resolves it.
+  - **Idle.** A seat is idle when its last 2 own turns were both missed (`IDLE_AFTER_MISSED_TURNS` in `packages/engine/src/rules.ts`).
+  - **The end.** At every turn boundary, where R-RULE-36 is checked, the game also ends at once and goes to the normal final scoring when: no Bank auction is active, no delivery auction is in progress, at least one seat is idle and at least one is not, and every seat that is not idle is stranded as in R-RULE-36 ($0 in hand, at the loan limit, no container outside its scoring area). The idle seats' own cash, loans and containers do not count. `isDeadEconomy` in `packages/engine/src/dead-economy.ts` checks both rules.
+  - **Every seat idle.** Then this rule does not apply: the game ends only by the supply or by R-RULE-36 (every seat stranded, idle or not). With nobody playing there is no one whose being stuck makes the game over, and any seat may come back.
+  - **The human.** The same rule, but only a seat with a deadline can miss a turn. By default the human has none (R-PROTO-3), so it is never idle and the game waits for it. With `--human-deadline-ms`, a human who stays away is idle after 2 missed turns like an agent. "Auto-pass my turns" submits the passes as the human's own, so an auto-passing human is not idle.
+  - **Why the idle seat's assets do not block the end.** Containers in its factory or harbor district could only be bought for cash, and the stranded seats have none and cannot borrow. Its ship and holding area move only on its own actions, which it never takes. Its timeouts pay no one: a pass, a $0 bid, the automatic seizure and placement choices; it never sells at the island, because it never sails. Interest on its own loans goes into the Bank's cash lots, which only a container bid could win, and a default seizes its containers into the Bank's container lots, which only cash could win. So nothing it holds can reach a stranded seat.
+  - **Auctions still block it.** As in R-RULE-36, the end waits while a Bank auction is active or a delivery auction is in progress: their settlement moves cash and containers. So it waits even for an idle seat's Bank auction, which its holder wins at its next turn start (R-RULE-8e); the boundary after that ends the game.
+  - **Reason.** The `gameFinished` event has `reason: "idleSeats"` and lists the idle seats in `idle`; the finished view's `endReason` is `"idleSeats"`. The event log names the seats that stopped taking turns, the final scoring ceremony says that the players still taking their turns could not act any more, and the launcher's "game finished" line says that the game ended early.
+  - **Replays.** The missed-turn count is part of the engine state, computed only from who resolved each decision (`resolve`'s `by`, the server's `resolved_by`), never from a clock. A replay of the resolution log after a restart rebuilds it exactly.
+  - **Old games.** A game saved by a build from before this decision may have played on past a point where this rule would have ended it. Its stored resolutions replay under the old rule (the engine's `idleSeatsPlayOn`), and the first boot by a current build records the next resolution number (`idle_seats_from` in the meta table, checked like `fixed_close_from`). From there on idle seats count, with the missed turns counted from the whole log, so a stalled old game ends at its next turn boundary.
+- **Rationale for the threshold (2 turns):**
+  - One missed turn is not enough. The supervisor restarts a crashed agent after 250 ms the first time (then with backoff up to 5 s), and the shortest agent deadline is 2 s, so a single crash costs at most the one turn in which it happened. A restarted agent picks up its open decision, and an agent that is up but slow submits its fallback itself before the deadline (the margin), which counts as its own resolution. With a threshold of 1, a crash at the wrong moment would end a game that the restarted seat could still have revived.
+  - With 2, a seat must stay unable to answer for more than a whole deadline, through its own turn, the other seats' turns and its next turn's deadline: at the default 90 s deadline, minutes. Only an agent that keeps crashing (whose backoff reaches 5 s, and which is left down after 10 crashes a minute) could do so at the shortest deadline; such a seat is not playing anyway.
+  - More would only delay the end by a whole round of the idle seat's deadlines per extra turn (90 s each by default), for no more safety against a single restart.
+  - A wrong call costs little: the rule fires only when every other seat is already stranded, so at worst it ends a game that only the idle seat's return could have revived, and scores it as it stands.
 
 ---
 

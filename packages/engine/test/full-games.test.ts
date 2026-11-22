@@ -1,7 +1,9 @@
 // Full-game property tests (specs/README.md obligation 12): random games from createGame to
 // "finished", for every player count and game length, with and without loans and with timeouts
-// (defaultChoice) mixed in. Every game finishes within the step cap: by the supply running out
-// (pg. 18) or by a dead economy (R-RULE-36), and the annotations count both. At every step: every invariant (money and per-colour container
+// (defaultChoice, by "timeout") mixed in, and with one seat that only ever times out from some
+// step on (an agent left down). Every game finishes within the step cap: by the supply running
+// out (pg. 18) or by a dead economy (R-RULE-36), counting idle seats as stranded (R-RULE-37), and
+// the annotations count each. At every step: every invariant (money and per-colour container
 // conservation, storage limits, ...), purity of resolve, exactly-once resolution and strictly
 // increasing decision ids. At the end: well-formed final scores and a deterministic replay.
 //
@@ -26,10 +28,12 @@ import {
   type GameLength,
   type GameState,
   gameEndReason,
+  IDLE_AFTER_MISSED_TURNS,
   IllegalMoveError,
   MAX_LOANS,
   PLAYER_COUNTS,
   type PlayerCount,
+  type ResolvedBy,
   resolve,
   type Scores,
   sumCounts,
@@ -51,23 +55,40 @@ function envInt(name: string, fallback: number): number {
 
 const NUM_RUNS = envInt("FC_NUM_RUNS", 120);
 const FC_SEED = envInt("FC_SEED", 20261114);
+/** Random games of the property with a seat left down (FC_DEAD_RUNS, default 60). */
+const DEAD_RUNS = envInt("FC_DEAD_RUNS", 60);
 /** About 60 ms per game on a laptop; the timeout leaves several times that. */
 const PROPERTY_TIMEOUT_MS = Math.max(120_000, NUM_RUNS * 300);
 
 /** Step caps by length: generous, several times the mean game (see the annotations). */
 const STEP_CAP: Record<GameLength, number> = { short: 1500, standard: 2000, extended: 2500 };
+/**
+ * The step cap of a game with a seat left down: the normal one, or 4 times it in the no-loans
+ * mode. There the dead seat's cash is out of the economy and the others, who borrow only in a
+ * stall (driver.ts), trade on in $0 deliveries for a long while. Over 2000 such games (FC_SEED=11)
+ * the longest took 1335 steps with loans (extended) and 5048 without (extended; standard 4363,
+ * short 1464).
+ */
+function deadStepCap(config: GameConfig, behaviour: Behaviour): number {
+  return STEP_CAP[config.length] * (behaviour.loans ? 1 : 4);
+}
 
 /** How a random game is played: who borrows, and how often a decision times out. */
 interface Behaviour {
   loans: boolean;
   /** Percent of steps resolved by `defaultChoice` (a missed deadline), not a random choice. */
   timeoutPercent: number;
+  /**
+   * A seat (taken modulo the player count) whose every decision times out from step `from` on,
+   * as an agent left down does; null for none.
+   */
+  dead: { seat: number; from: number } | null;
 }
 
 interface PlayedGame {
   state: GameState;
   steps: number;
-  log: { decisionId: number; choice: Choice }[];
+  log: { decisionId: number; choice: Choice; by: ResolvedBy }[];
   events: GameEvent[];
 }
 
@@ -79,7 +100,12 @@ function assert(condition: boolean, message: string): asserts condition {
  * Plays one game with the random driver, resolving a random open decision each step (or its
  * timeout default), and checks every step.
  */
-function playChecked(config: GameConfig, driverSeed: number, behaviour: Behaviour): PlayedGame {
+function playChecked(
+  config: GameConfig,
+  driverSeed: number,
+  behaviour: Behaviour,
+  cap = STEP_CAP[config.length],
+): PlayedGame {
   const rng = new Rng(driverSeed, { loans: behaviour.loans });
   let state = createGame(config);
   checkInvariants(state);
@@ -88,23 +114,38 @@ function playChecked(config: GameConfig, driverSeed: number, behaviour: Behaviou
   const events: GameEvent[] = [];
   const resolved = new Set<number>();
   let maxId = Math.max(-1, ...state.openDecisions.map((d) => d.id));
-  const cap = STEP_CAP[config.length];
+  const deadSeat = behaviour.dead && behaviour.dead.seat % config.players;
   while (state.phase !== "finished" && log.length < cap) {
     const picked = randomChoice(state, rng);
     let { decisionId } = picked;
     let choice: Choice = picked.choice;
+    let by: ResolvedBy = "player";
     if (rng.int(100) < behaviour.timeoutPercent) {
       // A missed deadline: the server applies the default of some open decision (R-PROTO-3).
       decisionId = rng.pick(timeoutCandidates(state)).id;
       choice = defaultChoice(state, decisionId);
+      by = "timeout";
     }
+    const owner = state.openDecisions.find((d) => d.id === decisionId);
+    if (
+      deadSeat !== null &&
+      behaviour.dead &&
+      log.length >= behaviour.dead.from &&
+      owner?.player === deadSeat
+    ) {
+      // The dead seat never answers: its decision waits for its deadline.
+      choice = defaultChoice(state, decisionId);
+      by = "timeout";
+    }
+    // A sealed round's close is always the server's, at the round's close time (R-AUC-7).
+    if (owner?.kind === "roundClose") by = "timeout";
     const where = `step ${log.length} decision ${decisionId} ${JSON.stringify(choice)}`;
     assert(!resolved.has(decisionId), `${where}: a resolved id is open again`);
     const verdict = validate(state, decisionId, choice);
     assert(verdict.ok, `${where}: rejected: ${verdict.ok ? "" : verdict.reason}`);
     // Pure: the input state is unchanged.
     const snapshot = JSON.stringify(state);
-    const result = resolve(state, decisionId, choice);
+    const result = resolve(state, decisionId, choice, by);
     assert(JSON.stringify(state) === snapshot, `${where}: resolve mutated its input`);
     const after = result.state;
     checkInvariants(after);
@@ -130,7 +171,7 @@ function playChecked(config: GameConfig, driverSeed: number, behaviour: Behaviou
     for (const d of after.openDecisions) {
       assert(!resolved.has(d.id), `${where}: resolved id ${d.id} reopened`);
     }
-    log.push({ decisionId, choice });
+    log.push({ decisionId, choice, by });
     events.push(...result.events);
     state = after;
   }
@@ -226,8 +267,8 @@ function checkScores(state: GameState, scores: Scores): void {
 function checkReplay(config: GameConfig, game: PlayedGame): void {
   let state = createGame(config);
   const events: GameEvent[] = [];
-  for (const { decisionId, choice } of game.log) {
-    const result = resolve(state, decisionId, choice);
+  for (const { decisionId, choice, by } of game.log) {
+    const result = resolve(state, decisionId, choice, by);
     events.push(...result.events);
     state = result.state;
   }
@@ -253,11 +294,26 @@ function checkFinished(game: PlayedGame): Scores {
   assert(last.reason === gameEndReason(state), "gameFinished gives the wrong reason");
   // Ended by the trigger after the supply ran out of 2 colours (pg. 18), or by a dead economy
   // (R-RULE-36): no auction, every hand empty, every player at the loan limit, no container on a
-  // board outside the scoring areas. checkInvariants checks the same; this is independent of it.
+  // board outside the scoring areas; or the same of every seat but the idle ones, which missed
+  // their latest turns (R-RULE-37), at least one seat not idle. checkInvariants checks the same;
+  // this is independent of it.
   if (last.reason === "supplyExhausted") {
     assert(COLORS.filter((c) => state.supply.containers[c] === 0).length >= 2, "supply not out");
+    assert(last.idle === undefined, "idle seats in an end by the supply");
   } else {
+    const idle = last.reason === "idleSeats" ? (last.idle ?? []) : [];
+    if (last.reason === "idleSeats") {
+      assert(idle.length > 0 && idle.length < state.players.length, "idle seats: none or all");
+    } else assert(last.idle === undefined, "idle seats in a dead economy");
     for (const p of state.players) {
+      const missed = state.liveness.missedTurns[p.id] ?? 0;
+      if (idle.includes(p.id)) {
+        assert(missed >= IDLE_AFTER_MISSED_TURNS, `player ${p.id}: idle after ${missed} missed`);
+        continue;
+      }
+      if (last.reason === "idleSeats") {
+        assert(missed < IDLE_AFTER_MISSED_TURNS, `player ${p.id}: idle but not listed`);
+      }
       const boards =
         sumLots(p.factoryLots) +
         sumLots(p.harborLots) +
@@ -294,13 +350,15 @@ interface Tally {
   supply: number;
   /** Ended by a dead economy (R-RULE-36). */
   dead: number;
+  /** Ended by a dead economy of the seats still playing (R-RULE-37). */
+  idle: number;
   steps: number;
   maxSteps: number;
   sharedVictories: number;
 }
 
 function newTally(): Tally {
-  return { games: 0, supply: 0, dead: 0, steps: 0, maxSteps: 0, sharedVictories: 0 };
+  return { games: 0, supply: 0, dead: 0, idle: 0, steps: 0, maxSteps: 0, sharedVictories: 0 };
 }
 
 /** Every game must finish within the step cap, for either reason. */
@@ -310,18 +368,24 @@ function record(tally: Tally, game: PlayedGame, scores: Scores | null): void {
     const stuck = stalled(game.state) ? " (stalled: every hand and board empty)" : "";
     throw new Error(`unfinished after ${game.steps} steps${stuck}`);
   }
-  if (gameEndReason(game.state) === "deadEconomy") tally.dead += 1;
+  const reason = gameEndReason(game.state);
+  if (reason === "deadEconomy") tally.dead += 1;
+  else if (reason === "idleSeats") tally.idle += 1;
   else tally.supply += 1;
   tally.steps += game.steps;
   tally.maxSteps = Math.max(tally.maxSteps, game.steps);
   if (scores.winners.length > 1) tally.sharedVictories += 1;
 }
 
+function finishedOf(t: Tally): number {
+  return t.supply + t.dead + t.idle;
+}
+
 function summary(tallies: Record<string, Tally>): string {
   return Object.entries(tallies)
     .map(
       ([k, t]) =>
-        `${k}: ${t.supply + t.dead}/${t.games} finished (${t.dead} by a dead economy), mean ${t.games ? Math.round(t.steps / t.games) : "-"} steps, max ${t.maxSteps}`,
+        `${k}: ${finishedOf(t)}/${t.games} finished (${t.dead} by a dead economy, ${t.idle} with idle seats), mean ${t.games ? Math.round(t.steps / t.games) : "-"} steps, max ${t.maxSteps}`,
     )
     .join("; ");
 }
@@ -329,6 +393,14 @@ function summary(tallies: Record<string, Tally>): string {
 const behaviourArb: fc.Arbitrary<Behaviour> = fc.record({
   loans: fc.boolean(),
   timeoutPercent: fc.constantFrom(0, 0, 5, 20),
+  dead: fc.constant(null),
+});
+
+/** One seat left down, from the start or from a later step (its first moves were its own). */
+const deadSeatArb: fc.Arbitrary<Behaviour> = fc.record({
+  loans: fc.boolean(),
+  timeoutPercent: fc.constantFrom(0, 0, 5),
+  dead: fc.record({ seat: fc.nat(4), from: fc.constantFrom(0, 0, 10, 100) }),
 });
 
 const configArb: fc.Arbitrary<GameConfig> = fc.record({
@@ -358,7 +430,7 @@ describe("full random games", () => {
       await annotate(`${NUM_RUNS} games in ${seconds} s (fc seed ${FC_SEED}): ${summary(tallies)}`);
       const all = Object.values(tallies);
       const games = all.reduce((n, t) => n + t.games, 0);
-      const finished = all.reduce((n, t) => n + t.supply + t.dead, 0);
+      const finished = all.reduce((n, t) => n + finishedOf(t), 0);
       expect(games).toBe(NUM_RUNS);
       // Every game finished (record throws otherwise); dead economies are rare (R-RULE-36).
       expect(finished).toBe(games);
@@ -366,12 +438,36 @@ describe("full random games", () => {
     PROPERTY_TIMEOUT_MS,
   );
 
+  it(
+    `finish with a seat left down, within a step cap (${DEAD_RUNS} games)`,
+    async ({ annotate }) => {
+      const tallies: Record<string, Tally> = {};
+      fc.assert(
+        fc.property(configArb, seedArb, deadSeatArb, (config, driverSeed, behaviour) => {
+          const game = playChecked(config, driverSeed, behaviour, deadStepCap(config, behaviour));
+          const scores = game.state.phase === "finished" ? checkFinished(game) : null;
+          checkReplay(config, game);
+          const key = `${config.length}${behaviour.loans ? "" : " no loans"}`;
+          tallies[key] ??= newTally();
+          record(tallies[key], game, scores);
+        }),
+        { numRuns: DEAD_RUNS, seed: FC_SEED },
+      );
+      await annotate(`${DEAD_RUNS} games with a seat left down: ${summary(tallies)}`);
+      const all = Object.values(tallies);
+      expect(all.reduce((n, t) => n + t.games, 0)).toBe(DEAD_RUNS);
+      expect(all.reduce((n, t) => n + finishedOf(t), 0)).toBe(DEAD_RUNS);
+    },
+    Math.max(120_000, DEAD_RUNS * 300),
+  );
+
   it("finish for every player count, length and behaviour (fixed seeds)", async ({ annotate }) => {
     const tallies: Record<string, Tally> = {};
     const behaviours: Behaviour[] = [
-      { loans: true, timeoutPercent: 0 },
-      { loans: false, timeoutPercent: 0 },
-      { loans: true, timeoutPercent: 20 },
+      { loans: true, timeoutPercent: 0, dead: null },
+      { loans: false, timeoutPercent: 0, dead: null },
+      { loans: true, timeoutPercent: 20, dead: null },
+      { loans: true, timeoutPercent: 0, dead: { seat: 1, from: 0 } },
     ];
     for (const players of PLAYER_COUNTS) {
       for (const length of GAME_LENGTHS) {
@@ -386,6 +482,6 @@ describe("full random games", () => {
       }
     }
     await annotate(summary(tallies));
-    for (const [key, t] of Object.entries(tallies)) expect(t.supply + t.dead, key).toBe(t.games);
+    for (const [key, t] of Object.entries(tallies)) expect(finishedOf(t), key).toBe(t.games);
   }, 120_000);
 });

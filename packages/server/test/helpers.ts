@@ -167,7 +167,7 @@ export function playToEnd(server: GameServer, rng: Rng, maxSteps = 5000): void {
 /** The pure-engine replay of a resolution log. */
 export function replayLog(config: GameConfig, log: readonly ResolutionRecord[]): GameState {
   let state = createGame(config);
-  for (const r of log) state = resolve(state, r.decisionId, r.choice).state;
+  for (const r of log) state = resolve(state, r.decisionId, r.choice, r.by).state;
   return state;
 }
 

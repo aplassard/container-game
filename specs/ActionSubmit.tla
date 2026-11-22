@@ -25,6 +25,13 @@
 (*   - clients crash (losing volatile memory) and restart, at most        *)
 (*     MaxCrashes times each; the Pi Durable store survives a crash.      *)
 (* Fairness is assumed ONLY for the server's deadline timer.               *)
+(*                                                                         *)
+(* Idle seats (R-RULE-37): a player whose last IdleAfter turns were all   *)
+(* resolved by the timer is idle. When a turn ends with some player idle  *)
+(* and some not, the game MAY end there (the engine ends it when every    *)
+(* player that is not idle is also stranded; the economy is not modelled, *)
+(* so the spec lets either happen). Idleness is a function of the log's   *)
+(* `by` fields only, so a replay of the log decides it the same way.      *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences, FiniteSets
 
@@ -35,11 +42,12 @@ CONSTANTS
   NoDeadline,     \* players with no deadline (the human by default); {} in the main configs
   ActionsPerTurn, \* 2 in the rules (pg. 7)
   MaxTurns,       \* model bound: the game is cut off after this many turns
+  IdleAfter,      \* missed turns in a row after which a player is idle (2 in the engine)
   MaxCrashes,     \* adversary bound: crashes per client
   SendBudget      \* adversary bound: distinct submissions put on the network in total
 
 ASSUME NumPlayers \in Nat \ {0} /\ NoDeadline \subseteq 1..NumPlayers
-ASSUME ActionsPerTurn \in Nat /\ MaxTurns \in Nat \ {0}
+ASSUME ActionsPerTurn \in Nat /\ MaxTurns \in Nat \ {0} /\ IdleAfter \in Nat \ {0}
 ASSUME MaxCrashes \in Nat /\ SendBudget \in Nat
 
 Players  == 1..NumPlayers
@@ -108,6 +116,24 @@ Init ==
   /\ runs = [p \in Players |-> {}]
   /\ runCount = [d \in Ids |-> 0]
 
+(***************************************************************************)
+(* Idle seats (R-RULE-37), from a log `lg` of resolutions.                *)
+(***************************************************************************)
+\* Turn t (which is over) was missed: every resolution of it in lg is the
+\* timer's. Every turn that is over has one, the one that ended it.
+MissedIn(lg, t) == \A i \in 1..Len(lg) : dec[lg[i].id].turn = t => lg[i].by = TIMEOUT
+
+\* After turns 1..t (all over), player p is idle: it has had IdleAfter turns
+\* at least, and the last IdleAfter of them were all missed.
+IdleIn(lg, p, t) ==
+  LET own  == {u \in 1..t : TurnPlayer(u) = p}
+      last == {u \in own : Cardinality({v \in own : v > u}) < IdleAfter}
+  IN Cardinality(own) >= IdleAfter /\ \A u \in last : MissedIn(lg, u)
+
+\* The idle-seat end may come after turn t: some player idle, some not.
+IdleEndAllowed(lg, t) ==
+  (\E p \in Players : IdleIn(lg, p, t)) /\ (\E p \in Players : ~IdleIn(lg, p, t))
+
 \* Rules validation of a turn move. "act" stands for any of the 2 actions;
 \* it is illegal once the player has no actions left.
 Legal(d, c) == c = "end" \/ (c = "act" /\ dec[d].left > 0)
@@ -118,18 +144,22 @@ Legal(d, c) == c = "end" \/ (c = "act" /\ dec[d].left > 0)
 (* decision (same player if the turn continues, else the next player).    *)
 (***************************************************************************)
 ResolveAndAdvance(d, r) ==
-  LET table == [dec EXCEPT ![d].res = r]
-  IN /\ log' = Append(log, [id |-> d, by |-> r.by, choice |-> r.choice])
+  LET table  == [dec EXCEPT ![d].res = r]
+      logged == Append(log, [id |-> d, by |-> r.by, choice |-> r.choice])
+  IN /\ log' = logged
      /\ IF r.choice = "act"
           THEN /\ dec' = Append(table, [player |-> dec[d].player, turn |-> turn,
                                         left |-> dec[d].left - 1, res |-> NoRes])
                /\ UNCHANGED <<turn, over>>
           ELSE IF turn = MaxTurns                       \* "end" or "pass": the turn ends
                  THEN /\ dec' = table /\ over' = TRUE /\ UNCHANGED turn
-                 ELSE /\ turn' = turn + 1
-                      /\ dec' = Append(table, [player |-> TurnPlayer(turn + 1), turn |-> turn + 1,
-                                               left |-> ActionsPerTurn, res |-> NoRes])
-                      /\ UNCHANGED over
+                 ELSE \/ /\ IdleEndAllowed(logged, turn)  \* R-RULE-37: the game may end here
+                         /\ dec' = table /\ over' = TRUE /\ UNCHANGED turn
+                      \/ /\ turn' = turn + 1
+                         /\ dec' = Append(table, [player |-> TurnPlayer(turn + 1),
+                                                  turn |-> turn + 1,
+                                                  left |-> ActionsPerTurn, res |-> NoRes])
+                         /\ UNCHANGED over
 
 (***************************************************************************)
 (* Client side.                                                            *)
@@ -283,6 +313,28 @@ TimeoutIsPass ==
     dec[d].res.by = TIMEOUT =>
       /\ dec[d].res.choice = "pass"
       /\ d < Len(dec) => dec[d + 1].turn = dec[d].turn + 1
+
+\* A game that ended before the MaxTurns cutoff ended at the end of its
+\* current turn, by the idle-seat rule (R-RULE-37): some player resolved
+\* nothing itself in its last IdleAfter turns, and some other player did,
+\* or has had fewer turns. Stated without IdleIn, from the players' own
+\* resolutions in the log (final once the game is over).
+SinceTurn(p, t) ==   \* the first of p's last IdleAfter turns in 1..t; 0 if it had fewer
+  LET own == {u \in 1..t : TurnPlayer(u) = p}
+  IN IF Cardinality(own) < IdleAfter THEN 0
+     ELSE CHOOSE u \in own : Cardinality({v \in own : v >= u}) = IdleAfter
+Silent(p, t) ==
+  /\ SinceTurn(p, t) > 0
+  /\ \A i \in 1..Len(log) : log[i].by = p => dec[log[i].id].turn < SinceTurn(p, t)
+EarlyEndOnlyIdle ==
+  (over /\ turn < MaxTurns) =>
+    (\E p \in Players : Silent(p, turn)) /\ (\E p \in Players : ~Silent(p, turn))
+
+\* A player without a deadline (the human, by default) is never idle: only
+\* the timer misses a turn, and it never resolves such a player's decision.
+NoDeadlineNeverIdle ==
+  \A p \in NoDeadline, t \in 1..MaxTurns :
+    (t < turn \/ (over /\ t = turn)) => ~IdleIn(log, p, t)
 
 \* ASSUMPTION, not a verified property: Pi Durable's requestId dedup gives
 \* one model run per decision across crashes. It holds by construction

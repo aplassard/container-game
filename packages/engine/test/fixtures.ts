@@ -18,6 +18,7 @@ import {
   type GameState,
   type HarborLots,
   IllegalMoveError,
+  MAX_LOANS,
   type PlayerState,
   resolve,
   type TileContainers,
@@ -131,6 +132,17 @@ export function fixture(): GameState {
   state.turn.activePlayer = 0;
   state.openDecisions = [{ id: 0, kind: "turn", player: 0 }];
   checkInvariants(state);
+  return state;
+}
+
+/** Player 0's turn: every player broke, at 2 loans, with empty boards; no auction is active. */
+export function dead(): GameState {
+  const state = fixture();
+  for (const p of state.players) {
+    giveFactoryLots(state, p.id, factory());
+    setCash(state, p.id, 0);
+    setLoans(state, p.id, MAX_LOANS);
+  }
   return state;
 }
 

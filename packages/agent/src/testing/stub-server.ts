@@ -175,7 +175,7 @@ export class StubServer {
   }
 
   private apply(decision: Decision, choice: Choice, by: "player" | "timeout"): void {
-    const result = resolve(this.state, decision.id, choice);
+    const result = resolve(this.state, decision.id, choice, by);
     this.state = result.state;
     this.resolutions.set(decision.id, { owner: decision.player, choice, by });
     const t = this.timers.get(decision.id);

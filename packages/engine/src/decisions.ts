@@ -65,6 +65,7 @@ import type {
   GameEventBody,
   GameState,
   PlayerState,
+  ResolvedBy,
   ReturnPlacementChoice,
   ReturnPlacementDecision,
   RoundCloseChoice,
@@ -403,13 +404,29 @@ export function validate(state: GameState, decisionId: unknown, choice: unknown)
 /**
  * Resolves an open decision. Pure: the input state is not changed. Throws IllegalMoveError if
  * `validate` would reject the choice.
+ *
+ * `by` says who resolved it: the decision's owner (`player`, the default), or the server at its
+ * deadline (`timeout`, with `defaultChoice`). It only feeds the seats' liveness (R-RULE-37): a
+ * decision a seat resolves itself shows that the seat is still playing. A sealed round's
+ * `roundClose` is the server's in either case. The server records `by` in its resolution log, so
+ * a replay passes the same and gets the same state.
  */
-export function resolve(state: GameState, decisionId: unknown, choice: unknown): Resolution {
+export function resolve(
+  state: GameState,
+  decisionId: unknown,
+  choice: unknown,
+  by: ResolvedBy = "player",
+): Resolution {
   const checked = checkMove(state, decisionId, choice);
   if (!checked.ok) throw new IllegalMoveError(decisionId, checked.reason);
+  if (by !== "player" && by !== "timeout") throw new Error(`unknown resolver ${String(by)}`);
   const draft = cloneJson(state);
   const { decision } = checked;
   draft.openDecisions = draft.openDecisions.filter((d) => d.id !== decision.id);
+  if (by === "player" && decision.kind !== "roundClose") {
+    draft.liveness.missedTurns[decision.player] = 0;
+    if (decision.player === draft.turn.activePlayer) draft.liveness.activeResolved = true;
+  }
   const resolved: GameEventBody = {
     type: "decisionResolved",
     decisionId: decision.id,

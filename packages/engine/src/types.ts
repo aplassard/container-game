@@ -612,14 +612,45 @@ export type GameEventBody =
    * the final scoring screen. It is the one public event that carries cash-in-hand totals and
    * scoring cards: both are revealed at the game end (pg. 18, R-RULE-13, R-RULE-14).
    */
-  | { type: "gameFinished"; reason: GameEndReason; scores: Scores };
+  | {
+      type: "gameFinished";
+      reason: GameEndReason;
+      /**
+       * Only with reason `idleSeats`: the idle seats the end ignored, in seat order (R-RULE-37).
+       */
+      idle?: PlayerId[];
+      scores: Scores;
+    };
 
 /**
  * Why the game ended: `supplyExhausted`, the supply ran out of 2 colours and the triggering turn
  * was completed (pg. 18, R-RULE-15); `deadEconomy`, no player could ever again act toward that end
- * (R-RULE-36), so the game ended at once.
+ * (R-RULE-36), so the game ended at once; `idleSeats`, no player still playing could (the idle
+ * seats, which had stopped taking their turns, aside: R-RULE-37), so the game ended at once too.
  */
-export type GameEndReason = "supplyExhausted" | "deadEconomy";
+export type GameEndReason = "supplyExhausted" | "deadEconomy" | "idleSeats";
+
+/**
+ * Who resolved a decision: its owner (`player`), or the server when the decision's deadline
+ * passed, with the decision's default (`timeout`, R-PROTO-3).
+ */
+export type ResolvedBy = "player" | "timeout";
+
+/**
+ * Which seats are still taking their turns (R-RULE-37), from who resolved each decision (see
+ * `resolve`'s `by`). Part of the replayed state, so a replay of the resolution log rebuilds it;
+ * nothing here depends on a clock.
+ */
+export interface Liveness {
+  /**
+   * By seat: how many of the seat's own turns in a row, its latest ones, it missed: it resolved
+   * none of the turn's decisions itself, so the turn ended by a timeout. Any decision the seat
+   * resolves itself, in its turn or not, sets it back to 0. Idle from IDLE_AFTER_MISSED_TURNS on.
+   */
+  missedTurns: number[];
+  /** Whether the active player has resolved a decision of the current turn itself. */
+  activeResolved: boolean;
+}
 
 export type GameEvent = GameEventBody & { visibility: Visibility };
 
@@ -650,6 +681,17 @@ export interface GameState {
    * every game created since (`createGame` never sets it).
    */
   closeOnLastBid?: true;
+  /**
+   * Not in any view: only the idle seats of a game that ended for them are made public (the
+   * `gameFinished` event's `idle`).
+   */
+  liveness: Liveness;
+  /**
+   * Only in games saved before the owner's decision of 2026-11-21 (R-RULE-37), set by the server
+   * while it replays them: while it is set, idle seats count as any other in the dead-economy end,
+   * as they did when those resolutions were made. Absent in every game created since.
+   */
+  idleSeatsPlayOn?: true;
   openDecisions: Decision[];
   /** The id the next decision gets; ids are never reused (R-PROTO-1). */
   nextDecisionId: number;
