@@ -152,7 +152,7 @@ The rest of the model:
 |---|---|---|---|---|
 | Players | 2 | 2 | 2 | 2 |
 | Actions per turn | 2 | 2 | 2 | 1 |
-| Turns | 2 (≤ 6 decisions) | 1 | 2 | 4 (≤ 8 decisions) |
+| Turns | 2 (≤ 6 decisions) | 1 | 2 | 5 (≤ 10 decisions) |
 | `IdleAfter` | 1 | 1 | 1 | 2 (the engine's) |
 | `NoDeadline` | {} | {} | {1} | {} |
 | `MaxCrashes` | 1 per client | 0 | 0 | 0 |
@@ -407,10 +407,10 @@ Bank lots start as in setup: cash $1/$2/$3, containers 2/1/0.
 | Bound | Value | Where |
 |---|---|---|
 | Client crashes | ≤ 1 per client | ActionSubmit `MaxCrashes` |
-| Distinct submissions on the network | ≤ 2 (`_actions`: 3; `_nodeadline`: 1; `_idle`: 1) | ActionSubmit `SendBudget` |
+| Distinct submissions on the network | ≤ 2 (`_actions`: 3; `_idle`: 1) | ActionSubmit `SendBudget` |
 | Distinct submissions on the network | ≤ 3 (`_4p`: 2) | DeliveryAuction `SendBudget` |
 | Message duplication, delay, reordering, loss | unbounded | history sets: any message can be delivered any number of times, or never |
-| Turns | 2 (`_idle`: 4) | ActionSubmit |
+| Turns | 2 (`_idle`: 5) | ActionSubmit |
 | Turns | 4 (`_5p`: 6; `_endless`: unbounded) | BankAuction |
 | Money | $1–$3 per player, loans of $1 | DeliveryAuction, BankAuction |
 
