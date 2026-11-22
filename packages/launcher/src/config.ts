@@ -33,6 +33,8 @@ export const AGENT_DEFAULT_MARGIN_MS = 10_000;
  * every time, and a game of passes never ends.
  */
 export const MIN_AGENT_DEADLINE_MS = 2_000;
+/** The shortest human deadline and sealed-round bid window (`--human-deadline-ms`, `--bid-window-ms`). */
+export const MIN_DEADLINE_MS = 1_000;
 export const DEFAULT_AGENT_MAX_RESTARTS = 10;
 export const MAX_NAME_LENGTH = 32;
 
@@ -208,8 +210,10 @@ export function parseOptions(argv: readonly string[]): Options {
     port: portRaw === undefined ? DEFAULT_PORT : int(portRaw, "--port", 0, 65_535),
     portFallForward: portRaw === undefined,
     agentDeadlineMs,
-    humanDeadlineMs: humanRaw === undefined ? null : int(humanRaw, "--human-deadline-ms", 1_000),
-    bidWindowMs: windowRaw === undefined ? null : int(windowRaw, "--bid-window-ms", 1_000),
+    humanDeadlineMs:
+      humanRaw === undefined ? null : int(humanRaw, "--human-deadline-ms", MIN_DEADLINE_MS),
+    bidWindowMs:
+      windowRaw === undefined ? null : int(windowRaw, "--bid-window-ms", MIN_DEADLINE_MS),
     data: data ?? null,
     fakeAgents: values["fake-agents"] === true,
     humanName,
@@ -371,10 +375,22 @@ export function parseGameFile(text: string): GameFile {
   const d = g.deadlines;
   if (typeof d !== "object" || d === null) return bad("deadlines");
   if (!Number.isSafeInteger(d.agentMs) || d.agentMs < 1) bad("deadlines.agentMs");
-  if (d.humanMs !== null && (!Number.isSafeInteger(d.humanMs) || d.humanMs < 1)) {
+  // Launcher builds before 2026-11-16 allowed agent deadlines from 1 s. The deadlines are stored
+  // with the game (the server refuses a game file that differs), so they cannot be raised on
+  // resume; such a game is refused, saying why, rather than played under a deadline this build
+  // does not support (the idle-seat threshold of R-RULE-37 assumes at least 2 s).
+  if (d.agentMs < MIN_AGENT_DEADLINE_MS) {
+    throw new UsageError(
+      `the game file's agent deadline (deadlines.agentMs) is below this build's minimum of ${MIN_AGENT_DEADLINE_MS} ms: an earlier build made it, and it cannot be resumed; start a new game`,
+    );
+  }
+  if (d.humanMs !== null && (!Number.isSafeInteger(d.humanMs) || d.humanMs < MIN_DEADLINE_MS)) {
     bad("deadlines.humanMs");
   }
-  if (d.bidWindowMs !== undefined && (!Number.isSafeInteger(d.bidWindowMs) || d.bidWindowMs < 1)) {
+  if (
+    d.bidWindowMs !== undefined &&
+    (!Number.isSafeInteger(d.bidWindowMs) || d.bidWindowMs < MIN_DEADLINE_MS)
+  ) {
     bad("deadlines.bidWindowMs");
   }
   if (!Array.isArray(g.seats) || g.seats.length !== c.players) return bad("seats");
