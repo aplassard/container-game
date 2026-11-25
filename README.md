@@ -42,11 +42,12 @@ Options (`npm start -- --help` lists them all):
 | `--resume <dir>` | | continue a stored game |
 | `--open` | off | open the link in your default browser |
 | `--seed <int>` | random | deal a specific game (never printed or logged) |
-| `--agent-deadline-ms <n>` | 90000 | time a computer player has per decision (at least 2000) |
+| `--agent-deadline-ms <n>` | 90000 (longer with reasoning, below) | time a computer player has per decision (at least 2000) |
 | `--human-deadline-ms <n>` | none | give yourself a deadline too |
-| `--bid-window-ms <n>` | the agent deadline, at most 60000 | how long each sealed round of a delivery auction stays open, for every bidder, you included; it closes then, never earlier (at least 1000) |
+| `--bid-window-ms <n>` | the agent deadline, at most 60000 (longer with reasoning, below) | how long each sealed round of a delivery auction stays open, for every bidder, you included; it closes then, never earlier (at least 1000) |
 | `--agent-margin-ms <n>` | the agent's | how early an agent falls back before its deadline |
 | `--agent-max-restarts <n>` | 10 | crashes per minute after which an agent is left down |
+| `--agent-reasoning off\|low\|medium\|high` | off | let the computer players' model reason before each move: slower and dearer (see below) |
 
 **The key.** `OPENROUTER_API_KEY` is passed only to the agent processes (never to the server) and is
 never printed or logged. Without it, or with `--fake-agents`, the opponents are *scripted
@@ -58,9 +59,35 @@ so whatever it loads runs in the agent processes too); `NO_PROXY` always include
 `localhost`, so the calls carrying the seat's token never go through a proxy. The launcher is for
 Linux and macOS.
 
-**Costs.** With the default model a computer player spends about $0.00015 per decision. A short game
-has on the order of a hundred agent decisions and a standard one a few hundred, so a whole game
-against two of them costs a few cents (estimate; the agents log their usage and cost in their logs).
+**Costs.** With the default model and no reasoning (the default; see below) a computer player
+spends about $0.00015 per decision. A short game has on the order of a hundred agent decisions and
+a standard one a few hundred, so a whole game against two of them costs a few cents (estimate; the
+agents log their usage and cost in their logs).
+
+**Reasoning.** By default the computer players' model answers at once, without reasoning.
+`--agent-reasoning low|medium|high` asks it to reason first (OpenRouter's reasoning effort). Measured
+on the default model at `high`, in a short game against 3 computer players (177 decisions, 180 s
+agent deadline, 150 s bid window): about 6.3k output tokens and $0.0036 per decision, some 25 times the $0.00015
+with reasoning off, so that game cost about $0.65 instead of a few cents (a standard game has a
+few hundred decisions: estimate accordingly); a typical move took 23 s (p50), the slow ones 159 s
+(p95) and up to 170 s, and 7 decisions still ran out of time and fell back to the default (a pass,
+a $0 bid), the reasoning paid for all the same. Whether the moves are better was not measured. `low` and `medium` were
+not measured at this scale; expect them in between.
+
+Because every move takes that long, and a sealed round of a delivery auction stays open for its
+whole window, you included, a level other than `off` changes the defaults of a new game:
+
+| `--agent-reasoning` | `--agent-deadline-ms` | `--bid-window-ms` |
+|---|---|---|
+| `off` | 90000 | the agent deadline, at most 60000 |
+| `low` | 120000 | 90000 |
+| `medium` | 180000 | 150000 |
+| `high` | 240000 | 180000 |
+
+These are also the recommended minimums: values you give yourself are kept, and the banner warns
+when they are shorter. The level is stored with the game, so `--resume` keeps it (and cannot change
+it); the banner shows it. Each agent's log records its level, output limit and request timeout at
+start, and its reasoning tokens in the usage line. Only the OpenRouter endpoint supports it.
 
 **Data.** Each game gets its own directory (mode 0700; `.container-game/` is git-ignored): the game
 file `game.json` (mode 0600: it holds the seed and every seat's key), the server's `game.db`, one
@@ -108,7 +135,7 @@ FC_NUM_RUNS=1000 FC_SEED=1 npm test -w packages/engine -- full-games   # more ra
 | Full-stack e2e | `npm run build && npm run test:fullstack` | the real launcher, server and agent processes (scripted stand-ins): a whole game, SIGKILL chaos of agents and the server, an agent left down, stop and resume. About a minute. A failing test keeps its game directory and logs and prints the path (`CONTAINER_E2E_DIR` sets where) |
 | Full-stack in the browser | `npm run build && npm run test:browser` | Playwright: `npm start`'s link opened in Chromium, a few moves through the real controls, auto-pass to the final scoring ceremony, whose totals must match the server and the launcher. `npx playwright install chromium` once (run it in `packages/launcher`), or set `PW_CHROMIUM_EXECUTABLE`. About 30 s |
 | Model checking | `npm run model-check` | TLC on every spec; see below |
-| Live smoke (spends money) | `node packages/agent/scripts/live-smoke.mjs --decisions 30 --budget 0.05` | one seat played by the real model; needs `OPENROUTER_API_KEY`; see `packages/agent/README.md` |
+| Live smoke (spends money) | `node packages/agent/scripts/live-smoke.mjs --decisions 30 --budget 0.05` | one seat played by the real model; needs `OPENROUTER_API_KEY`; `--reasoning <level>` to try a reasoning level; see `packages/agent/README.md` |
 
 ## Model checking
 
