@@ -69,7 +69,8 @@ agents log their usage and cost in their logs).
 on the default model at `high`, in a short game against 3 computer players (177 decisions, 180 s
 agent deadline, 150 s bid window): about 6.3k output tokens and $0.0036 per decision, some 25 times the $0.00015
 with reasoning off, so that game cost about $0.65 instead of a few cents (a standard game has a
-few hundred decisions: estimate accordingly); a typical move took 23 s (p50), the slow ones 159 s
+few hundred decisions: estimate accordingly); a typical move took 23 s (p50; 28 s in an earlier
+5-decision smoke run), the slow ones 159 s
 (p95) and up to 170 s, and 7 decisions still ran out of time and fell back to the default (a pass,
 a $0 bid), the reasoning paid for all the same. Whether the moves are better was not measured. `low` and `medium` were
 not measured at this scale; expect them in between.
@@ -84,8 +85,9 @@ whole window, you included, a level other than `off` changes the defaults of a n
 | `medium` | 180000 | 150000 |
 | `high` | 240000 | 180000 |
 
-These are also the recommended minimums: values you give yourself are kept, and the banner warns
-when they are shorter. The level is stored with the game, so `--resume` keeps it (and cannot change
+These are also the recommended minimums: values you give yourself are kept, and when the language
+model plays, the banner warns if they are shorter (not for the scripted stand-ins, which answer at
+once). The level is stored with the game, so `--resume` keeps it (and cannot change
 it); the banner shows it. Each agent's log records its level, output limit and request timeout at
 start, and its reasoning tokens in the usage line. Only the OpenRouter endpoint supports it.
 
