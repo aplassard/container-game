@@ -20,9 +20,17 @@ export {
   type FauxResponder,
   type FauxTurn,
   type ModelConfig,
+  providerPayload,
 } from "./durable.js";
 export { decisionIdOf, scriptedResponder } from "./faux.js";
 export { createLogger, type Logger, redact, silentLogger } from "./log.js";
 export { buildMenu, expandPick, type Menu, type MenuOption } from "./options.js";
 export { Rng, scriptedPick } from "./policy.js";
 export { decisionPrompt, systemPrompt } from "./prompt.js";
+export {
+  isReasoningLevel,
+  REASONING_DEFAULTS,
+  REASONING_LEVELS,
+  type ReasoningDefaults,
+  type ReasoningLevel,
+} from "./reasoning.js";

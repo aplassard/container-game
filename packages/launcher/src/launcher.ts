@@ -24,8 +24,10 @@ import {
   GAME_DB,
   GAME_FILE,
   type GameFile,
+  gameReasoning,
   loadGame,
   type Options,
+  reasoningWarnings,
   shortestAgentTimeMs,
   UsageError,
   writeNewGame,
@@ -234,6 +236,7 @@ async function play(
   const human = game.seats[0];
   if (!human) throw new UsageError("the game has no seats");
   const agents = game.seats.slice(1);
+  const reasoning = gameReasoning(game);
   const nameOf = new Map<string, string>([["server", "server"]]);
   for (const s of agents) nameOf.set(`agent-${s.seat}`, `${s.name} (agent-${s.seat})`);
 
@@ -375,6 +378,7 @@ async function play(
         name: seat.name,
         live,
         marginMs,
+        reasoning,
       }),
       logPath: join(dir, `agent-${seat.seat}.log`),
     });
@@ -390,6 +394,7 @@ async function play(
     `  │  You:        ${human.name}`,
     `  │  Opponents:  ${agents.map((s) => s.name).join(", ")}`,
     `  │              ${live ? "played by the language model" : "SCRIPTED STAND-INS (not the language model)"}; ${seconds(game.deadlines.agentMs)} per move`,
+    `  │  Reasoning:  ${reasoning}${reasoning === "off" ? "" : live ? " (slower and dearer moves; see the README)" : " (unused by the scripted stand-ins)"}`,
     `  │  Bids:       each sealed round closes ${seconds(game.deadlines.bidWindowMs ?? defaultBidWindowMs(game.deadlines.agentMs))} after it opens, for everyone`,
     `  │  Data:       ${where}`,
     `  │  Resume:     npm start -- --resume ${where}`,
@@ -413,6 +418,17 @@ async function play(
   if (marginAdjusted && marginMs !== null) {
     lines.push(
       `  Note: agents fall back ${seconds(marginMs)} before their ${seconds(shortestAgentTimeMs(game.deadlines))} deadline (their default ${seconds(AGENT_DEFAULT_MARGIN_MS)} would not fit).`,
+      "",
+    );
+  }
+  // Only for the model: the scripted stand-ins answer at once whatever the level.
+  const warnings = live ? reasoningWarnings(game) : [];
+  if (warnings.length > 0) {
+    for (const w of warnings) lines.push(`  !! Note: ${w}.`);
+    lines.push(
+      "  !! The agents will fall back to a pass or a $0 bid more often, still paying for the",
+      "  !! reasoning. A game keeps its deadlines: start a new one with a longer",
+      "  !! --agent-deadline-ms / --bid-window-ms, or leave them out for the level's defaults.",
       "",
     );
   }

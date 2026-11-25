@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // One agent process: `node packages/agent/dist/main.js [--faux] [--model id] [--base-url url]
-// [--allow-custom-base-url] [--margin-ms n] [--log-level debug|info|warn|error]`. Reads its env (see
+// [--allow-custom-base-url] [--reasoning off|low|medium|high] [--max-tokens n] [--margin-ms n]
+// [--log-level debug|info|warn|error]`. Reads its env (see
 // config.ts and README.md), opens its own Pi Durable SQLite file and plays until the game is
 // finished.
 //
@@ -21,6 +22,7 @@ import { Brain } from "./durable.js";
 import { scriptedResponder } from "./faux.js";
 import { createLogger, type Logger, parseLevel } from "./log.js";
 import { systemPrompt } from "./prompt.js";
+import { MIN_REASONING_MAX_TOKENS } from "./reasoning.js";
 
 const secrets = [
   process.env.CONTAINER_PLAYER_TOKEN ?? "",
@@ -82,6 +84,7 @@ async function main(): Promise<number> {
           kind: "openrouter",
           modelId: config.modelId,
           baseUrl: config.baseUrl,
+          reasoning: config.reasoning,
           maxTokens: config.maxTokens,
           prices: DEFAULT_PRICES,
           requestTimeoutMs: config.requestTimeoutMs,
@@ -103,7 +106,20 @@ async function main(): Promise<number> {
       stop("storage failure");
     }
   });
-  logger.info("agent started", { model: config.faux ? "faux" : config.modelId });
+  logger.info("agent started", {
+    model: config.faux ? "faux" : config.modelId,
+    // The scripted model does not reason: the level only matters with a real model.
+    reasoning: config.faux ? "off (faux)" : config.reasoning,
+    ...(config.faux
+      ? {}
+      : { maxTokens: config.maxTokens, requestTimeoutMs: config.requestTimeoutMs }),
+  });
+  if (!config.faux && config.reasoning !== "off" && config.maxTokens < MIN_REASONING_MAX_TOKENS) {
+    logger.warn("the output limit leaves little room for reasoning; replies may be cut off", {
+      reasoning: config.reasoning,
+      maxTokens: config.maxTokens,
+    });
+  }
   try {
     const result = await loop.run(controller.signal);
     logger.info("agent exiting", { result });

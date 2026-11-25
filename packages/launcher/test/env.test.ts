@@ -1,4 +1,15 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import {
+  createGameFile,
+  GAME_FILE,
+  gameReasoning,
+  loadGame,
+  parseOptions,
+  writeNewGame,
+} from "../src/config.js";
 import { agentEnv, BASE_KEYS, NETWORK_KEYS, serverEnv } from "../src/env.js";
 
 const parent: NodeJS.ProcessEnv = {
@@ -19,6 +30,7 @@ const parent: NodeJS.ProcessEnv = {
   CONTAINER_AGENT_MODEL: "something/else",
   CONTAINER_AGENT_BASE_URL: "http://evil",
   CONTAINER_AGENT_TEST_DIE_AT: "long-poll:1",
+  CONTAINER_AGENT_REASONING: "high",
   EMPTY: "",
 };
 
@@ -29,6 +41,7 @@ const seat = {
   name: "Captain Crane",
   live: true,
   marginMs: null,
+  reasoning: "off" as const,
 };
 
 describe("server env", () => {
@@ -75,6 +88,7 @@ describe("agent env", () => {
         "CONTAINER_AGENT_DB",
         "CONTAINER_AGENT_NAME",
         "CONTAINER_AGENT_MARGIN_MS",
+        "CONTAINER_AGENT_REASONING",
         "OPENROUTER_API_KEY",
       ]).toContain(key);
     }
@@ -102,6 +116,17 @@ describe("agent env", () => {
     expect(env.CONTAINER_AGENT_MARGIN_MS).toBe("300");
   });
 
+  it("passes a reasoning level other than off (the agent's default), never the parent's own", () => {
+    // The parent's CONTAINER_AGENT_REASONING is not passed through: only the game's level is.
+    expect(agentEnv(parent, seat).CONTAINER_AGENT_REASONING).toBeUndefined();
+    for (const reasoning of ["low", "medium", "high"] as const) {
+      expect(agentEnv(parent, { ...seat, reasoning }).CONTAINER_AGENT_REASONING).toBe(reasoning);
+      expect(agentEnv(parent, { ...seat, live: false, reasoning }).CONTAINER_AGENT_REASONING).toBe(
+        reasoning,
+      );
+    }
+  });
+
   it("never carries another seat's token or the game's files", () => {
     const tokens = ["1".repeat(64), "2".repeat(64), "3".repeat(64)];
     const envs = tokens.map((token, i) =>
@@ -118,5 +143,41 @@ describe("agent env", () => {
 
   it("refuses a live agent without a key", () => {
     expect(() => agentEnv({ PATH: "/bin" }, seat)).toThrow(/OPENROUTER_API_KEY/);
+  });
+});
+
+describe("the reasoning level from game.json to the agents", () => {
+  it("round-trips: the new game's level reaches every agent, and again after --resume", () => {
+    const root = mkdtempSync(join(tmpdir(), "launcher-env-"));
+    try {
+      const game = createGameFile(parseOptions(["--agent-reasoning", "medium"]));
+      const dir = writeNewGame(join(root, "g"), game);
+      writeFileSync(join(dir, "game.db"), "");
+      const envsOf = (g: typeof game) =>
+        g.seats.slice(1).map((s) =>
+          agentEnv(parent, {
+            ...seat,
+            token: s.token,
+            name: s.name,
+            reasoning: gameReasoning(g),
+          }),
+        );
+      for (const env of envsOf(game)) expect(env.CONTAINER_AGENT_REASONING).toBe("medium");
+      const resumed = loadGame(dir).game;
+      expect(resumed).toEqual(game);
+      for (const env of envsOf(resumed)) expect(env.CONTAINER_AGENT_REASONING).toBe("medium");
+
+      // A game file from before the setting existed resumes with reasoning off: nothing passed.
+      const { agents: _, ...old } = game;
+      const oldDir = join(root, "old");
+      writeNewGame(oldDir, old);
+      writeFileSync(join(oldDir, "game.db"), "");
+      const oldGame = loadGame(oldDir).game;
+      expect(oldGame.agents).toBeUndefined();
+      for (const env of envsOf(oldGame)) expect(env.CONTAINER_AGENT_REASONING).toBeUndefined();
+      expect(GAME_FILE).toBe("game.json");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

@@ -6,6 +6,11 @@
 //
 //   npm run build -w @container/agent
 //   node packages/agent/scripts/live-smoke.mjs [--decisions 30] [--budget 0.25] [--seed 7] [--model id]
+//     [--reasoning off|low|medium|high] [--deadline-ms n] [--bid-window-ms n]
+//
+// With --reasoning, the output limit and request timeout are the level's defaults (as the agent
+// process uses), and the stub's deadline and bid window default to the level's thinking time plus
+// the agent's 10 s margin.
 //
 // It stops before the estimated spend passes --budget (USD). It never prints the key.
 
@@ -20,6 +25,8 @@ import {
   DEFAULT_MODEL,
   DEFAULT_PRICES,
   DEFAULT_SETTINGS,
+  isReasoningLevel,
+  REASONING_DEFAULTS,
   systemPrompt,
 } from "../dist/index.js";
 import { autoplayer, StubServer } from "../dist/testing/index.js";
@@ -34,6 +41,16 @@ const budget = Number(arg("budget", "0.25"));
 const seed = Number(arg("seed", "7"));
 const modelId = arg("model", DEFAULT_MODEL);
 const players = Number(arg("players", "3"));
+const reasoning = arg("reasoning", "off");
+if (!isReasoningLevel(reasoning)) {
+  console.error("--reasoning must be off, low, medium or high");
+  process.exit(2);
+}
+const level = REASONING_DEFAULTS[reasoning];
+const deadlineMs = Number(
+  arg("deadline-ms", String(reasoning === "off" ? 90_000 : level.requestTimeoutMs + 10_000)),
+);
+const bidWindowRaw = arg("bid-window-ms", reasoning === "off" ? undefined : String(deadlineMs));
 const AGENT = 1;
 
 if (!process.env.OPENROUTER_API_KEY) {
@@ -57,7 +74,8 @@ async function keyUsage() {
 const stub = new StubServer({
   config: { players, length: "standard", seed },
   agentSeats: [AGENT],
-  deadlineMs: 90_000,
+  deadlineMs,
+  ...(bidWindowRaw === undefined ? {} : { bidWindowMs: Number(bidWindowRaw) }),
   autoplay: autoplayer(seed + 1),
   autoplayDelayMs: 0,
 });
@@ -74,7 +92,7 @@ const log = createLogger({
   },
 });
 const api = createHttpApi({ baseUrl: stub.url, token: stub.tokens[AGENT] });
-const loop = new AgentLoop(api, log, { ...DEFAULT_SETTINGS });
+const loop = new AgentLoop(api, log, { ...DEFAULT_SETTINGS, noDeadlineMs: level.noDeadlineMs });
 const dir = mkdtempSync(join(tmpdir(), "live-smoke-"));
 const brain = await Brain.open({
   dbPath: join(dir, "agent.sqlite"),
@@ -86,9 +104,10 @@ const brain = await Brain.open({
     kind: "openrouter",
     modelId,
     baseUrl: "https://openrouter.ai/api/v1",
-    maxTokens: 256,
+    reasoning,
+    maxTokens: level.maxTokens,
     prices: DEFAULT_PRICES,
-    requestTimeoutMs: 30_000,
+    requestTimeoutMs: level.requestTimeoutMs,
   },
 });
 loop.attach(brain);
@@ -134,6 +153,8 @@ for (const r of byModel) {
 }
 const result = {
   model: modelId,
+  reasoning,
+  deadlineMs,
   stop: stopReason,
   decisionsAskedToModel: asked.length,
   resolvedByModel: pct(byModel.length),
@@ -141,10 +162,16 @@ const result = {
   fallback: pct(asked.filter((r) => r.by === "fallback").length),
   elsewhere: asked.filter((r) => r.by === "elsewhere").length,
   latencyMs: { p50: q(0.5), p95: q(0.95), max: ms[ms.length - 1] ?? 0 },
-  tokens: { input: usage.input, output: usage.output, cacheRead: usage.cacheRead },
+  tokens: {
+    input: usage.input,
+    output: usage.output,
+    reasoning: usage.reasoning,
+    cacheRead: usage.cacheRead,
+  },
   tokensPerDecision: {
     input: Math.round(usage.input / Math.max(1, asked.length)),
     output: Math.round(usage.output / Math.max(1, asked.length)),
+    reasoning: Math.round(usage.reasoning / Math.max(1, asked.length)),
   },
   costEstimateUsd: Number(usage.cost.toFixed(5)),
   costPerDecisionUsd: Number((usage.cost / Math.max(1, asked.length)).toFixed(6)),

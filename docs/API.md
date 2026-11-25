@@ -36,7 +36,9 @@ node packages/server/dist/main.js --game <game.json> --db <file> --port <n> \
   always have a deadline); `humanMs: null` means the human has none (the default, R-PROTO-3).
   `bidWindowMs` is how long each sealed delivery round stays open, for every bidder, the human
   included (R-AUC-7, R-AUC-8; owner decision 2026-11-18). It is optional: without it (game files
-  and databases written before it existed) the window is min(60000, `agentMs`).
+  and databases written before it existed) the window is min(60000, `agentMs`). The launcher also
+  writes `"agents": { "reasoning": "off" }` (its setting for the agent processes, kept for
+  `--resume`); the server ignores it, and other unknown top-level fields.
 - `--db`: the game's SQLite file. If it does not exist, the game is created from the game file. If
   it exists, the game is reopened (replayed and verified) and the game file must match it exactly
   (config, seed, deadlines, seat names, kinds and tokens); on any mismatch the process exits with

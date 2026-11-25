@@ -3,6 +3,7 @@
 import { type AgentSettings, DEFAULT_SETTINGS, type DiePoint } from "./agent.js";
 import { isOpenRouter, type ModelPrices } from "./durable.js";
 import { type Level, parseLevel } from "./log.js";
+import { isReasoningLevel, REASONING_DEFAULTS, type ReasoningLevel } from "./reasoning.js";
 
 export const DEFAULT_MODEL = "deepseek/deepseek-v4.1-flash-1017";
 export const DEFAULT_BASE_URL = "https://openrouter.ai/api/v1";
@@ -18,6 +19,9 @@ export interface AgentConfig {
   fauxSeed: number;
   modelId: string;
   baseUrl: string;
+  /** OpenRouter's reasoning effort; `off` asks it not to reason (the default). */
+  reasoning: ReasoningLevel;
+  /** The output limit, reasoning tokens included (default: the reasoning level's). */
   maxTokens: number;
   requestTimeoutMs: number;
   logLevel: Level;
@@ -73,6 +77,13 @@ export function loadConfig(env: NodeJS.ProcessEnv, argv: readonly string[]): Age
   const baseUrl = f.get("base-url") ?? env.CONTAINER_AGENT_BASE_URL ?? DEFAULT_BASE_URL;
   const allowCustom =
     f.get("allow-custom-base-url") === "true" || env.CONTAINER_AGENT_ALLOW_CUSTOM_BASE_URL === "1";
+  const reasoning = f.get("reasoning") || env.CONTAINER_AGENT_REASONING || "off";
+  if (!isReasoningLevel(reasoning)) {
+    throw new ConfigError(
+      "--reasoning (CONTAINER_AGENT_REASONING) must be off, low, medium or high",
+    );
+  }
+  const levelDefaults = REASONING_DEFAULTS[reasoning];
   if (!faux) {
     if (!isOpenRouter(baseUrl)) {
       // OPENROUTER_API_KEY must never go to another host; a mock endpoint is opt-in and uses its
@@ -84,6 +95,13 @@ export function loadConfig(env: NodeJS.ProcessEnv, argv: readonly string[]): Age
       }
       if (!env.CONTAINER_AGENT_CUSTOM_API_KEY) {
         throw new ConfigError("CONTAINER_AGENT_CUSTOM_API_KEY is not set for the custom base URL");
+      }
+      // `reasoning: { effort }` is OpenRouter's own request field, and a custom endpoint gets none
+      // of those; other endpoints spell reasoning differently, if at all.
+      if (reasoning !== "off") {
+        throw new ConfigError(
+          "--reasoning (CONTAINER_AGENT_REASONING) is only supported on OpenRouter; a custom base URL needs --reasoning off",
+        );
       }
     } else if (!env.OPENROUTER_API_KEY) {
       throw new ConfigError(
@@ -108,8 +126,17 @@ export function loadConfig(env: NodeJS.ProcessEnv, argv: readonly string[]): Age
     fauxSeed: int(f.get("faux-seed") ?? env.CONTAINER_AGENT_FAUX_SEED, 1, "faux seed"),
     modelId: f.get("model") ?? env.CONTAINER_AGENT_MODEL ?? DEFAULT_MODEL,
     baseUrl,
-    maxTokens: int(f.get("max-tokens") ?? env.CONTAINER_AGENT_MAX_TOKENS, 256, "max tokens"),
-    requestTimeoutMs: int(env.CONTAINER_AGENT_REQUEST_TIMEOUT_MS, 30_000, "request timeout"),
+    reasoning,
+    maxTokens: int(
+      f.get("max-tokens") ?? env.CONTAINER_AGENT_MAX_TOKENS,
+      levelDefaults.maxTokens,
+      "max tokens",
+    ),
+    requestTimeoutMs: int(
+      env.CONTAINER_AGENT_REQUEST_TIMEOUT_MS,
+      levelDefaults.requestTimeoutMs,
+      "request timeout",
+    ),
     logLevel: parseLevel(f.get("log-level") ?? env.CONTAINER_AGENT_LOG_LEVEL),
     settings: {
       ...DEFAULT_SETTINGS,
@@ -128,7 +155,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, argv: readonly string[]): Age
       ),
       noDeadlineMs: int(
         env.CONTAINER_AGENT_NO_DEADLINE_MS,
-        DEFAULT_SETTINGS.noDeadlineMs,
+        levelDefaults.noDeadlineMs,
         "no-deadline think time",
       ),
       pollWaitMs: int(env.CONTAINER_AGENT_POLL_WAIT_MS, DEFAULT_SETTINGS.pollWaitMs, "poll wait"),

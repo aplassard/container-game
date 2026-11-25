@@ -11,13 +11,17 @@ import {
   DEFAULT_PORT,
   defaultDataDir,
   type GameFile,
+  gameReasoning,
   loadGame,
   MIN_AGENT_DEADLINE_MS,
   MIN_DEADLINE_MS,
   type Options,
   parseGameFile,
   parseOptions,
+  REASONING_DEADLINES,
+  REASONING_LEVELS,
   randomSeed,
+  reasoningWarnings,
   USAGE,
   UsageError,
   writeNewGame,
@@ -55,6 +59,7 @@ describe("parseOptions", () => {
       open: false,
       agentMarginMs: null,
       agentMaxRestarts: 10,
+      agentReasoning: "off",
     } satisfies Options);
   });
 
@@ -83,6 +88,8 @@ describe("parseOptions", () => {
       "300",
       "--agent-max-restarts",
       "0",
+      "--agent-reasoning",
+      "medium",
     ]);
     expect(o).toMatchObject({
       players: 5,
@@ -99,6 +106,7 @@ describe("parseOptions", () => {
       open: true,
       agentMarginMs: 300,
       agentMaxRestarts: 0,
+      agentReasoning: "medium",
     });
     expect(parseOptions(["--help"]).help).toBe(true);
     expect(parseOptions(["-h"]).help).toBe(true);
@@ -122,6 +130,10 @@ describe("parseOptions", () => {
     [["--resume", "d", "--seed", "1"], /--seed cannot be combined/],
     [["--resume", "d", "--bid-window-ms", "5000"], /--bid-window-ms cannot be combined/],
     [["--bid-window-ms", "999"], /--bid-window-ms/],
+    [["--agent-reasoning", "max"], /--agent-reasoning must be off, low, medium or high/],
+    [["--agent-reasoning", "HIGH"], /--agent-reasoning must be/],
+    [["--agent-reasoning"], /invalid arguments/],
+    [["--resume", "d", "--agent-reasoning", "high"], /--agent-reasoning cannot be combined/],
     [["--resume", ""], /--resume needs/],
     [["--data", ""], /--data needs/],
   ])("refuses %j", (argv, message) => {
@@ -167,10 +179,106 @@ describe("parseOptions", () => {
       "--human-deadline-ms",
       "--agent-margin-ms",
       "--agent-max-restarts",
+      "--agent-reasoning",
+      "off|low|medium|high",
       "OPENROUTER_API_KEY",
     ]) {
       expect(USAGE).toContain(flag);
     }
+  });
+});
+
+describe("--agent-reasoning", () => {
+  it("defaults the agent deadline per level, keeping an explicit one", () => {
+    expect(parseOptions(["--agent-reasoning", "off"]).agentDeadlineMs).toBe(
+      DEFAULT_AGENT_DEADLINE_MS,
+    );
+    for (const level of ["low", "medium", "high"] as const) {
+      const o = parseOptions(["--agent-reasoning", level]);
+      expect(o.agentReasoning).toBe(level);
+      expect(o.agentDeadlineMs).toBe(REASONING_DEADLINES[level].agentMs);
+      expect(o.bidWindowMs).toBeNull();
+      const explicit = parseOptions([
+        "--agent-reasoning",
+        level,
+        "--agent-deadline-ms",
+        "30000",
+        "--bid-window-ms",
+        "20000",
+      ]);
+      expect(explicit).toMatchObject({ agentDeadlineMs: 30_000, bidWindowMs: 20_000 });
+    }
+    expect(REASONING_DEADLINES.high).toEqual({ agentMs: 240_000, bidWindowMs: 180_000 });
+  });
+
+  it("is written to the game file with the level's bid window, and read back", () => {
+    for (const level of REASONING_LEVELS) {
+      const g = createGameFile(parseOptions(["--agent-reasoning", level]));
+      expect(g.agents).toEqual({ reasoning: level });
+      expect(g.deadlines.bidWindowMs).toBe(
+        level === "off" ? 60_000 : REASONING_DEADLINES[level].bidWindowMs,
+      );
+      expect(parseGameFile(JSON.stringify(g))).toEqual(g);
+      expect(gameReasoning(g)).toBe(level);
+      // The level's own defaults never warn.
+      expect(reasoningWarnings(g)).toEqual([]);
+    }
+    // Never a bid window longer than the agent deadline it would default from.
+    const short = createGameFile(
+      parseOptions(["--agent-reasoning", "high", "--agent-deadline-ms", "30000"]),
+    );
+    expect(short.deadlines).toMatchObject({ agentMs: 30_000, bidWindowMs: 30_000 });
+    // An explicit bid window is kept as given.
+    const given = createGameFile(
+      parseOptions(["--agent-reasoning", "high", "--bid-window-ms", "5000"]),
+    );
+    expect(given.deadlines).toMatchObject({ agentMs: 240_000, bidWindowMs: 5_000 });
+  });
+
+  it("is off for a game file written before it existed; a bad one is refused", () => {
+    const g = createGameFile(parseOptions(["--agent-reasoning", "high"]));
+    const { agents: _, ...old } = g;
+    expect(parseGameFile(JSON.stringify(old)).agents).toBeUndefined();
+    expect(gameReasoning(parseGameFile(JSON.stringify(old)))).toBe("off");
+    expect(reasoningWarnings(old)).toEqual([]);
+    expect(() => parseGameFile(JSON.stringify({ ...g, agents: { reasoning: "max" } }))).toThrow(
+      /agents\.reasoning/,
+    );
+    expect(() => parseGameFile(JSON.stringify({ ...g, agents: null }))).toThrow(/agents/);
+    expect(() => parseGameFile(JSON.stringify({ ...g, agents: {} }))).toThrow(/agents\.reasoning/);
+  });
+
+  it("warns about deadlines too short for the level, never with reasoning off", () => {
+    const at = (argv: string[]) => reasoningWarnings(createGameFile(parseOptions(argv)));
+    expect(at(["--agent-deadline-ms", "5000"])).toEqual([]);
+    const short = at(["--agent-reasoning", "high", "--agent-deadline-ms", "180000"]);
+    expect(short).toEqual([
+      "the agent deadline (180 s) is short for reasoning high; 240 s or more is recommended",
+    ]);
+    const both = at(["--agent-reasoning", "low", "--agent-deadline-ms", "60000"]);
+    expect(both).toEqual([
+      "the agent deadline (60 s) is short for reasoning low; 120 s or more is recommended",
+      "the bid window (60 s) is short for reasoning low; 90 s or more is recommended",
+    ]);
+    expect(at(["--agent-reasoning", "medium", "--bid-window-ms", "60000"])).toEqual([
+      "the bid window (60 s) is short for reasoning medium; 150 s or more is recommended",
+    ]);
+    // A game file without a bid window: the server's default, min(60 s, the agent deadline).
+    const g = createGameFile(parseOptions(["--agent-reasoning", "low"]));
+    expect(
+      reasoningWarnings({ ...g, deadlines: { agentMs: g.deadlines.agentMs, humanMs: null } }),
+    ).toEqual(["the bid window (60 s) is short for reasoning low; 90 s or more is recommended"]);
+  });
+
+  it("round-trips through the game file on disk for --resume", () => {
+    const dir = writeNewGame(
+      join(temp(), "g"),
+      createGameFile(parseOptions(["--agent-reasoning", "high"])),
+    );
+    writeFileSync(join(dir, "game.db"), "");
+    const { game } = loadGame(dir);
+    expect(gameReasoning(game)).toBe("high");
+    expect(game.deadlines).toEqual({ agentMs: 240_000, humanMs: null, bidWindowMs: 180_000 });
   });
 });
 
