@@ -38,6 +38,30 @@ export const MIN_DEADLINE_MS = 1_000;
 export const DEFAULT_AGENT_MAX_RESTARTS = 10;
 export const MAX_NAME_LENGTH = 32;
 
+/** The agents' reasoning levels (`--agent-reasoning`, CONTAINER_AGENT_REASONING); see packages/agent. */
+export const REASONING_LEVELS = ["off", "low", "medium", "high"] as const;
+export type ReasoningLevel = (typeof REASONING_LEVELS)[number];
+
+/**
+ * The deadlines each reasoning level wants: the defaults for a new game at that level, and below
+ * them the banner warns. With reasoning on, the agent's own request timeout is about the agent
+ * deadline less its 10 s margin (packages/agent/src/reasoning.ts). Measured on the default model at
+ * `high` with a 180 s deadline and a 150 s bid window: p50 23 s, p95 159 s, max 170 s per decision,
+ * and 7 of 177 decisions still fell back; `low` and `medium` are scaled from that, not measured.
+ * `off` has no recommendation beyond the usual defaults.
+ */
+export const REASONING_DEADLINES: Readonly<
+  Record<Exclude<ReasoningLevel, "off">, { agentMs: number; bidWindowMs: number }>
+> = {
+  low: { agentMs: 120_000, bidWindowMs: 90_000 },
+  medium: { agentMs: 180_000, bidWindowMs: 150_000 },
+  high: { agentMs: 240_000, bidWindowMs: 180_000 },
+};
+
+export function isReasoningLevel(value: unknown): value is ReasoningLevel {
+  return typeof value === "string" && (REASONING_LEVELS as readonly string[]).includes(value);
+}
+
 /** Fixed, port-themed names for the agent seats (seat 1 gets the first). */
 export const AGENT_NAMES: readonly string[] = [
   "Captain Crane",
@@ -74,6 +98,8 @@ export interface Options {
   agentMarginMs: number | null;
   /** Restarts an agent may use within a minute before the launcher gives up on it. */
   agentMaxRestarts: number;
+  /** The agents' reasoning level; stored in the game file. */
+  agentReasoning: ReasoningLevel;
 }
 
 export class UsageError extends Error {
@@ -100,17 +126,28 @@ link for you to open in your browser.
 
 Advanced:
   --seed <int>               deal a specific game (never printed)
-  --agent-deadline-ms <n>    time each computer player has per decision (default ${DEFAULT_AGENT_DEADLINE_MS})
+  --agent-deadline-ms <n>    time each computer player has per decision (default ${DEFAULT_AGENT_DEADLINE_MS};
+                             longer with --agent-reasoning)
   --human-deadline-ms <n>    give yourself a deadline too (default: none)
   --bid-window-ms <n>        how long each sealed round of a delivery auction stays open, for every
                              bidder, you included; it closes then, never earlier (default: the
-                             agent deadline, at most 60000)
+                             agent deadline, at most 60000; longer with --agent-reasoning)
   --agent-margin-ms <n>      how long before its deadline an agent falls back to the default move
                              (default: the agent's own, scaled down for short deadlines)
   --agent-max-restarts <n>   crashes per minute after which an agent is left down (default ${DEFAULT_AGENT_MAX_RESTARTS})
+  --agent-reasoning <off|low|medium|high>
+                             let the computer players' model reason before it moves (default off).
+                             Slower and dearer: about 25 times the cost per decision at high, and
+                             tens of seconds per move. Unless given, the agent deadline and the bid
+                             window then default to ${seconds(REASONING_DEADLINES.low.agentMs)}/${seconds(REASONING_DEADLINES.low.bidWindowMs)} (low), ${seconds(REASONING_DEADLINES.medium.agentMs)}/${seconds(REASONING_DEADLINES.medium.bidWindowMs)} (medium) or
+                             ${seconds(REASONING_DEADLINES.high.agentMs)}/${seconds(REASONING_DEADLINES.high.bidWindowMs)} (high)
 
 Environment: OPENROUTER_API_KEY (the computer players' model key; never printed or logged).
 Stop with Ctrl-C; the game can be resumed with --resume.`;
+
+function seconds(ms: number): string {
+  return `${ms / 1000} s`;
+}
 
 function int(value: string, flag: string, min: number, max = Number.MAX_SAFE_INTEGER): number {
   if (!/^\d+$/.test(value)) throw new UsageError(`${flag} must be a whole number`);
@@ -145,6 +182,7 @@ export function parseOptions(argv: readonly string[]): Options {
         open: { type: "boolean" },
         "agent-margin-ms": { type: "string" },
         "agent-max-restarts": { type: "string" },
+        "agent-reasoning": { type: "string" },
       },
     }));
   } catch (error) {
@@ -171,6 +209,7 @@ export function parseOptions(argv: readonly string[]): Options {
       "bid-window-ms",
       "data",
       "human-name",
+      "agent-reasoning",
     ]) {
       if (values[k] !== undefined) {
         throw new UsageError(`--${k} cannot be combined with --resume: the game already has one`);
@@ -193,9 +232,15 @@ export function parseOptions(argv: readonly string[]): Options {
   if (AGENT_NAMES.includes(humanName)) {
     throw new UsageError("--human-name is already one of the computer players' names");
   }
+  const agentReasoning = str("agent-reasoning") ?? "off";
+  if (!isReasoningLevel(agentReasoning)) {
+    throw new UsageError("--agent-reasoning must be off, low, medium or high");
+  }
   const agentDeadlineMs = str("agent-deadline-ms")
     ? int(str("agent-deadline-ms") ?? "", "--agent-deadline-ms", MIN_AGENT_DEADLINE_MS)
-    : DEFAULT_AGENT_DEADLINE_MS;
+    : agentReasoning === "off"
+      ? DEFAULT_AGENT_DEADLINE_MS
+      : REASONING_DEADLINES[agentReasoning].agentMs;
   const humanRaw = str("human-deadline-ms");
   const windowRaw = str("bid-window-ms");
   const marginRaw = str("agent-margin-ms");
@@ -223,6 +268,7 @@ export function parseOptions(argv: readonly string[]): Options {
       str("agent-max-restarts") === undefined
         ? DEFAULT_AGENT_MAX_RESTARTS
         : int(str("agent-max-restarts") ?? "", "--agent-max-restarts", 0, 1_000_000),
+    agentReasoning,
   };
 }
 
@@ -261,11 +307,53 @@ export interface GameFile {
   seats: SeatEntry[];
   /** `bidWindowMs` is missing in game files written before it existed: then the default. */
   deadlines: { agentMs: number; humanMs: number | null; bidWindowMs?: number };
+  /**
+   * The launcher's settings for the agent processes, kept for --resume (the server ignores them).
+   * Missing in game files written before it existed: reasoning off.
+   */
+  agents?: { reasoning: ReasoningLevel };
 }
 
 /** The bid window when none is given: min(60 s, the agent deadline), as the server's default. */
 export function defaultBidWindowMs(agentMs: number): number {
   return Math.min(60_000, agentMs);
+}
+
+/**
+ * The bid window a new game gets when none is given: the server's default with reasoning off, else
+ * the level's, never longer than the agent deadline.
+ */
+export function newGameBidWindowMs(agentMs: number, reasoning: ReasoningLevel): number {
+  if (reasoning === "off") return defaultBidWindowMs(agentMs);
+  return Math.min(REASONING_DEADLINES[reasoning].bidWindowMs, agentMs);
+}
+
+/** The game's agent reasoning level (off for game files written before it existed). */
+export function gameReasoning(game: GameFile): ReasoningLevel {
+  return game.agents?.reasoning ?? "off";
+}
+
+/**
+ * Warnings for deadlines shorter than the game's reasoning level wants (none with reasoning off):
+ * the agents would fall back to a pass or a $0 bid more often, still paying for the reasoning.
+ */
+export function reasoningWarnings(game: GameFile): string[] {
+  const level = gameReasoning(game);
+  if (level === "off") return [];
+  const want = REASONING_DEADLINES[level];
+  const out: string[] = [];
+  if (game.deadlines.agentMs < want.agentMs) {
+    out.push(
+      `the agent deadline (${seconds(game.deadlines.agentMs)}) is short for reasoning ${level}; ${seconds(want.agentMs)} or more is recommended`,
+    );
+  }
+  const window = game.deadlines.bidWindowMs ?? defaultBidWindowMs(game.deadlines.agentMs);
+  if (window < want.bidWindowMs) {
+    out.push(
+      `the bid window (${seconds(window)}) is short for reasoning ${level}; ${seconds(want.bidWindowMs)} or more is recommended`,
+    );
+  }
+  return out;
 }
 
 /** The shortest time an agent gets for a decision: its deadline, or a sealed round's window. */
@@ -307,8 +395,10 @@ export function createGameFile(options: Options, random: RandomBytes = randomByt
     deadlines: {
       agentMs: options.agentDeadlineMs,
       humanMs: options.humanDeadlineMs,
-      bidWindowMs: options.bidWindowMs ?? defaultBidWindowMs(options.agentDeadlineMs),
+      bidWindowMs:
+        options.bidWindowMs ?? newGameBidWindowMs(options.agentDeadlineMs, options.agentReasoning),
     },
+    agents: { reasoning: options.agentReasoning },
   };
 }
 
@@ -392,6 +482,10 @@ export function parseGameFile(text: string): GameFile {
     (!Number.isSafeInteger(d.bidWindowMs) || d.bidWindowMs < MIN_DEADLINE_MS)
   ) {
     bad("deadlines.bidWindowMs");
+  }
+  if (g.agents !== undefined) {
+    if (typeof g.agents !== "object" || g.agents === null) bad("agents");
+    if (!isReasoningLevel(g.agents?.reasoning)) bad("agents.reasoning");
   }
   if (!Array.isArray(g.seats) || g.seats.length !== c.players) return bad("seats");
   const tokens = new Set<string>();

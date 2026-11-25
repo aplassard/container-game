@@ -5,6 +5,8 @@
 // plus the proxy and CA settings the network may need. Nothing else: not the game file, the
 // server's database, the seed, or another seat's token.
 
+import type { ReasoningLevel } from "./config.js";
+
 export type Env = Readonly<Record<string, string>>;
 
 /** What any Node child needs to run at all. */
@@ -46,6 +48,8 @@ export interface AgentSeatEnv {
   live: boolean;
   /** CONTAINER_AGENT_MARGIN_MS; null leaves the agent's default. */
   marginMs: number | null;
+  /** CONTAINER_AGENT_REASONING; "off" (the agent's default) is not passed. */
+  reasoning: ReasoningLevel;
 }
 
 /** Hosts an agent must always reach directly: the game server is local, and its token never
@@ -73,6 +77,7 @@ export function agentEnv(parent: NodeJS.ProcessEnv, seat: AgentSeatEnv): Env {
     CONTAINER_AGENT_NAME: seat.name,
   };
   if (seat.marginMs !== null) env.CONTAINER_AGENT_MARGIN_MS = String(seat.marginMs);
+  if (seat.reasoning !== "off") env.CONTAINER_AGENT_REASONING = seat.reasoning;
   if (seat.live) {
     const key = parent.OPENROUTER_API_KEY;
     if (!key) throw new Error("OPENROUTER_API_KEY is not set");
