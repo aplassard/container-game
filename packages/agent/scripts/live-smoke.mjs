@@ -9,8 +9,9 @@
 //     [--reasoning off|low|medium|high] [--deadline-ms n] [--bid-window-ms n]
 //
 // With --reasoning, the output limit and request timeout are the level's defaults (as the agent
-// process uses), and the stub's deadline and bid window default to the level's thinking time plus
-// the agent's 10 s margin.
+// process uses), and the stub's deadline and bid window default to the ones the launcher gives a
+// new game at that level (RECOMMENDED_DEADLINES). With reasoning off they stay the stub's own: a
+// 90 s deadline and a 500 ms bid window, so sealed bids fall back at once and the run stays fast.
 //
 // It stops before the estimated spend passes --budget (USD). It never prints the key.
 
@@ -27,6 +28,7 @@ import {
   DEFAULT_SETTINGS,
   isReasoningLevel,
   REASONING_DEFAULTS,
+  RECOMMENDED_DEADLINES,
   systemPrompt,
 } from "../dist/index.js";
 import { autoplayer, StubServer } from "../dist/testing/index.js";
@@ -47,10 +49,12 @@ if (!isReasoningLevel(reasoning)) {
   process.exit(2);
 }
 const level = REASONING_DEFAULTS[reasoning];
-const deadlineMs = Number(
-  arg("deadline-ms", String(reasoning === "off" ? 90_000 : level.requestTimeoutMs + 10_000)),
+const recommended = reasoning === "off" ? undefined : RECOMMENDED_DEADLINES[reasoning];
+const deadlineMs = Number(arg("deadline-ms", String(recommended?.agentMs ?? 90_000)));
+const bidWindowRaw = arg(
+  "bid-window-ms",
+  recommended === undefined ? undefined : String(Math.min(recommended.bidWindowMs, deadlineMs)),
 );
-const bidWindowRaw = arg("bid-window-ms", reasoning === "off" ? undefined : String(deadlineMs));
 const AGENT = 1;
 
 if (!process.env.OPENROUTER_API_KEY) {

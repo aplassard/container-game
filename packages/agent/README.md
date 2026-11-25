@@ -24,7 +24,7 @@ node packages/agent/dist/main.js [--faux] [--model <id>] [--base-url <url>] [--a
 | `CONTAINER_AGENT_BASE_URL` | Model API base URL; default `https://openrouter.ai/api/v1`. Any other URL needs `--allow-custom-base-url` (`CONTAINER_AGENT_ALLOW_CUSTOM_BASE_URL=1`) and uses `CONTAINER_AGENT_CUSTOM_API_KEY`, never the OpenRouter key, and none of OpenRouter's own request fields. Meant for local mocks. |
 | `CONTAINER_AGENT_REASONING` | `off` (default), `low`, `medium` or `high`; same as `--reasoning`. See below. |
 | `CONTAINER_AGENT_MAX_TOKENS` | The output limit per request, reasoning tokens included; same as `--max-tokens`. Default: the reasoning level's. |
-| `CONTAINER_AGENT_REQUEST_TIMEOUT_MS` | One model request's timeout. Default: the reasoning level's. |
+| `CONTAINER_AGENT_REQUEST_TIMEOUT_MS` | How long one model request may wait for its response to start (not a cap on the streamed reply; see below). Default: the reasoning level's. |
 | `CONTAINER_AGENT_MARGIN_MS` | Submit the decision's default this long before its deadline (default 10000). |
 | `CONTAINER_AGENT_LOG_LEVEL` | `debug`, `info` (default), `warn`, `error`. Logs are JSON lines on stderr. |
 
@@ -36,7 +36,7 @@ matter.
 
 `--reasoning` (`CONTAINER_AGENT_REASONING`) sets OpenRouter's reasoning for every request:
 
-| Level | Request field | Output limit | Request timeout |
+| Level | Request field | Output limit | Request timeout (response start) |
 |---|---|---|---|
 | `off` (default) | `reasoning: { enabled: false }` | 256 | 30 s |
 | `low` | `reasoning: { effort: "low" }` | 8000 | 110 s |
@@ -46,17 +46,28 @@ matter.
 `off` is exactly the request the agent always sent: the default model reasons unless told not to.
 The reasoning tokens count toward the output limit, and a reply that runs out of it mid-reasoning
 has no move in it (the attempt is lost, and paid for), hence the larger limits; the limit is a cap,
-not a cost. The request timeout is about the thinking time the launcher's recommended deadline for
-the level leaves (its agent deadline less the 10 s margin); the agent's own fallback before the
-deadline bounds every decision anyway. `--max-tokens` / `CONTAINER_AGENT_MAX_TOKENS` and
+not a cost.
+
+The request timeout does not bound a reply as it streams. pi-ai hands it to the openai SDK
+(7.19.0) as `timeout`, which for a streamed request only covers the wait for the response headers:
+the timer is cleared once they arrive. So a long reasoning stream is ended only by the agent's own
+fallback before the decision's deadline (it stops waiting, posts the default and aborts the run),
+or by `noDeadlineMs` for a decision without one; with the launcher's games that bound is the
+agent deadline less the 10 s margin. The per-level timeouts (that same thinking time) are only
+generous waits for a slow start. There is deliberately no separate per-request cap: it would
+have to wrap the provider's fetch, would end in Pi Durable's provider-error path (one retry), and
+at the recommended deadlines a cut-off request's retry could not finish before the fallback anyway.
+`--max-tokens` / `CONTAINER_AGENT_MAX_TOKENS` and
 `CONTAINER_AGENT_REQUEST_TIMEOUT_MS` still win (a limit under 2048 with reasoning on is logged as a
 warning). `CONTAINER_AGENT_NO_DEADLINE_MS`, the thinking time for a decision without a deadline
-(which the launcher's games never have), defaults to the level's request timeout instead of 60 s.
+(which the launcher's games never have), defaults to the level's thinking time (as in the table)
+instead of 60 s.
 The safety margin does not change with the level: it covers posting the fallback, not thinking.
 
 Measured on the default model at `high` (16000-token limit): about 6.3k output tokens and $0.0036
-per decision against $0.00015 with reasoning off, p50 23-28 s and p95 159 s per decision; in a
-short game with a 180 s deadline, 7 of 177 decisions still fell back. A 3-decision live smoke run
+per decision against $0.00015 with reasoning off; in a short game with a 180 s deadline, p50 23 s
+(28 s in an earlier 5-decision smoke run), p95 159 s per decision, and 7 of 177 decisions still fell
+back. A 3-decision live smoke run
 at `low` (too small a sample to generalize from) used about 1.8k output tokens and $0.0012 per
 decision, all 3 legal on the first try, slowest 27 s. The launcher's `--agent-reasoning` passes the
 level and picks deadlines to match (see the top-level README).
@@ -74,7 +85,7 @@ not to be, so that pi-ai's request for `off` is unchanged). The usage line count
 `output` is OpenRouter's `completion_tokens`, which includes it, `reasoning` is its
 `reasoning_tokens`, and `cost` is OpenRouter's billed cost when the response carries one, else the
 output priced at the model's output rate. A request that is cut off (the decision's fallback, a
-request timeout) has no usage in its stream, so its tokens are not in the log, though the provider
+request that never started in time) has no usage in its stream, so its tokens are not in the log, though the provider
 may still bill them: with reasoning on, check OpenRouter's own figures. The reasoning text is
 stored with the decision's conversation, so the agent's file grows faster: by roughly the reasoning's
 text on top of the figures below (an estimate: some 25 KB per decision at `high`).
@@ -116,5 +127,6 @@ One seat is played by the real model against an engine-backed stub server; it pr
 legal-on-first-try rate, fallback rate, latency, tokens (reasoning included) and cost, and stops at
 the budget (checked between decisions, so a slow reasoning decision can go a little past it).
 `--reasoning <level>` uses that level's output limit and request timeout, and gives the stub the
-level's thinking time plus the 10 s margin as its deadline and bid window (`--deadline-ms`,
-`--bid-window-ms` to change them).
+deadline and bid window the launcher gives a new game at that level (`--deadline-ms`,
+`--bid-window-ms` to change them). With reasoning off the stub keeps its own 90 s deadline and
+500 ms bid window, so sealed bids fall back at once and the run stays quick.
