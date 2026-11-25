@@ -77,7 +77,8 @@ export function loadConfig(env: NodeJS.ProcessEnv, argv: readonly string[]): Age
   const baseUrl = f.get("base-url") ?? env.CONTAINER_AGENT_BASE_URL ?? DEFAULT_BASE_URL;
   const allowCustom =
     f.get("allow-custom-base-url") === "true" || env.CONTAINER_AGENT_ALLOW_CUSTOM_BASE_URL === "1";
-  const reasoning = f.get("reasoning") || env.CONTAINER_AGENT_REASONING || "off";
+  // `--reasoning=` or an empty CONTAINER_AGENT_REASONING is refused, not taken for "off".
+  const reasoning = f.get("reasoning") ?? env.CONTAINER_AGENT_REASONING ?? "off";
   if (!isReasoningLevel(reasoning)) {
     throw new ConfigError(
       "--reasoning (CONTAINER_AGENT_REASONING) must be off, low, medium or high",

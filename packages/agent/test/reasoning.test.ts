@@ -43,7 +43,7 @@ describe("reasoning config", () => {
     });
     const both = loadConfig({ ...env, CONTAINER_AGENT_REASONING: "low" }, ["--reasoning=medium"]);
     expect(both.reasoning).toBe("medium");
-    expect(loadConfig({ ...env, CONTAINER_AGENT_REASONING: "" }, []).reasoning).toBe("off");
+    expect(loadConfig({ ...env, CONTAINER_AGENT_REASONING: "off" }, []).reasoning).toBe("off");
   });
 
   it("keeps explicit limits over the level's defaults", () => {
@@ -62,6 +62,12 @@ describe("reasoning config", () => {
     expect(viaEnv).toMatchObject({ reasoning: "high", maxTokens: 3000, requestTimeoutMs: 45_000 });
     expect(viaEnv.settings.noDeadlineMs).toBe(5000);
     expect(loadConfig(env, ["--max-tokens", "512"]).maxTokens).toBe(512);
+  });
+
+  it("refuses an empty level rather than taking it for off", () => {
+    expect(() => loadConfig(env, ["--reasoning="])).toThrow(/must be off, low, medium or high/);
+    expect(() => loadConfig(env, ["--reasoning"])).toThrow(/must be off, low, medium or high/);
+    expect(() => loadConfig({ ...env, CONTAINER_AGENT_REASONING: "" }, [])).toThrow(ConfigError);
   });
 
   it.each([["max"], ["HIGH"], ["true"], ["none"]])("refuses the level %j", (value) => {
@@ -123,7 +129,7 @@ interface Captured {
 }
 
 /** An OpenRouter-style SSE reply: reasoning deltas first, then the `choose` call, then usage. */
-function sse(reasoning: boolean, usage: Record<string, unknown>): string {
+function sse(reasoning: boolean, usage: Record<string, unknown>, option = "pick-me"): string {
   const base = { id: "gen-1", object: "chat.completion.chunk", created: 1, model: "m" };
   const chunks: unknown[] = [];
   if (reasoning) {
@@ -155,9 +161,9 @@ function sse(reasoning: boolean, usage: Record<string, unknown>): string {
           tool_calls: [
             {
               index: 0,
-              id: "call_1",
+              id: `call_${option}`,
               type: "function",
-              function: { name: "choose", arguments: JSON.stringify({ option: "pick-me" }) },
+              function: { name: "choose", arguments: JSON.stringify({ option }) },
             },
           ],
         },
@@ -176,20 +182,19 @@ afterEach(async () => {
   cleanup = [];
 });
 
-async function oneDecision(
-  reasoning: ReasoningLevel,
-  usage: Record<string, unknown>,
-): Promise<{
-  captured: Captured[];
-  chosen: unknown[];
-  totals: Awaited<ReturnType<Brain["usage"]>>;
-}> {
+function useFakeKey(): void {
   const saved = process.env.OPENROUTER_API_KEY;
   process.env.OPENROUTER_API_KEY = FAKE_KEY;
   cleanup.push(() => {
     if (saved === undefined) delete process.env.OPENROUTER_API_KEY;
     else process.env.OPENROUTER_API_KEY = saved;
   });
+}
+
+/** Stubs `fetch` for the OpenRouter host only; `reply` answers the n-th request (from 1). */
+function stubOpenRouter(
+  reply: (n: number, init: RequestInit | undefined) => Response | Promise<Response>,
+): Captured[] {
   const captured: Captured[] = [];
   const realFetch = globalThis.fetch;
   vi.stubGlobal("fetch", async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
@@ -201,35 +206,54 @@ async function oneDecision(
       auth: headers.get("authorization") ?? "",
       body: JSON.parse(String(init?.body)) as Record<string, unknown>,
     });
-    return new Response(sse(reasoning !== "off", usage), {
-      status: 200,
-      headers: { "content-type": "text/event-stream" },
-    });
+    return reply(captured.length, init);
   });
   cleanup.push(() => {
     vi.unstubAllGlobals();
   });
+  return captured;
+}
 
-  const chosen: unknown[] = [];
-  const defaults = REASONING_DEFAULTS[reasoning];
-  const brain = await Brain.open({
-    dbPath: join(tempDir(), "a.sqlite"),
+const streamed = (body: string): Response =>
+  new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
+
+function openBrain(
+  dbPath: string,
+  reasoning: ReasoningLevel,
+  onChoose: (decision: number, option: unknown) => { text: string; terminate: boolean },
+): Promise<Brain> {
+  return Brain.open({
+    dbPath,
     log: silentLogger,
     maxTurns: 3,
     system: () => "rules",
-    onChoose: async (decision, option) => {
-      chosen.push({ decision, option });
-      return { text: "Accepted. Your move is done.", terminate: true };
-    },
+    onChoose: async (decision, option) => onChoose(decision, option),
     model: {
       kind: "openrouter",
       modelId: "some/model",
       baseUrl: "https://openrouter.ai/api/v1",
       reasoning,
-      maxTokens: defaults.maxTokens,
+      maxTokens: REASONING_DEFAULTS[reasoning].maxTokens,
       prices: PRICES,
       requestTimeoutMs: 10_000,
     },
+  });
+}
+
+async function oneDecision(
+  reasoning: ReasoningLevel,
+  usage: Record<string, unknown>,
+): Promise<{
+  captured: Captured[];
+  chosen: unknown[];
+  totals: Awaited<ReturnType<Brain["usage"]>>;
+}> {
+  useFakeKey();
+  const captured = stubOpenRouter(() => streamed(sse(reasoning !== "off", usage)));
+  const chosen: unknown[] = [];
+  const brain = await openBrain(join(tempDir(), "a.sqlite"), reasoning, (decision, option) => {
+    chosen.push({ decision, option });
+    return { text: "Accepted. Your move is done.", terminate: true };
   });
   cleanup.push(() => brain.close());
   brain.resume();
@@ -314,4 +338,81 @@ describe("OpenRouter on the wire (fetch stubbed)", () => {
       }),
     ).rejects.toThrow(/only supported on OpenRouter/);
   });
+});
+
+describe("a second tool round (fetch stubbed)", () => {
+  it("sends the first round's reasoning and call back, also after the store is closed and reopened", async () => {
+    useFakeKey();
+    const usage = { prompt_tokens: 100, completion_tokens: 50, total_tokens: 150 };
+    let hung = false;
+    const captured = stubOpenRouter((n, init) => {
+      if (n === 1) return streamed(sse(true, usage, "bad"));
+      if (n === 2) {
+        // The second round is in flight when the process "stops": it never answers.
+        hung = true;
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () =>
+            reject(new DOMException("aborted", "AbortError")),
+          );
+        });
+      }
+      return streamed(sse(true, usage, "pick-me"));
+    });
+    const chosen: unknown[] = [];
+    const onChoose = (_decision: number, option: unknown) => {
+      chosen.push(option);
+      return option === "bad"
+        ? { text: "Not accepted: bad is not an option. Call choose again.", terminate: false }
+        : { text: "Accepted. Your move is done.", terminate: true };
+    };
+    const dbPath = join(tempDir(), "a.sqlite");
+    const content = "Decision #7. Options: pick-me";
+
+    const first = await openBrain(dbPath, "high", onChoose);
+    first.resume();
+    const pending = first
+      .ask(7, 1, content, 15_000, new AbortController().signal)
+      .catch((error: unknown) => error);
+    for (let i = 0; i < 250 && !hung; i++) await new Promise((r) => setTimeout(r, 20));
+    expect(hung).toBe(true);
+    await first.close();
+    await pending;
+
+    // Reopened on the same file: the run resumes with a fresh second-round request.
+    const second = await openBrain(dbPath, "high", onChoose);
+    cleanup.push(() => second.close());
+    second.resume();
+    const outcome = await second.ask(7, 1, content, 15_000, new AbortController().signal);
+    expect(outcome).toEqual({ status: "done" });
+    expect(chosen).toEqual(["bad", "pick-me"]);
+    expect(captured).toHaveLength(3);
+
+    // Both second-round requests (the cut one and the one after the reopen) carry the first
+    // round's assistant turn: its tool call and its reasoning, as reasoning_details.
+    for (const { body } of captured.slice(1)) {
+      expect(body.reasoning).toEqual({ effort: "high" });
+      const messages = body.messages as Record<string, unknown>[];
+      const assistant = messages.filter((m) => m.role === "assistant");
+      expect(assistant).toHaveLength(1);
+      expect(assistant[0]?.tool_calls).toEqual([
+        {
+          id: "call_bad",
+          type: "function",
+          function: { name: "choose", arguments: JSON.stringify({ option: "bad" }) },
+        },
+      ]);
+      expect(assistant[0]?.reasoning_details).toEqual([
+        {
+          type: "reasoning.text",
+          text: "Weighing the options. The first one is fine.",
+          format: "unknown",
+        },
+      ]);
+      const tool = messages.find((m) => m.role === "tool");
+      expect(JSON.stringify(tool?.content)).toContain("Not accepted");
+    }
+    // The first request had no assistant turn yet.
+    const firstMessages = captured[0]?.body.messages as Record<string, unknown>[];
+    expect(firstMessages.some((m) => m.role === "assistant")).toBe(false);
+  }, 30_000);
 });
