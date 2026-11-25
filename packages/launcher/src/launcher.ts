@@ -152,6 +152,22 @@ export function endNote(reason: string | undefined): string {
   return "";
 }
 
+/**
+ * The banner's warnings about deadlines too short for the game's reasoning level, only when the
+ * language model plays (`live`): the scripted stand-ins answer at once whatever the level.
+ */
+export function reasoningNotes(game: GameFile, live: boolean): string[] {
+  const warnings = live ? reasoningWarnings(game) : [];
+  if (warnings.length === 0) return [];
+  return [
+    ...warnings.map((w) => `  !! Note: ${w}.`),
+    "  !! The agents will fall back to a pass or a $0 bid more often, still paying for the",
+    "  !! reasoning. A game keeps its deadlines: start a new one with a longer",
+    "  !! --agent-deadline-ms / --bid-window-ms, or leave them out for the level's defaults.",
+    "",
+  ];
+}
+
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
 function openBrowser(url: string): void {
@@ -421,17 +437,7 @@ async function play(
       "",
     );
   }
-  // Only for the model: the scripted stand-ins answer at once whatever the level.
-  const warnings = live ? reasoningWarnings(game) : [];
-  if (warnings.length > 0) {
-    for (const w of warnings) lines.push(`  !! Note: ${w}.`);
-    lines.push(
-      "  !! The agents will fall back to a pass or a $0 bid more often, still paying for the",
-      "  !! reasoning. A game keeps its deadlines: start a new one with a longer",
-      "  !! --agent-deadline-ms / --bid-window-ms, or leave them out for the level's defaults.",
-      "",
-    );
-  }
+  lines.push(...reasoningNotes(game, live));
   for (const line of lines) io.out(line);
   if (options.open) openBrowser(url);
 

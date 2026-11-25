@@ -44,8 +44,10 @@ export type ReasoningLevel = (typeof REASONING_LEVELS)[number];
 
 /**
  * The deadlines each reasoning level wants: the defaults for a new game at that level, and below
- * them the banner warns. With reasoning on, the agent's own request timeout is about the agent
- * deadline less its 10 s margin (packages/agent/src/reasoning.ts). Measured on the default model at
+ * them the banner warns (when the model plays). Keep in step with packages/agent/src/reasoning.ts:
+ * RECOMMENDED_DEADLINES there is the same table, and each level's REASONING_DEFAULTS thinking time
+ * is its agent deadline less the agent's 10 s margin; test/config.test.ts checks both, as this
+ * package does not depend on the agent at run time. Measured on the default model at
  * `high` with a 180 s deadline and a 150 s bid window: p50 23 s, p95 159 s, max 170 s per decision,
  * and 7 of 177 decisions still fell back; `low` and `medium` are scaled from that, not measured.
  * `off` has no recommendation beyond the usual defaults.
