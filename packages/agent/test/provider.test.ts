@@ -136,6 +136,7 @@ describe("a custom endpoint", () => {
         kind: "openrouter",
         modelId: "some/model",
         baseUrl,
+        reasoning: "off",
         maxTokens: 256,
         prices: { input: 0, output: 0, cacheRead: 0 },
         requestTimeoutMs: 10_000,

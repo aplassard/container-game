@@ -45,6 +45,7 @@ import {
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { obj, opt, str, unknown } from "@earendil-works/pi-schema";
 import type { Logger } from "./log.js";
+import type { ReasoningLevel } from "./reasoning.js";
 
 export const OPENROUTER_PROVIDER = "openrouter";
 /** A non-OpenRouter OpenAI-compatible endpoint (only with --allow-custom-base-url, e.g. a mock). */
@@ -70,6 +71,12 @@ export type ModelConfig =
        * request fields.
        */
       baseUrl: string;
+      /**
+       * OpenRouter's reasoning effort (`off`: none). Only `off` on another endpoint, which gets
+       * none of OpenRouter's request fields (the config refuses anything else there).
+       */
+      reasoning: ReasoningLevel;
+      /** The output limit, reasoning tokens included. */
       maxTokens: number;
       prices: ModelPrices;
       requestTimeoutMs: number;
@@ -124,7 +131,10 @@ export type RunOutcome =
 
 export interface UsageTotals {
   input: number;
+  /** Output tokens, reasoning tokens included (OpenRouter's `completion_tokens`). */
   output: number;
+  /** The part of `output` that was reasoning, as the provider reported it. */
+  reasoning: number;
   cacheRead: number;
   cost: number;
 }
@@ -205,6 +215,10 @@ function remoteModels(config: Extract<ModelConfig, { kind: "openrouter" }>): {
   provider: string;
 } {
   const openRouter = isOpenRouter(config.baseUrl);
+  if (!openRouter && config.reasoning !== "off") {
+    // loadConfig refuses this; a direct caller gets the same answer rather than a silent "off".
+    throw new Error("reasoning levels other than off are only supported on OpenRouter");
+  }
   const id = openRouter ? OPENROUTER_PROVIDER : CUSTOM_PROVIDER;
   const provider = createProvider({
     id,
@@ -240,6 +254,34 @@ function remoteModels(config: Extract<ModelConfig, { kind: "openrouter" }>): {
   const models = createModels();
   models.setProvider(provider);
   return { models, provider: id };
+}
+
+/**
+ * The request body as sent: pi-ai's, plus the one tool forced (standard OpenAI fields) and, on
+ * OpenRouter only, the reasoning setting. `off` is `reasoning: { enabled: false }`: the default
+ * model reasons unless told not to, which cost 0.4-1.3k hidden tokens and seconds per answer.
+ * Another level is `reasoning: { effort }`. The output limit is pi-ai's (the model's maxTokens).
+ *
+ * The level goes in here rather than through pi-ai's own thinking levels (a model with
+ * `reasoning: true`) so that `off` sends exactly what it always did: pi-ai changes other fields for
+ * a reasoning model. Its response parsing does not depend on that flag: reasoning deltas become
+ * thinking blocks, the tool call is parsed as usual, and `completion_tokens` (reasoning included)
+ * is what is counted and priced.
+ */
+export function providerPayload(
+  payload: unknown,
+  provider: string,
+  reasoning: ReasoningLevel,
+): Record<string, unknown> | undefined {
+  if (typeof payload !== "object" || payload === null) return undefined;
+  return {
+    ...(payload as Record<string, unknown>),
+    ...(provider === OPENROUTER_PROVIDER
+      ? { reasoning: reasoning === "off" ? { enabled: false } : { effort: reasoning } }
+      : {}),
+    tool_choice: { type: "function", function: { name: "choose" } },
+    parallel_tool_calls: false,
+  };
 }
 
 export class Brain {
@@ -294,23 +336,14 @@ export class Brain {
         tools: [choose],
         hooks: [
           hook(GenerationTask, {
-            // Small, fast answers: the one tool forced (standard OpenAI fields) and, on OpenRouter
-            // only, reasoning off: this model reasons by default there, which cost 0.4-1.3k hidden
-            // tokens and seconds per answer. The output limit is pi-ai's (model maxTokens).
             beforeProviderRequest: (request) => {
-              if (model.provider === FAUX_PROVIDER) return undefined;
-              const payload = request.payload;
-              if (typeof payload !== "object" || payload === null) return undefined;
-              return {
-                payload: {
-                  ...payload,
-                  ...(model.provider === OPENROUTER_PROVIDER
-                    ? { reasoning: { enabled: false } }
-                    : {}),
-                  tool_choice: { type: "function", function: { name: "choose" } },
-                  parallel_tool_calls: false,
-                },
-              };
+              if (options.model.kind === "faux") return undefined;
+              const payload = providerPayload(
+                request.payload,
+                model.provider,
+                options.model.reasoning,
+              );
+              return payload === undefined ? undefined : { payload };
             },
           }),
         ],
@@ -421,10 +454,11 @@ export class Brain {
 
   async usage(): Promise<UsageTotals> {
     const usage = await this.harness.usage(BACKGROUND_CONTEXT);
-    const totals: UsageTotals = { input: 0, output: 0, cacheRead: 0, cost: 0 };
+    const totals: UsageTotals = { input: 0, output: 0, reasoning: 0, cacheRead: 0, cost: 0 };
     for (const u of Object.values(usage.models)) {
       totals.input += u.input;
       totals.output += u.output;
+      totals.reasoning += u.reasoning ?? 0;
       totals.cacheRead += u.cacheRead;
       totals.cost += u.cost.total;
     }
