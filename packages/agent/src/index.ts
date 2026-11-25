@@ -31,6 +31,7 @@ export {
   isReasoningLevel,
   REASONING_DEFAULTS,
   REASONING_LEVELS,
+  RECOMMENDED_DEADLINES,
   type ReasoningDefaults,
   type ReasoningLevel,
 } from "./reasoning.js";
