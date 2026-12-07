@@ -16,10 +16,13 @@ export {
 export {
   Brain,
   type BrainOptions,
+  CUSTOM_PROVIDER,
   type FauxReply,
   type FauxResponder,
   type FauxTurn,
+  isOpenRouter,
   type ModelConfig,
+  OPENROUTER_PROVIDER,
   providerPayload,
 } from "./durable.js";
 export { decisionIdOf, scriptedResponder } from "./faux.js";

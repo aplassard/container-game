@@ -1,3 +1,4 @@
+export { type PreflightResult, preflight, preflightAll } from "./preflight.js";
 export { markdownReport } from "./report.js";
 export {
   type GameResult,

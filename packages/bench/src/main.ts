@@ -11,6 +11,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
+import { preflightAll } from "./preflight.js";
 import type { GameResult } from "./run-game.js";
 import { loadResults, runSuite, writeReport } from "./run-suite.js";
 import { parseSuite, type Suite, SuiteError, schedule } from "./suite.js";
@@ -26,6 +27,7 @@ Options for run:
   --log-level <level>  agent logs in <out>/logs: debug, info (default), warn, error
   --keep-dbs           keep each agent's SQLite file (its conversations with the model)
   --dry-run            print the schedule and the timing, play nothing
+  --skip-preflight     do not send each model one test request before the games
 
 Model contestants need OPENROUTER_API_KEY (or, for a custom baseUrl,
 CONTAINER_AGENT_CUSTOM_API_KEY). Neither is ever printed or logged.`;
@@ -99,6 +101,7 @@ async function main(argv: string[]): Promise<number> {
       "log-level": { type: "string" },
       "keep-dbs": { type: "boolean" },
       "dry-run": { type: "boolean" },
+      "skip-preflight": { type: "boolean" },
       help: { type: "boolean", short: "h" },
     },
   });
@@ -132,6 +135,20 @@ async function main(argv: string[]): Promise<number> {
   console.log(describe(suite));
   if (values["dry-run"]) return 0;
   checkKeys(suite);
+  if (!values["skip-preflight"]) {
+    // One tiny request per model that plays: a refused model fails here, not as a game of
+    // fallbacks.
+    const seated = new Set(suite.tables.flat());
+    const checks = await preflightAll(suite.contestants.filter((c) => seated.has(c.id)));
+    for (const r of checks) {
+      console.log(`preflight ${r.ok ? "ok  " : "FAIL"} ${r.id}: ${r.detail} (${r.ms} ms)`);
+    }
+    if (checks.some((r) => !r.ok)) {
+      throw new UsageError(
+        "a model failed its preflight request; fix the suite (model id, reasoning, maxTokens) or pass --skip-preflight",
+      );
+    }
+  }
 
   const previous = loadResults(join(outDir, "games.jsonl")).filter((g) => g.status === "finished");
   console.log(

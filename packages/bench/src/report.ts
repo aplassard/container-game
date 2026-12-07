@@ -36,6 +36,11 @@ export function markdownReport(s: Summary): string {
     );
   }
 
+  if (s.games.finished === 0) {
+    lines.push("No finished games yet: nothing to rank.", "");
+    return lines.join("\n");
+  }
+
   lines.push("## Leaderboard", "");
   lines.push("| # | Contestant | Kind | Games | Rating | Score | Margin | Win rate | Mean rank |");
   lines.push("|---|---|---|---|---|---|---|---|---|");
@@ -69,6 +74,16 @@ export function markdownReport(s: Summary): string {
       "Rates are of the decisions put to the model (a menu of one option is answered without it). Fallback: the agent posted the default (a pass, a $0 bid) because the model ran out of time or attempts. Missed (server): decisions the server resolved by its deadline. Cost: the provider's billed cost where reported, else priced from the suite.",
       "",
     );
+    // A model that never moved itself was not measured: its seat played the defaults.
+    for (const c of agents) {
+      const p = c.process;
+      if (p && p.modelRate < 0.5) {
+        lines.push(
+          `**Warning: ${c.id} resolved only ${pct(p.modelRate)} of its decisions itself.** Its score mostly measures the fallback defaults, not the model. Check its logs and the preflight (a refused request, a wrong model id, a reasoning setting the model does not accept, too small a maxTokens, or too short a deadline).`,
+          "",
+        );
+      }
+    }
   }
 
   const ids = s.contestants.map((c) => c.id).filter((id) => s.headToHead[id]);

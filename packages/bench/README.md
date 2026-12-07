@@ -116,9 +116,24 @@ report gives the measured cost per game.
 - A game takes minutes: the sealed bid rounds wait out their window.
 - `--concurrency` (default 2) runs games in parallel. Mind the provider's rate limits.
 
-Before a long run, check each model with a short one. Some models reason even when asked not to,
-and the 256-token output limit at `reasoning: "off"` can cut them off before the tool call. That
-shows as a high fallback rate: raise that contestant's `maxTokens`.
+## Preflight
+
+Before any game, `run` sends each seated model one tiny request in the agent's exact request
+shape: the forced `choose` tool, the output limit, and the reasoning field. It refuses to start if
+any model fails, and quotes the provider's message. Each check costs a fraction of a cent.
+`--skip-preflight` turns it off. It catches:
+
+- a wrong model id, or a refused key;
+- a model that cannot turn reasoning off. On OpenRouter, reasoning-native models such as
+  `openai/gpt-5-mini` and `google/gemini-3.8-flash` answer `HTTP 400: Reasoning is mandatory for
+  this endpoint and cannot be disabled.` to the agent's `reasoning: "off"`. Give them
+  `"reasoning": "low"` or higher;
+- a model that answers without calling the tool;
+- an output limit too small for the model's reasoning.
+
+A model can still fail partway through a game, for example on rate limits or slow replies. The
+report flags any contestant that resolved fewer than half of its decisions itself, because its
+score then measures the fallback defaults rather than the model.
 
 ## What this measures, and what it does not
 
