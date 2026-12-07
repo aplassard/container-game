@@ -64,7 +64,9 @@ for an existing directory, so results never mix.
 
 - A list of seatings, e.g. `[["a", "b", "bot", "bot"]]`.
 - `{ "gauntlet": "bot" }`: every other contestant alone against a full table of `bot`. Cheap, and
-  the opponents never change, so scores stay comparable between runs and contestants.
+  the opponents never change, so scores stay comparable between runs and contestants. Capable
+  models beat the scripted bot nearly every time, so win rate and rating saturate there. Compare
+  them on **margin** (the leaderboard breaks rating ties by it), or seat them together in a league.
 - `{ "roundRobin": true, "exclude": ["bot"] }`: every set of `players` distinct contestants.
 
 **Seeds and rotation.** A seed fixes the deal: the factories and every player's secret scoring
@@ -110,6 +112,22 @@ A short 4-player game has roughly 40-60 decisions per seat, with prompts of abou
 tokens and very short answers when reasoning is off. That is ~100k input tokens per model seat per
 game. Price a run from that and the models' rates, or run 1-2 seeds with `--budget` first: the
 report gives the measured cost per game.
+
+Measured on 2026-12-07: one short 4-player game per model, against 3 scripted bots, at the suite's
+default timing (90 s bid rounds, because two models reason at `low`).
+
+| Model | Reasoning | Decisions | p50 / p95 per decision | Tokens in / out per decision | Cost per game | Game took |
+|---|---|---|---|---|---|---|
+| deepseek/deepseek-v4.1-flash-1017 | off | 31 | 0.8 / 1.6 s | 1525 / 46 | $0.008 | 8 min |
+| openai/gpt-5-mini | low | 36 | 3.5 / 11 s | 1770 / 251 | $0.033 | 8 min |
+| google/gemini-3.8-flash | low | 41 | 2.9 / 9.5 s | 1801 / 291 | $0.100 | 13 min |
+| anthropic/claude-haiku-4.5 | off | 38 | 0.8 / 0.9 s | 2452 / 34 | $0.100 | 15 min |
+
+Every decision was legal and made by the model (no fallbacks). The benchmark's own cost figure
+($0.240) matched OpenRouter's account of the key ($0.235). On that basis, the full
+`gauntlet.json` (160 games, 40 per model) would cost about $10. It would take about 7 hours at
+`--concurrency 4`, because most of a game is spent waiting out the sealed bid rounds. Raise
+`--concurrency` if your rate limits allow.
 
 - `--budget` is checked before each game starts. Games already running still finish, so with
   `--concurrency n` a run can go past it by up to n games.

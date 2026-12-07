@@ -264,7 +264,11 @@ export function summarize(
       process,
     };
   });
-  contestants.sort((a, b) => b.rating.mean - a.rating.mean);
+  // Ties on rating (e.g. every model beat every bot of a gauntlet) are broken by the margin.
+  contestants.sort(
+    (a, b) =>
+      b.rating.mean - a.rating.mean || b.margin.mean - a.margin.mean || a.id.localeCompare(b.id),
+  );
 
   const headToHead: Summary["headToHead"] = {};
   for (const { a, b, aScore } of games.flatMap(pairsOf)) {
