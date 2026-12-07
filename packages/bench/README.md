@@ -1,7 +1,9 @@
 # @container/bench
 
 Language models play Container against each other and against scripted baselines, and are ranked
-by their final scores. Every game runs in one process: the real rules engine behind the stub game
+by where they finish: winning is what counts, not the size of the score.
+
+Every game runs in one process: the real rules engine behind the stub game
 server (`@container/agent/testing`: the agent API of `docs/API.md`, per-seat views and tokens,
 deadlines, sealed bid rounds), and for each model seat the real agent (`AgentLoop` + Pi Durable
 `Brain`: the same prompt, option menu, `choose` tool and fallback as `npm start`), each seat with
@@ -9,39 +11,40 @@ its own model.
 
 ```sh
 npm ci && npm run build
-npm run bench -- run packages/bench/suites/smoke.json            # free, offline, ~20 s
-npm run bench -- run packages/bench/suites/gauntlet.json --dry-run  # what a suite would play
+npm run bench -- run packages/bench/suites/smoke.json            # free, offline, ~30 s
+npm run bench -- run packages/bench/suites/league.json --dry-run  # what a suite would play
 export OPENROUTER_API_KEY=...
-npm run bench -- run packages/bench/suites/gauntlet.json --budget 2
-npm run bench -- report .container-bench/gauntlet                 # rebuild the report
+npm run bench -- run packages/bench/suites/league.json --budget 3
+npm run bench -- report .container-bench/league                   # rebuild the report
 ```
 
 Results go to `.container-bench/<suite name>/` (git-ignored; `--out` to choose):
 `games.jsonl` (one line per game: seats, score breakdown, ranks, each agent seat's decisions,
 latency, tokens and cost), `summary.json`, `report.md`, `suite.json` (the suite as resolved), and
 `logs/` (each agent seat's JSON-lines log, keys and tokens redacted). **Running the same command
-again resumes**: finished games are skipped, unfinished ones are played again, and seeds can be
-added to the suite between runs. Changing anything else (contestants, tables, timing) is refused
-for an existing directory, so results never mix.
+again resumes**: finished games are skipped, and unfinished ones are played again. A league can be
+extended by raising `games`, and a fixed schedule by adding seeds. Changing anything else
+(contestants, tables, timing, the schedule seed) is refused for an existing directory, so results
+never mix.
 
 ## Suites
 
+A suite is either a **random league** (`games`, recommended) or a **fixed schedule** (`seeds`).
+
 ```jsonc
 {
-  "name": "gauntlet",
-  "players": 4,                 // 3-5
+  "name": "league",
+  "players": 4,                 // 3-5 seats per game
   "length": "short",            // short | standard | extended
-  "contestants": [
+  "contestants": [              // the pool: any number of models
     { "id": "flash", "model": "deepseek/deepseek-v4.1-flash-1017" },
     { "id": "big", "model": "vendor/model", "reasoning": "low", "maxTokens": 8000,
       "prices": { "input": 3, "output": 15 } },
     { "id": "local", "model": "my-model", "baseUrl": "http://127.0.0.1:8000/v1" },
-    { "id": "dry", "kind": "faux" },
-    { "id": "bot", "kind": "scripted" }
+    { "id": "mini", "model": "vendor/mini" },
+    { "id": "other", "model": "vendor/other" }
   ],
-  "tables": { "gauntlet": "bot" },
-  "seeds": { "count": 10 },
-  "rotate": true
+  "games": 60                   // a random league of 60 games
 }
 ```
 
@@ -60,18 +63,39 @@ for an existing directory, so results never mix.
   among the legal options. It answers at once and is the free baseline. It is weak: beating it is
   a floor, not a goal.
 
+**Random league (`games`).** Each game is played on a fresh random deal: the factories and every
+player's secret scoring card. Its players and seats are drawn to keep things even, as follows:
+
+- The table goes to the contestants who have played least, then to the pairings that have met
+  least.
+- Each contestant is seated where it has sat least.
+- Every remaining tie is broken at random.
+
+Over the league, every model plays about as many games as the others, meets every other model, and
+sits in every seat about equally. With more models than seats, the pool rotates through the tables.
+
+The whole draw (tables, seats and deals) comes from one **schedule seed**. A run picks it at random
+and stores it with the results, unless the suite sets `"scheduleSeed"`. So rerunning the command
+resumes the same games, raising `games` adds new ones after them, and the seed replays the league
+exactly. The tables default to every set of `players` contestants; `tables` narrows the choice.
+`--dry-run` shows the draw: each contestant's games, by seat.
+
+Deal luck is not cancelled game by game here, as rotation does below. It averages out over many
+games, and the intervals in the report say how far it has.
+
 **Tables.** Each table is one contestant id per seat, so the same id may fill several seats.
 
 - A list of seatings, e.g. `[["a", "b", "bot", "bot"]]`.
 - `{ "gauntlet": "bot" }`: every other contestant alone against a full table of `bot`. Cheap, and
-  the opponents never change, so scores stay comparable between runs and contestants. Capable
-  models beat the scripted bot nearly every time, so win rate and rating saturate there. Compare
-  them on **margin** (the leaderboard breaks rating ties by it), or seat them together in a league.
+  the opponents never change, so results stay comparable between runs. Capable models beat the
+  scripted bot nearly every time, though, so it cannot tell them apart: seat them together in a
+  league for that.
 - `{ "roundRobin": true, "exclude": ["bot"] }`: every set of `players` distinct contestants.
 
-**Seeds and rotation.** A seed fixes the deal: the factories and every player's secret scoring
-card. With `rotate` (the default) each table is played in every cyclic rotation, so each
-contestant sits in each seat once per deal. That cancels both a seat advantage and a lucky card.
+**Fixed schedule (`seeds`, `rotate`).** Instead of `games`: `"seeds": [1, 2, 3]` or
+`{ "count": 10 }`. Every table is played on every seed, and with `rotate` (the default) in every
+cyclic rotation, so each contestant sits in each seat once per deal. That cancels a seat advantage
+and a lucky card exactly, at the cost of playing each deal several times.
 Games = tables × seeds × players.
 
 **Timing.** These default to what the slowest reasoning level present needs: with reasoning off,
@@ -84,33 +108,48 @@ Games = tables × seeds × players.
 - `maxAttempts`: model runs per decision.
 - `maxGameMinutes`: a game still running after this is stopped and recorded as unfinished.
 
-A slow model loses moves to its own fallbacks. That is part of the score at a given timing, and it
-shows separately in the report.
+A slow model loses moves to its own fallbacks. That is part of the result at a given timing, and
+it shows separately in the report.
 
 ## The report
 
-- **Leaderboard**, best first:
-  - **Rating**: Bradley–Terry fitted to every pair of different contestants at a table (the higher
-    final score wins the pair), on an Elo scale with mean 1000.
-  - **Score**: the final score in game dollars.
-  - **Margin**: the score minus the mean of the other seats.
-  - **Win rate**: a shared win counts 1/k.
-  - **Mean rank**.
+Only the finishing order counts. A game's point totals swing enormously with the deal: in one game
+everyone scores over 100, in another the winner has 30. Winning by one point is as good as winning
+by fifty. So no figure in the report is built from score differences. Every comparison uses the
+game's own ranks, including its tie-break (the most containers left in the factory district).
 
-  Brackets are 95% intervals from a bootstrap that resamples **whole deals**: the rotations of one
-  deal are correlated. With few deals the intervals are wide.
+- **Leaderboard**, ordered by win rating:
+  - **Win rating**: how likely a contestant is to win a table. It is fitted to who won every game,
+    given who else sat there: a Luce / first-place Plackett–Luce model, P(seat i wins) =
+    s_i / Σ s. So a win over strong opponents counts for more than one over weak opponents, and a
+    random league's uneven tables are accounted for. It is shown on an Elo scale: 1000 is the
+    average contestant of the run, and +400 is 10:1 odds.
+  - **Wins vs average**: the same rating, as the chance of winning a game of the suite's size
+    against average opponents. An even table is 1/players.
+  - **Win rate**: the games actually won (a shared win counts 1/k).
+  - **Mean place**: 1 is first.
+  - **Placement rating**: Bradley–Terry on who finished ahead of whom, for every pair at a table.
+    It uses the whole finishing order, so a steady second place counts for something here, though
+    not in the win rating.
+
+  Brackets are 95% intervals from a bootstrap. It resamples whole deals, which in a random league
+  means single games, and in a fixed schedule means all the rotations of a deal together. Win
+  data is thin, one winner per game, so expect wide intervals until there are dozens of games.
 - **How the agents played**:
   - legal on the first try, resolved by the model, fallbacks;
   - invalid picks per decision, moves the server resolved by its deadline;
   - latency p50 / p95, tokens per decision, cost per game and in total, crashed seats.
-- **Head to head**: how often each contestant outscored each other one when they shared a table.
-- **Seat check**: the mean score by seat, which shows the seat advantage that rotation cancels.
+- **Head to head**: how often each contestant finished ahead of each other one when they shared a
+  table.
+- **Seat check**: the win rate and mean place by seat. It shows the seat advantage that the even
+  seating cancels.
+- **Final scores**: the mean score, for information only.
 
 ## Cost and time (estimates)
 
 A short 4-player game has roughly 40-60 decisions per seat, with prompts of about 1.4-2.2k input
 tokens and very short answers when reasoning is off. That is ~100k input tokens per model seat per
-game. Price a run from that and the models' rates, or run 1-2 seeds with `--budget` first: the
+game. Price a run from that and the models' rates, or play a few games with `--budget` first: the
 report gives the measured cost per game.
 
 Measured on 2026-12-07: one short 4-player game per model, against 3 scripted bots, at the suite's
@@ -124,9 +163,10 @@ default timing (90 s bid rounds, because two models reason at `low`).
 | anthropic/claude-haiku-4.5 | off | 38 | 0.8 / 0.9 s | 2452 / 34 | $0.100 | 15 min |
 
 Every decision was legal and made by the model (no fallbacks). The benchmark's own cost figure
-($0.240) matched OpenRouter's account of the key ($0.235). On that basis, the full
-`gauntlet.json` (160 games, 40 per model) would cost about $10. It would take about 7 hours at
-`--concurrency 4`, because most of a game is spent waiting out the sealed bid rounds. Raise
+($0.240) matched OpenRouter's account of the key ($0.235). On that basis, `league.json` (40 games,
+all four models at every table) would cost about $10 and take about 2.5 hours at
+`--concurrency 4`. `gauntlet.json` (40 games, 10 per model, against bots) would cost about $2.50 and
+take about 2 hours. Most of a game is spent waiting out the sealed bid rounds, so raise
 `--concurrency` if your rate limits allow.
 
 - `--budget` is checked before each game starts. Games already running still finish, so with
@@ -151,7 +191,7 @@ any model fails, and quotes the provider's message. Each check costs a fraction 
 
 A model can still fail partway through a game, for example on rate limits or slow replies. The
 report flags any contestant that resolved fewer than half of its decisions itself, because its
-score then measures the fallback defaults rather than the model.
+results then measure the fallback defaults rather than the model.
 
 ## What this measures, and what it does not
 

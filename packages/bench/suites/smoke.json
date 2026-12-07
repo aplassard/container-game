@@ -4,14 +4,22 @@
   "players": 3,
   "length": "short",
   "contestants": [
-    { "id": "faux-a", "kind": "faux" },
-    { "id": "faux-b", "kind": "faux" },
-    { "id": "bot", "kind": "scripted" }
+    {
+      "id": "faux-a",
+      "kind": "faux"
+    },
+    {
+      "id": "faux-b",
+      "kind": "faux"
+    },
+    {
+      "id": "bot",
+      "kind": "scripted"
+    }
   ],
-  "tables": { "roundRobin": true },
-  "seeds": [1, 2],
   "deadlineMs": 5000,
   "bidWindowMs": 1500,
   "marginMs": 300,
-  "maxGameMinutes": 5
+  "maxGameMinutes": 5,
+  "games": 6
 }

@@ -138,20 +138,22 @@ FC_NUM_RUNS=1000 FC_SEED=1 npm test -w packages/engine -- full-games   # more ra
 | Full-stack in the browser | `npm run build && npm run test:browser` | Playwright: `npm start`'s link opened in Chromium, a few moves through the real controls, auto-pass to the final scoring ceremony, whose totals must match the server and the launcher. `npx playwright install chromium` once (run it in `packages/launcher`), or set `PW_CHROMIUM_EXECUTABLE`. About 30 s |
 | Model checking | `npm run model-check` | TLC on every spec; see below |
 | Live smoke (spends money) | `node packages/agent/scripts/live-smoke.mjs --decisions 30 --budget 0.05` | one seat played by the real model; needs `OPENROUTER_API_KEY`; `--reasoning <level>` to try a reasoning level; see `packages/agent/README.md` |
-| Benchmark smoke | `npm run build && npm run bench -- run packages/bench/suites/smoke.json --out /tmp/bench-smoke` | a whole benchmark suite with the scripted model only: no network, no cost. About 20 s |
+| Benchmark smoke | `npm run build && npm run bench -- run packages/bench/suites/smoke.json --out /tmp/bench-smoke` | a whole benchmark league with the scripted model only: no network, no cost. About 30 s |
 
 ## Benchmark
 
-`npm run bench` ranks language models by how well they play: whole games in one process over the
-real engine, each seat with its own model (or a scripted baseline). The agent, its prompt and its
-options menu are the same as in `npm start`. Every deal is played in each seat rotation, and the
-report gives a rating, scores and win rates with confidence intervals, plus legality, fallbacks,
-latency and cost per model. Runs resume where they stopped.
+`npm run bench` ranks language models by how they finish: winning counts, the size of the score does
+not. Whole games run in one process over the real engine, with each seat played by its own model
+(or by a scripted baseline). The agent, its prompt and its options menu are the same as in
+`npm start`. In a random league, a pool of models plays N games, each on a fresh random deal, with
+players and seats drawn to keep things even. The report gives a win rating that accounts for who
+else was at the table, win rates and mean places with confidence intervals, plus legality,
+fallbacks, latency and cost per model. Runs resume where they stopped.
 
 ```sh
 npm run build
-npm run bench -- run packages/bench/suites/gauntlet.json --dry-run   # what it would play
-OPENROUTER_API_KEY=... npm run bench -- run packages/bench/suites/gauntlet.json --budget 2
+npm run bench -- run packages/bench/suites/league.json --dry-run   # what it would play
+OPENROUTER_API_KEY=... npm run bench -- run packages/bench/suites/league.json --budget 3
 ```
 
 The suite format, the statistics and the costs are described in

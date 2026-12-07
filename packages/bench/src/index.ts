@@ -12,6 +12,7 @@ export {
   loadResults,
   type RunSuiteOptions,
   type RunSuiteResult,
+  resolveSuite,
   runSuite,
   writeReport,
 } from "./run-suite.js";

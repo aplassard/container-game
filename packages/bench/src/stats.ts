@@ -1,14 +1,25 @@
 // Aggregates finished games into per-contestant results.
 //
-// Uncertainty: the games of one deal (seed) are not independent (the same cards, every rotation),
-// so the confidence intervals resample whole deals with replacement (a cluster bootstrap) and
-// recompute every statistic on each resample. With few deals the intervals are wide: that is the
-// honest answer, not a bug.
+// Only the finishing order counts. A game's point totals vary enormously with the deal (every
+// player over 100 in one game, a winner on 30 in another), and winning by one point is as good as
+// winning by fifty, so no statistic here is built from score differences: every comparison uses the
+// engine's ranks (its tie-break included). The mean score is reported for information only.
 //
-// Rating: Bradley-Terry strengths fitted to every pair of different contestants at a table (the
-// higher final score beats the lower; equal scores count half each), shown on an Elo-like scale
-// (400 points = 10:1 odds; the mean contestant at 1000). A weak prior (one win and one loss against
-// an average opponent) keeps unbeaten or winless contestants finite.
+// Win rating: a Luce choice model of who wins a table (Plackett-Luce, first place only): each
+// contestant has a strength s, and a table's winner is seat i with probability s_i / sum(s at the
+// table), so a win over a strong table counts for more than one over a weak table. Shared victories
+// count 1/k to each winner. Fitted by the MM algorithm (Hunter 2004) with a weak prior (one win in
+// two games against an average opponent) that keeps unbeaten or winless contestants finite. Shown on
+// an Elo-like scale (400 points = 10:1 odds; the geometric-mean contestant at 1000) and as the
+// chance of winning a table of the suite's size against average opponents.
+//
+// Placement rating: Bradley-Terry fitted to every pair of different contestants at a table (the
+// better-placed one beats the other; a shared place counts half each), same scale. It uses the whole
+// finishing order, so second place still counts for something.
+//
+// Uncertainty: the games on one deal (seed) are not independent, so the confidence intervals
+// resample whole deals with replacement (a cluster bootstrap; in a random league every game is its
+// own deal) and recompute every statistic on each resample. Few games, wide intervals.
 
 import type { GameResult, SeatResult } from "./run-game.js";
 
@@ -22,12 +33,18 @@ export interface ContestantSummary {
   id: string;
   kind: SeatResult["kind"];
   games: number;
-  score: Interval;
-  /** Score minus the mean score of the other seats at the table. */
-  margin: Interval;
+  /** Who-wins-the-table strength, Elo scale. The leaderboard's order. */
+  winRating: Interval;
+  /** Chance of winning a table of the suite's size against average opponents (from winRating). */
+  winVsAverage: Interval;
+  /** Games won (a shared win counts 1/k), against whoever was at the table. */
   winRate: Interval;
-  meanRank: number;
-  rating: Interval;
+  /** Mean finishing place (1 = first). */
+  meanPlace: Interval;
+  /** Finishing-order strength from pairwise placements, Elo scale. */
+  placementRating: Interval;
+  /** Mean final score: information only, not a measure of strength. */
+  meanScore: number;
   /** Agent seats only (null for scripted seats). */
   process: {
     decisionsPerGame: number;
@@ -46,14 +63,26 @@ export interface ContestantSummary {
   } | null;
 }
 
+export interface SeatSummary {
+  winRate: number;
+  meanPlace: number;
+  meanScore: number;
+}
+
 export interface Summary {
   suite: string;
+  /** Seats per table. */
+  players: number;
   games: { finished: number; unfinished: number; deals: number };
+  /** Best first, by win rating. */
   contestants: ContestantSummary[];
-  /** headToHead[a][b]: how often a outscored b when they shared a table (ties half), and n. */
+  /**
+   * headToHead[a][b]: how often a finished ahead of b when they shared a table (a shared place
+   * counts half), and in how many games.
+   */
   headToHead: Record<string, Record<string, { rate: number; n: number }>>;
-  /** Mean score by seat (0 starts), over every finished game: shows the seat advantage. */
-  seatMeans: number[];
+  /** By seat (0 moves first), over every finished game: shows the seat advantage. */
+  seats: SeatSummary[];
   totalCost: number;
   bootstrap: { resamples: number; confidence: number };
 }
@@ -83,11 +112,14 @@ export function quantile(sorted: readonly number[], q: number): number {
 const mean = (xs: readonly number[]): number =>
   xs.length === 0 ? 0 : xs.reduce((s, x) => s + x, 0) / xs.length;
 
-/** One pairwise outcome between two different contestants at the same table. */
-interface Pair {
+/** Elo-like scale of a strength (strengths normalised to geometric mean 1). */
+const elo = (s: number): number => 1000 + 400 * Math.log10(s);
+
+/** One pairwise placement between two different contestants at the same table. */
+export interface Pair {
   a: string;
   b: string;
-  /** 1 a won, 0 b won, 0.5 tie. */
+  /** 1 a placed ahead, 0 b did, 0.5 a shared place. */
   aScore: number;
 }
 
@@ -99,16 +131,22 @@ function pairsOf(game: GameResult): Pair[] {
       const x = seats[i];
       const y = seats[j];
       if (!x?.score || !y?.score || x.contestant === y.contestant) continue;
-      const d = x.score.total - y.score.total;
+      const d = y.score.rank - x.score.rank;
       out.push({ a: x.contestant, b: y.contestant, aScore: d > 0 ? 1 : d < 0 ? 0 : 0.5 });
     }
   }
   return out;
 }
 
+/** Strengths normalised to geometric mean 1 over `ids`. */
+function normalise(ids: readonly string[], p: Map<string, number>): Map<string, number> {
+  const logMean = mean(ids.map((id) => Math.log(p.get(id) ?? 1)));
+  return new Map(ids.map((id) => [id, Math.exp(Math.log(p.get(id) ?? 1) - logMean)]));
+}
+
 /**
- * Bradley-Terry by the MM algorithm (Hunter 2004) with a prior of one win and one loss against a
- * virtual opponent of strength 1. Returns Elo-scale ratings centred at 1000.
+ * Bradley-Terry strengths by the MM algorithm with a prior of one win and one loss against a
+ * virtual opponent of strength 1; geometric mean 1.
  */
 export function bradleyTerry(ids: readonly string[], pairs: readonly Pair[]): Map<string, number> {
   const p = new Map(ids.map((id) => [id, 1]));
@@ -132,15 +170,41 @@ export function bradleyTerry(ids: readonly string[], pairs: readonly Pair[]): Ma
     }
     if (change < 1e-9) break;
   }
-  const logMean = mean(ids.map((id) => Math.log10(p.get(id) ?? 1)));
-  return new Map(ids.map((id) => [id, 1000 + 400 * (Math.log10(p.get(id) ?? 1) - logMean)]));
+  return normalise(ids, p);
 }
 
-interface PointStats {
-  score: Map<string, number>;
-  margin: Map<string, number>;
-  winRate: Map<string, number>;
-  rating: Map<string, number>;
+/** One finished table for the win model: who sat there (with repeats) and each seat's win share. */
+export interface Table {
+  seats: { id: string; win: number }[];
+}
+
+/**
+ * Luce (first-place Plackett-Luce) strengths by the MM algorithm: P(seat i wins) = s_i / sum(s at
+ * the table), a contestant in several seats counted in each. Prior: one win in two games against a
+ * virtual opponent of strength 1. Geometric mean 1.
+ */
+export function winStrengths(
+  ids: readonly string[],
+  tables: readonly Table[],
+): Map<string, number> {
+  const p = new Map(ids.map((id) => [id, 1]));
+  const wins = new Map(ids.map((id) => [id, 1])); // the prior's win
+  for (const t of tables) for (const s of t.seats) wins.set(s.id, (wins.get(s.id) ?? 0) + s.win);
+  for (let iter = 0; iter < 1000; iter++) {
+    const denom = new Map(ids.map((id) => [id, 2 / ((p.get(id) ?? 1) + 1)])); // the prior's 2 games
+    for (const t of tables) {
+      const total = t.seats.reduce((sum, s) => sum + (p.get(s.id) ?? 1), 0);
+      for (const s of t.seats) denom.set(s.id, (denom.get(s.id) ?? 0) + 1 / total);
+    }
+    let change = 0;
+    for (const id of ids) {
+      const next = (wins.get(id) ?? 0) / (denom.get(id) ?? 1);
+      change = Math.max(change, Math.abs(Math.log(next) - Math.log(p.get(id) ?? 1)));
+      p.set(id, next);
+    }
+    if (change < 1e-10) break;
+  }
+  return normalise(ids, p);
 }
 
 function push<K, V>(map: Map<K, V[]>, key: K, value: V): void {
@@ -149,28 +213,49 @@ function push<K, V>(map: Map<K, V[]>, key: K, value: V): void {
   else map.set(key, [value]);
 }
 
+interface PointStats {
+  winRating: Map<string, number>;
+  winVsAverage: Map<string, number>;
+  winRate: Map<string, number>;
+  meanPlace: Map<string, number>;
+  placementRating: Map<string, number>;
+}
+
 /** The point statistics of a set of finished games. */
-function pointStats(ids: readonly string[], games: readonly GameResult[]): PointStats {
-  const score = new Map<string, number[]>();
-  const margin = new Map<string, number[]>();
+function pointStats(
+  ids: readonly string[],
+  games: readonly GameResult[],
+  players: number,
+): PointStats {
   const wins = new Map<string, number[]>();
+  const places = new Map<string, number[]>();
+  const tables: Table[] = [];
   for (const g of games) {
-    const total = g.seats.reduce((s, x) => s + (x.score?.total ?? 0), 0);
+    const seats: Table["seats"] = [];
     for (const s of g.seats) {
       if (!s.score) continue;
-      const others = (total - s.score.total) / (g.seats.length - 1);
-      push(score, s.contestant, s.score.total);
-      push(margin, s.contestant, s.score.total - others);
       push(wins, s.contestant, s.win);
+      push(places, s.contestant, s.score.rank);
+      seats.push({ id: s.contestant, win: s.win });
     }
+    tables.push({ seats });
   }
   const avg = (m: Map<string, number[]>): Map<string, number> =>
     new Map(ids.map((id) => [id, mean(m.get(id) ?? [])]));
+  const strength = winStrengths(ids, tables);
   return {
-    score: avg(score),
-    margin: avg(margin),
+    winRating: new Map(ids.map((id) => [id, elo(strength.get(id) ?? 1)])),
+    winVsAverage: new Map(
+      ids.map((id) => {
+        const s = strength.get(id) ?? 1;
+        return [id, s / (s + players - 1)];
+      }),
+    ),
     winRate: avg(wins),
-    rating: bradleyTerry(ids, games.flatMap(pairsOf)),
+    meanPlace: avg(places),
+    placementRating: new Map(
+      [...bradleyTerry(ids, games.flatMap(pairsOf))].map(([id, s]) => [id, elo(s)]),
+    ),
   };
 }
 
@@ -182,6 +267,7 @@ export function summarize(
   const resamples = options.resamples ?? 1000;
   const confidence = options.confidence ?? 0.95;
   const games = all.filter((g) => g.status === "finished");
+  const players = Math.max(0, ...all.map((g) => g.seats.length));
   const ids: string[] = [];
   const kinds = new Map<string, SeatResult["kind"]>();
   for (const g of all) {
@@ -195,7 +281,7 @@ export function summarize(
   for (const g of games) push(byDeal, g.seed, g);
   const deals = [...byDeal.values()];
 
-  const point = pointStats(ids, games);
+  const point = pointStats(ids, games, players);
   const samples: PointStats[] = [];
   const random = rng(options.seed ?? 1);
   if (deals.length > 1) {
@@ -204,14 +290,19 @@ export function summarize(
       for (let i = 0; i < deals.length; i++) {
         pick.push(...(deals[Math.floor(random() * deals.length)] ?? []));
       }
-      samples.push(pointStats(ids, pick));
+      samples.push(pointStats(ids, pick, players));
     }
   }
   const alpha = (1 - confidence) / 2;
   const interval = (key: keyof PointStats, id: string): Interval => {
     const m = point[key].get(id) ?? 0;
     if (samples.length === 0) return { mean: m, lo: m, hi: m };
-    const xs = samples.map((s) => s[key].get(id) ?? 0).sort((a, b) => a - b);
+    // A resample may leave a contestant out entirely; its figure there says nothing about it.
+    const xs = samples
+      .filter((s) => s.meanPlace.get(id) !== 0)
+      .map((s) => s[key].get(id) ?? 0)
+      .sort((a, b) => a - b);
+    if (xs.length === 0) return { mean: m, lo: m, hi: m };
     return { mean: m, lo: quantile(xs, alpha), hi: quantile(xs, 1 - alpha) };
   };
 
@@ -256,18 +347,21 @@ export function summarize(
       id,
       kind: kinds.get(id) ?? "model",
       games: seats.length,
-      score: interval("score", id),
-      margin: interval("margin", id),
+      winRating: interval("winRating", id),
+      winVsAverage: interval("winVsAverage", id),
       winRate: interval("winRate", id),
-      meanRank: mean(seats.map((s) => s.score?.rank ?? 0)),
-      rating: interval("rating", id),
+      meanPlace: interval("meanPlace", id),
+      placementRating: interval("placementRating", id),
+      meanScore: mean(seats.map((s) => s.score?.total ?? 0)),
       process,
     };
   });
-  // Ties on rating (e.g. every model beat every bot of a gauntlet) are broken by the margin.
+  // Ties on the win rating are broken by the finishing order, then by name.
   contestants.sort(
     (a, b) =>
-      b.rating.mean - a.rating.mean || b.margin.mean - a.margin.mean || a.id.localeCompare(b.id),
+      b.winRating.mean - a.winRating.mean ||
+      b.placementRating.mean - a.placementRating.mean ||
+      a.id.localeCompare(b.id),
   );
 
   const headToHead: Summary["headToHead"] = {};
@@ -285,17 +379,25 @@ export function summarize(
     }
   }
 
-  const players = Math.max(0, ...games.map((g) => g.seats.length));
-  const seatMeans = Array.from({ length: players }, (_, seat) =>
-    mean(games.flatMap((g) => (g.seats[seat]?.score ? [g.seats[seat].score.total] : []))),
-  );
+  const seats = Array.from({ length: players }, (_, seat): SeatSummary => {
+    const at = games.flatMap((g) => {
+      const s = g.seats[seat];
+      return s?.score ? [{ win: s.win, place: s.score.rank, score: s.score.total }] : [];
+    });
+    return {
+      winRate: mean(at.map((x) => x.win)),
+      meanPlace: mean(at.map((x) => x.place)),
+      meanScore: mean(at.map((x) => x.score)),
+    };
+  });
 
   return {
     suite,
+    players,
     games: { finished: games.length, unfinished: all.length - games.length, deals: deals.length },
     contestants,
     headToHead,
-    seatMeans,
+    seats,
     totalCost: all.flatMap((g) => g.seats).reduce((acc, s) => acc + (s.usage?.cost ?? 0), 0),
     bootstrap: { resamples: samples.length, confidence },
   };

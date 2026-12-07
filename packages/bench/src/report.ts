@@ -31,7 +31,7 @@ export function markdownReport(s: Summary): string {
     );
   } else {
     lines.push(
-      "One deal only: no intervals. Run more seeds before reading much into the gaps.",
+      "One deal only: no intervals. Play more games before reading much into the gaps.",
       "",
     );
   }
@@ -41,17 +41,26 @@ export function markdownReport(s: Summary): string {
     return lines.join("\n");
   }
 
+  const rating = (n: number): string => fixed(n, 0);
   lines.push("## Leaderboard", "");
-  lines.push("| # | Contestant | Kind | Games | Rating | Score | Margin | Win rate | Mean rank |");
+  lines.push(
+    `| # | Contestant | Kind | Games | Win rating | Wins vs ${s.players - 1} average | Win rate | Mean place | Placement rating |`,
+  );
   lines.push("|---|---|---|---|---|---|---|---|---|");
   s.contestants.forEach((c, i) => {
     lines.push(
-      `| ${i + 1} | ${c.id} | ${c.kind} | ${c.games} | ${ci(c.rating, (n) => fixed(n, 0), wide)} | ${ci(c.score, (n) => fixed(n), wide)} | ${ci(c.margin, (n) => fixed(n), wide)} | ${ci(c.winRate, pct, wide)} | ${fixed(c.meanRank, 2)} |`,
+      `| ${i + 1} | ${c.id} | ${c.kind} | ${c.games} | ${ci(c.winRating, rating, wide)} | ${ci(c.winVsAverage, pct, wide)} | ${ci(c.winRate, pct, wide)} | ${ci(c.meanPlace, (n) => fixed(n, 2), wide)} | ${ci(c.placementRating, rating, wide)} |`,
     );
   });
   lines.push(
     "",
-    "Rating: Bradley-Terry on every pair of different contestants at a table, Elo scale (mean 1000; +400 = 10:1 odds of outscoring). Score: final score in game dollars. Margin: score minus the mean of the other seats at the table. Win rate: a shared win counts 1/k.",
+    "Only the finishing order counts: a win by one point is as good as a win by fifty, and no figure here uses point margins.",
+    "",
+    `- **Win rating** (the order of the table): how likely each contestant is to win a table, fitted to who won every game given who else sat there, so a win over strong opponents counts for more. Elo scale: 1000 is the average contestant of this run, and +400 is 10:1 odds.`,
+    `- **Wins vs ${s.players - 1} average**: the same rating as the chance of winning a ${s.players}-player game against average opponents (an even table is ${pct(1 / s.players)}).`,
+    "- **Win rate**: the games actually won, against whoever was at the table. A shared win counts 1/k.",
+    "- **Mean place**: 1 is first. Ties use the game's own tie-break (containers left in the factory district).",
+    "- **Placement rating**: the whole finishing order, as pairwise placements (who finished ahead of whom), on the same scale. It credits a steady second place that the win rating ignores.",
     "",
   );
 
@@ -90,7 +99,7 @@ export function markdownReport(s: Summary): string {
   if (ids.length > 1) {
     lines.push("## Head to head", "");
     lines.push(
-      "How often the row outscored the column when both sat at the same table (n games).",
+      "How often the row finished ahead of the column when both sat at the same table (n games).",
       "",
     );
     lines.push(`| | ${ids.join(" | ")} |`);
@@ -107,11 +116,22 @@ export function markdownReport(s: Summary): string {
 
   lines.push("## Seat check", "");
   lines.push(
-    "Mean score by seat over every finished game (seat 1 moves first). With rotation on, every contestant sits in every seat equally often, so a seat advantage shows here and cancels out above.",
+    "By seat over every finished game (seat 1 moves first). A league or a rotated schedule spreads every contestant evenly over the seats, so a seat advantage shows here and cancels out above (a fixed schedule without rotation does not).",
     "",
   );
-  lines.push(`| ${s.seatMeans.map((_, i) => `Seat ${i + 1}`).join(" | ")} |`);
-  lines.push(`|${s.seatMeans.map(() => "---").join("|")}|`);
-  lines.push(`| ${s.seatMeans.map((m) => fixed(m)).join(" | ")} |`, "");
+  lines.push(`| | ${s.seats.map((_, i) => `Seat ${i + 1}`).join(" | ")} |`);
+  lines.push(`|---|${s.seats.map(() => "---").join("|")}|`);
+  lines.push(`| Win rate | ${s.seats.map((x) => pct(x.winRate)).join(" | ")} |`);
+  lines.push(`| Mean place | ${s.seats.map((x) => fixed(x.meanPlace, 2)).join(" | ")} |`, "");
+
+  lines.push("## Final scores (information only)", "");
+  lines.push(
+    "Mean final score in game dollars. It is not a measure of strength: totals swing widely from deal to deal, and only the order at the end of a game matters.",
+    "",
+  );
+  lines.push("| Contestant | Mean score |");
+  lines.push("|---|---|");
+  for (const c of s.contestants) lines.push(`| ${c.id} | ${fixed(c.meanScore)} |`);
+  lines.push("");
   return lines.join("\n");
 }

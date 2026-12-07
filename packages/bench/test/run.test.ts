@@ -175,6 +175,45 @@ describe("runSuite", () => {
     await expect(runSuite(other, { outDir, concurrency: 1 })).rejects.toThrow(SuiteError);
   }, 120_000);
 
+  it("runs a random league: stores its schedule seed, adds games on resume, refuses another seed", async () => {
+    const outDir = temp();
+    const league = {
+      name: "league",
+      players: 3,
+      length: "short",
+      contestants: [
+        { id: "faux-a", kind: "faux" },
+        { id: "faux-b", kind: "faux" },
+        { id: "bot", kind: "scripted" },
+      ],
+      games: 2,
+      ...timing,
+    };
+    const first = await runSuite(parseSuite(league), { outDir, concurrency: 2, pollWaitMs: 1_000 });
+    expect(first.played).toBe(2);
+    const stored = JSON.parse(readFileSync(join(outDir, "suite.json"), "utf8"));
+    expect(Number.isSafeInteger(stored.scheduleSeed)).toBe(true);
+    const results = loadResults(join(outDir, "games.jsonl"));
+    expect(results.map((g) => g.key).sort()).toEqual(["g1", "g2"]);
+    expect(results.every((g) => g.rotation === null && g.status === "finished")).toBe(true);
+
+    // One more game: the first two are kept, and the same draw continues.
+    const second = await runSuite(parseSuite({ ...league, games: 3 }), {
+      outDir,
+      concurrency: 2,
+      pollWaitMs: 1_000,
+    });
+    expect(second).toMatchObject({ played: 1, skipped: 2 });
+    expect(JSON.parse(readFileSync(join(outDir, "summary.json"), "utf8")).games.finished).toBe(3);
+
+    await expect(
+      runSuite(parseSuite({ ...league, scheduleSeed: (stored.scheduleSeed + 1) % 2 ** 31 }), {
+        outDir,
+        concurrency: 1,
+      }),
+    ).rejects.toThrow(SuiteError);
+  }, 180_000);
+
   it("stops starting games once the budget is spent", async () => {
     const outDir = temp();
     // A results file whose earlier game already cost more than the budget.

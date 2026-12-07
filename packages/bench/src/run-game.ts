@@ -85,7 +85,8 @@ export interface GameResult {
   suite: string;
   table: number;
   seed: number;
-  rotation: number;
+  /** Null in a random league (the seats were drawn). */
+  rotation: number | null;
   players: number;
   length: string;
   status: "finished" | "timeout" | "error";

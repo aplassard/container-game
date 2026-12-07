@@ -19,6 +19,7 @@ import {
   REASONING_LEVELS,
   RECOMMENDED_DEADLINES,
   type ReasoningLevel,
+  Rng,
 } from "@container/agent";
 import { GAME_LENGTHS, type GameLength, type PlayerCount } from "@container/engine";
 
@@ -53,11 +54,26 @@ export interface Suite {
   players: PlayerCount;
   length: GameLength;
   contestants: Contestant[];
-  /** Each table: one contestant id per seat, before rotation. */
+  /**
+   * The tables to draw from: one contestant id per seat. In a fixed schedule each is played as
+   * written (and rotated); in a random league each game picks one and seats it.
+   */
   tables: string[][];
+  /** Fixed schedule: the deals, every table played on each. Empty in a random league. */
   seeds: number[];
-  /** Play every cyclic rotation of each table, so each contestant sits in each seat once per deal. */
+  /** Fixed schedule: play every cyclic rotation of each table on each deal. */
   rotate: boolean;
+  /**
+   * Random league: this many games, each on a fresh random deal, the tables and seats drawn to
+   * keep appearances, pairings and seats even. Null for a fixed schedule.
+   */
+  games: number | null;
+  /**
+   * Random league: the seed the whole draw (tables, seats, deals) comes from, so that a run can be
+   * resumed, extended and replayed. Null until a run picks one at random (and stores it with the
+   * results), unless the suite gives one.
+   */
+  scheduleSeed: number | null;
   /** Time an agent seat has per decision. */
   deadlineMs: number;
   /** How long each sealed delivery round stays open (for every bidder). */
@@ -271,6 +287,8 @@ export function parseSuite(raw: unknown): Suite {
       "tables",
       "seeds",
       "rotate",
+      "games",
+      "scheduleSeed",
       "deadlineMs",
       "bidWindowMs",
       "marginMs",
@@ -310,9 +328,23 @@ export function parseSuite(raw: unknown): Suite {
       );
     }
   }
+  const random = raw.games !== undefined;
+  if (random && (raw.seeds !== undefined || raw.rotate !== undefined)) {
+    throw new SuiteError(
+      "games (a random league: a fresh deal per game) cannot be combined with seeds or rotate (a fixed schedule)",
+    );
+  }
+  if (!random && raw.scheduleSeed !== undefined) {
+    throw new SuiteError("scheduleSeed only applies to a random league (games)");
+  }
   const rotate = raw.rotate ?? true;
   if (typeof rotate !== "boolean") throw new SuiteError("rotate must be true or false");
-  const tableList = tables(raw.tables, players, contestants);
+  // A random league defaults to every set of `players` contestants.
+  const tableList = tables(
+    raw.tables ?? (random ? { roundRobin: true } : undefined),
+    players,
+    contestants,
+  );
   // Unused contestants are allowed (a shared contestants list across suites), but say nothing.
   return {
     name,
@@ -320,8 +352,11 @@ export function parseSuite(raw: unknown): Suite {
     length: length as GameLength,
     contestants,
     tables: tableList,
-    seeds: seeds(raw.seeds ?? { count: 5 }),
-    rotate,
+    seeds: random ? [] : seeds(raw.seeds ?? { count: 5 }),
+    rotate: random ? false : rotate,
+    games: random ? int(raw.games, "games", 1, 100_000) : null,
+    scheduleSeed:
+      raw.scheduleSeed === undefined ? null : int(raw.scheduleSeed, "scheduleSeed", 0, 2 ** 31 - 1),
     deadlineMs,
     bidWindowMs,
     marginMs,
@@ -336,22 +371,120 @@ export function contestantById(suite: Suite, id: string): Contestant {
   return c;
 }
 
-/** One game of the schedule: a table, a deal and a rotation. */
+/** One game of the schedule: a table, a deal and the seating. */
 export interface GameSpec {
-  /** Stable across runs of the same suite: `t<table>-s<seed>-r<rotation>`. */
+  /**
+   * Stable across runs of the same suite: `t<table>-s<seed>-r<rotation>` in a fixed schedule,
+   * `g<n>` (from 1) in a random league.
+   */
   key: string;
+  /** Index into `suite.tables`. */
   table: number;
   seed: number;
-  rotation: number;
-  /** Contestant id per seat, after rotation. */
+  /** Fixed schedule: the rotation of the table; null in a random league (seats are drawn). */
+  rotation: number | null;
+  /** Contestant id per seat. */
   seats: string[];
 }
 
+/** The distinct orderings of `items` (duplicates, like several seats of one bot, counted once). */
+function orderings(items: readonly string[]): string[][] {
+  if (items.length <= 1) return [[...items]];
+  const out = new Map<string, string[]>();
+  items.forEach((first, i) => {
+    for (const rest of orderings([...items.slice(0, i), ...items.slice(i + 1)])) {
+      const o = [first, ...rest];
+      out.set(o.join("\u0000"), o);
+    }
+  });
+  return [...out.values()];
+}
+
+/** Picks uniformly among the items with the least cost (compared element by element). */
+function cheapest<T>(items: readonly T[], cost: (t: T) => number[], rng: Rng): T {
+  let best: T[] = [];
+  let bestCost: number[] | null = null;
+  for (const item of items) {
+    const c = cost(item);
+    const cmp = bestCost === null ? -1 : compare(c, bestCost);
+    if (cmp < 0) {
+      best = [item];
+      bestCost = c;
+    } else if (cmp === 0) best.push(item);
+  }
+  const pick = best[rng.int(0, best.length - 1)];
+  if (pick === undefined) throw new Error("nothing to pick from");
+  return pick;
+}
+
+function compare(a: readonly number[], b: readonly number[]): number {
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    const d = (a[i] ?? 0) - (b[i] ?? 0);
+    if (d !== 0) return d;
+  }
+  return 0;
+}
+
 /**
- * Every game of the suite, seed-major (all tables and rotations of the first deal, then the next),
- * so a run stopped early still has whole deals to compare.
+ * A random league: game by game, the table whose contestants have played least (then, whose
+ * pairings have met least), seated so each contestant takes the seats it has had least, on a fresh
+ * deal; every tie drawn at random. Sequential, so a longer league starts with the same games.
+ */
+function league(suite: Suite, games: number, scheduleSeed: number): GameSpec[] {
+  const rng = new Rng(scheduleSeed);
+  const played = new Map<string, number>();
+  const met = new Map<string, number>();
+  const seatsHeld = new Map<string, number[]>();
+  const pairKey = (a: string, b: string): string => (a < b ? `${a}\u0000${b}` : `${b}\u0000${a}`);
+  const pairs = (table: readonly string[]): string[] => {
+    const ids = [...new Set(table)];
+    return ids.flatMap((a, i) => ids.slice(i + 1).map((b) => pairKey(a, b)));
+  };
+  const out: GameSpec[] = [];
+  for (let n = 1; n <= games; n++) {
+    const table = cheapest(
+      suite.tables.map((t, i) => ({ t, i })),
+      ({ t }) => [
+        t.reduce((sum, id) => sum + (played.get(id) ?? 0), 0),
+        pairs(t).reduce((sum, k) => sum + (met.get(k) ?? 0), 0),
+      ],
+      rng,
+    );
+    const seats = cheapest(
+      orderings(table.t),
+      (o) => [o.reduce((sum, id, seat) => sum + (seatsHeld.get(id)?.[seat] ?? 0), 0)],
+      rng,
+    );
+    seats.forEach((id, seat) => {
+      played.set(id, (played.get(id) ?? 0) + 1);
+      const held = seatsHeld.get(id) ?? Array<number>(suite.players).fill(0);
+      held[seat] = (held[seat] ?? 0) + 1;
+      seatsHeld.set(id, held);
+    });
+    for (const k of pairs(seats)) met.set(k, (met.get(k) ?? 0) + 1);
+    out.push({
+      key: `g${n}`,
+      table: table.i,
+      seed: rng.int(0, 2 ** 31 - 1),
+      rotation: null,
+      seats,
+    });
+  }
+  return out;
+}
+
+/**
+ * Every game of the suite. A fixed schedule is seed-major (all tables and rotations of the first
+ * deal, then the next), so a run stopped early still has whole deals to compare. A random league
+ * needs its `scheduleSeed` (runSuite picks and stores one).
  */
 export function schedule(suite: Suite): GameSpec[] {
+  if (suite.games !== null) {
+    if (suite.scheduleSeed === null) {
+      throw new SuiteError("a random league needs a scheduleSeed to draw its games from");
+    }
+    return league(suite, suite.games, suite.scheduleSeed);
+  }
   const out: GameSpec[] = [];
   for (const seed of suite.seeds) {
     suite.tables.forEach((table, t) => {

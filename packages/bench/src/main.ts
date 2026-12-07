@@ -8,12 +8,12 @@
 //
 // Exit codes: 0 done (or stopped by --budget / Ctrl-C, results kept), 1 failure, 2 usage error.
 
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { preflightAll } from "./preflight.js";
 import type { GameResult } from "./run-game.js";
-import { loadResults, runSuite, writeReport } from "./run-suite.js";
+import { loadResults, resolveSuite, runSuite, writeReport } from "./run-suite.js";
 import { parseSuite, type Suite, SuiteError, schedule } from "./suite.js";
 
 const USAGE = `Usage:
@@ -50,15 +50,25 @@ function seconds(ms: number): string {
   return s >= 60 ? `${Math.floor(s / 60)}m${String(s % 60).padStart(2, "0")}s` : `${s}s`;
 }
 
-function describe(suite: Suite): string {
+function describe(suite: Suite, stored: boolean): string {
   const games = schedule(suite);
   const perContestant = new Map<string, number>();
+  const perSeat = new Map<string, number[]>();
   for (const g of games) {
-    for (const id of g.seats) perContestant.set(id, (perContestant.get(id) ?? 0) + 1);
+    g.seats.forEach((id, seat) => {
+      perContestant.set(id, (perContestant.get(id) ?? 0) + 1);
+      const held = perSeat.get(id) ?? Array<number>(suite.players).fill(0);
+      held[seat] = (held[seat] ?? 0) + 1;
+      perSeat.set(id, held);
+    });
   }
+  const plan =
+    suite.games !== null
+      ? `random league: ${games.length} games, each a fresh random deal, drawn from ${suite.tables.length} possible table(s); schedule seed ${suite.scheduleSeed}${stored ? "" : " (new: stored with the results, so a rerun resumes the same games)"}`
+      : `${suite.tables.length} table(s) x ${suite.seeds.length} seed(s) x ${suite.rotate ? suite.players : 1} rotation(s) = ${games.length} games`;
   const lines = [
     `suite "${suite.name}": ${suite.players} players, ${suite.length} games`,
-    `${suite.tables.length} table(s) x ${suite.seeds.length} seed(s) x ${suite.rotate ? suite.players : 1} rotation(s) = ${games.length} games`,
+    plan,
     `timing: ${seconds(suite.deadlineMs)} per decision, sealed bid rounds ${seconds(suite.bidWindowMs)}, fallback ${seconds(suite.marginMs)} early, at most ${seconds(suite.maxGameMs)} per game`,
     "contestants:",
   ];
@@ -69,7 +79,10 @@ function describe(suite: Suite): string {
         : c.kind === "faux"
           ? "the agent with its scripted model (no network)"
           : "scripted seat (no agent, no network)";
-    lines.push(`  ${c.id}: ${what}; ${perContestant.get(c.id) ?? 0} seat-games`);
+    const seats = perSeat.get(c.id);
+    lines.push(
+      `  ${c.id}: ${what}; ${perContestant.get(c.id) ?? 0} seat-games${seats ? ` (by seat ${seats.join("/")})` : ""}`,
+    );
   }
   return lines.join("\n");
 }
@@ -118,7 +131,7 @@ async function main(argv: string[]): Promise<number> {
   }
   if (command !== "run" || !target) throw new UsageError(`unknown command\n\n${USAGE}`);
 
-  const suite = readSuite(target);
+  const given = readSuite(target);
   const concurrency = Number(values.concurrency ?? 2);
   if (!Number.isSafeInteger(concurrency) || concurrency < 1) {
     throw new UsageError("--concurrency must be a positive integer");
@@ -131,8 +144,14 @@ async function main(argv: string[]): Promise<number> {
   if (!["debug", "info", "warn", "error"].includes(level)) {
     throw new UsageError("--log-level must be debug, info, warn or error");
   }
-  const outDir = values.out ?? join(".container-bench", suite.name.replace(/[^\w.-]+/g, "_"));
-  console.log(describe(suite));
+  const outDir = values.out ?? join(".container-bench", given.name.replace(/[^\w.-]+/g, "_"));
+  // A league's schedule seed: the one stored with earlier results, the suite's, or a new one.
+  const suite = resolveSuite(given, outDir);
+  const stored =
+    suite.scheduleSeed === null ||
+    given.scheduleSeed !== null ||
+    existsSync(join(outDir, "suite.json"));
+  console.log(describe(suite, stored));
   if (values["dry-run"]) return 0;
   checkKeys(suite);
   if (!values["skip-preflight"]) {

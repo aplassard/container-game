@@ -9,6 +9,7 @@
 // ones again); the last line for a game key wins. Seeds may be added to a suite between runs;
 // anything else that changes the games refuses to mix results.
 
+import { randomInt } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { markdownReport } from "./report.js";
@@ -53,10 +54,42 @@ export function loadResults(file: string): GameResult[] {
   return [...byKey.values()];
 }
 
-/** What must not change between runs into the same directory (seeds and the time cap may). */
+/**
+ * What must not change between runs into the same directory. The seeds of a fixed schedule and the
+ * number of games of a league may grow, and the time cap may change.
+ */
 function fingerprint(suite: Suite): string {
-  const { seeds: _seeds, maxGameMs: _max, ...rest } = suite;
-  return JSON.stringify(rest);
+  const { seeds: _seeds, games, maxGameMs: _max, scheduleSeed: _s, ...rest } = suite;
+  return JSON.stringify({ ...rest, league: games !== null });
+}
+
+/**
+ * The suite with its league's schedule seed: the one stored with earlier results, else the suite's
+ * own, else a fresh random one. Refuses a suite whose games differ from the stored results'.
+ */
+export function resolveSuite(suite: Suite, outDir: string): Suite {
+  const suiteFile = join(outDir, "suite.json");
+  const before = existsSync(suiteFile)
+    ? (JSON.parse(readFileSync(suiteFile, "utf8")) as Suite)
+    : undefined;
+  if (before) {
+    const stored = before.scheduleSeed ?? null;
+    const differs =
+      fingerprint({ ...before, games: before.games ?? null, scheduleSeed: stored }) !==
+        fingerprint(suite) ||
+      (suite.scheduleSeed !== null && stored !== null && suite.scheduleSeed !== stored);
+    if (differs) {
+      throw new SuiteError(
+        `${outDir} holds results of a different suite (contestants, tables, timing, game settings or schedule seed changed); use another --out`,
+      );
+    }
+    if (suite.games !== null && suite.scheduleSeed === null)
+      return { ...suite, scheduleSeed: stored };
+  }
+  if (suite.games !== null && suite.scheduleSeed === null) {
+    return { ...suite, scheduleSeed: randomInt(0, 2 ** 31 - 1) };
+  }
+  return suite;
 }
 
 export function writeReport(outDir: string, suiteName: string): string {
@@ -68,19 +101,11 @@ export function writeReport(outDir: string, suiteName: string): string {
   return md;
 }
 
-export async function runSuite(suite: Suite, options: RunSuiteOptions): Promise<RunSuiteResult> {
+export async function runSuite(given: Suite, options: RunSuiteOptions): Promise<RunSuiteResult> {
   const { outDir } = options;
   mkdirSync(outDir, { recursive: true, mode: 0o700 });
-  const suiteFile = join(outDir, "suite.json");
-  if (existsSync(suiteFile)) {
-    const before = JSON.parse(readFileSync(suiteFile, "utf8")) as Suite;
-    if (fingerprint(before) !== fingerprint(suite)) {
-      throw new SuiteError(
-        `${outDir} holds results of a different suite (contestants, tables, timing or game settings changed); use another --out`,
-      );
-    }
-  }
-  writeFileSync(suiteFile, `${JSON.stringify(suite, null, 2)}\n`);
+  const suite = resolveSuite(given, outDir);
+  writeFileSync(join(outDir, "suite.json"), `${JSON.stringify(suite, null, 2)}\n`);
 
   const gamesFile = join(outDir, "games.jsonl");
   const previous = loadResults(gamesFile);

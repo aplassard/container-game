@@ -116,3 +116,82 @@ describe("schedule", () => {
     expect(schedule(parseSuite({ ...base, rotate: false }))).toHaveLength(2);
   });
 });
+
+describe("random league", () => {
+  const pool = {
+    players: 4,
+    contestants: ["m1", "m2", "m3", "m4", "m5"].map((id) => ({ id, model: `vendor/${id}` })),
+    games: 50,
+  };
+
+  it("parses: every set of `players` contestants by default, and no seeds or rotation", () => {
+    const s = parseSuite(pool);
+    expect(s.games).toBe(50);
+    expect(s.scheduleSeed).toBeNull();
+    expect(s.seeds).toEqual([]);
+    expect(s.tables).toHaveLength(5); // C(5, 4)
+    expect(() => parseSuite({ ...pool, seeds: [1] })).toThrow(/cannot be combined/);
+    expect(() => parseSuite({ ...pool, rotate: true })).toThrow(/cannot be combined/);
+    expect(() => parseSuite({ ...base, scheduleSeed: 3 })).toThrow(/only applies/);
+    expect(() => schedule(parseSuite(pool))).toThrow(/scheduleSeed/);
+  });
+
+  it("keeps appearances, seats and pairings even, each game on its own random deal", () => {
+    const games = schedule(parseSuite({ ...pool, scheduleSeed: 42 }));
+    expect(games.map((g) => g.key).slice(0, 3)).toEqual(["g1", "g2", "g3"]);
+    const played = new Map<string, number>();
+    const seats = new Map<string, number[]>();
+    const met = new Map<string, number>();
+    for (const g of games) {
+      expect(new Set(g.seats).size).toBe(4);
+      expect(g.rotation).toBeNull();
+      g.seats.forEach((id, seat) => {
+        played.set(id, (played.get(id) ?? 0) + 1);
+        const held = seats.get(id) ?? [0, 0, 0, 0];
+        held[seat] = (held[seat] ?? 0) + 1;
+        seats.set(id, held);
+      });
+      for (const a of g.seats)
+        for (const b of g.seats) if (a < b) met.set(`${a}|${b}`, (met.get(`${a}|${b}`) ?? 0) + 1);
+    }
+    // 50 games x 4 seats over 5 contestants: 40 each.
+    expect([...played.values()]).toEqual([40, 40, 40, 40, 40]);
+    for (const held of seats.values()) {
+      expect(Math.max(...held) - Math.min(...held)).toBeLessThanOrEqual(1);
+    }
+    // Every pair of the 5 meets; each pair sits out together only when one of them sits out.
+    expect(met.size).toBe(10);
+    const meetings = [...met.values()];
+    expect(Math.max(...meetings) - Math.min(...meetings)).toBeLessThanOrEqual(2);
+    expect(new Set(games.map((g) => g.seed)).size).toBe(50);
+  });
+
+  it("is reproducible from its seed, and a longer league starts with the same games", () => {
+    const fifty = schedule(parseSuite({ ...pool, scheduleSeed: 7 }));
+    expect(schedule(parseSuite({ ...pool, scheduleSeed: 7 }))).toEqual(fifty);
+    expect(schedule(parseSuite({ ...pool, games: 80, scheduleSeed: 7 })).slice(0, 50)).toEqual(
+      fifty,
+    );
+    expect(schedule(parseSuite({ ...pool, scheduleSeed: 8 }))).not.toEqual(fifty);
+  });
+
+  it("draws from given tables too (a gauntlet), seating the challenger evenly", () => {
+    const s = parseSuite({
+      players: 3,
+      contestants: [
+        { id: "a", kind: "faux" },
+        { id: "b", kind: "faux" },
+        { id: "bot", kind: "scripted" },
+      ],
+      tables: { gauntlet: "bot" },
+      games: 12,
+      scheduleSeed: 1,
+    });
+    const games = schedule(s);
+    for (const id of ["a", "b"]) {
+      const mine = games.filter((g) => g.seats.includes(id));
+      expect(mine).toHaveLength(6);
+      expect(new Set(mine.map((g) => g.seats.indexOf(id)))).toEqual(new Set([0, 1, 2]));
+    }
+  });
+});
