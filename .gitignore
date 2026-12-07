@@ -17,3 +17,5 @@ test-results/
 playwright-report/
 # Games started with npm start
 .container-game/
+# Benchmark results (npm run bench)
+.container-bench/

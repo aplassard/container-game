@@ -116,8 +116,8 @@ children stop too.
 Needs Node.js 22.19+ on the 22 line, 24, or 26 and later. The workspace is in `packages/`: the rules
 engine (`packages/engine`) and the game server (`packages/server`, SQLite via the built-in
 `node:sqlite`; its HTTP API is described in [`docs/API.md`](docs/API.md)), the agent
-(`packages/agent`), the web UI (`packages/web`) and the launcher behind `npm start`
-(`packages/launcher`).
+(`packages/agent`), the web UI (`packages/web`), the launcher behind `npm start`
+(`packages/launcher`) and the model benchmark behind `npm run bench` (`packages/bench`).
 
 ```sh
 npm ci              # install the pinned dependencies
@@ -138,6 +138,24 @@ FC_NUM_RUNS=1000 FC_SEED=1 npm test -w packages/engine -- full-games   # more ra
 | Full-stack in the browser | `npm run build && npm run test:browser` | Playwright: `npm start`'s link opened in Chromium, a few moves through the real controls, auto-pass to the final scoring ceremony, whose totals must match the server and the launcher. `npx playwright install chromium` once (run it in `packages/launcher`), or set `PW_CHROMIUM_EXECUTABLE`. About 30 s |
 | Model checking | `npm run model-check` | TLC on every spec; see below |
 | Live smoke (spends money) | `node packages/agent/scripts/live-smoke.mjs --decisions 30 --budget 0.05` | one seat played by the real model; needs `OPENROUTER_API_KEY`; `--reasoning <level>` to try a reasoning level; see `packages/agent/README.md` |
+| Benchmark smoke | `npm run build && npm run bench -- run packages/bench/suites/smoke.json --out /tmp/bench-smoke` | a whole benchmark suite with the scripted model only: no network, no cost. About 20 s |
+
+## Benchmark
+
+`npm run bench` ranks language models by how well they play: whole games in one process over the
+real engine, each seat with its own model (or a scripted baseline). The agent, its prompt and its
+options menu are the same as in `npm start`. Every deal is played in each seat rotation, and the
+report gives a rating, scores and win rates with confidence intervals, plus legality, fallbacks,
+latency and cost per model. Runs resume where they stopped.
+
+```sh
+npm run build
+npm run bench -- run packages/bench/suites/gauntlet.json --dry-run   # what it would play
+OPENROUTER_API_KEY=... npm run bench -- run packages/bench/suites/gauntlet.json --budget 2
+```
+
+The suite format, the statistics and the costs are described in
+[`packages/bench/README.md`](packages/bench/README.md).
 
 ## Model checking
 

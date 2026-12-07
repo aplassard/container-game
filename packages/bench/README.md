@@ -1,0 +1,132 @@
+# @container/bench
+
+Language models play Container against each other and against scripted baselines, and are ranked
+by their final scores. Every game runs in one process: the real rules engine behind the stub game
+server (`@container/agent/testing`: the agent API of `docs/API.md`, per-seat views and tokens,
+deadlines, sealed bid rounds), and for each model seat the real agent (`AgentLoop` + Pi Durable
+`Brain`: the same prompt, option menu, `choose` tool and fallback as `npm start`), each seat with
+its own model.
+
+```sh
+npm ci && npm run build
+npm run bench -- run packages/bench/suites/smoke.json            # free, offline, ~20 s
+npm run bench -- run packages/bench/suites/gauntlet.json --dry-run  # what a suite would play
+export OPENROUTER_API_KEY=...
+npm run bench -- run packages/bench/suites/gauntlet.json --budget 2
+npm run bench -- report .container-bench/gauntlet                 # rebuild the report
+```
+
+Results go to `.container-bench/<suite name>/` (git-ignored; `--out` to choose):
+`games.jsonl` (one line per game: seats, score breakdown, ranks, each agent seat's decisions,
+latency, tokens and cost), `summary.json`, `report.md`, `suite.json` (the suite as resolved), and
+`logs/` (each agent seat's JSON-lines log, keys and tokens redacted). **Running the same command
+again resumes**: finished games are skipped, unfinished ones are played again, and seeds can be
+added to the suite between runs. Changing anything else (contestants, tables, timing) is refused
+for an existing directory, so results never mix.
+
+## Suites
+
+```jsonc
+{
+  "name": "gauntlet",
+  "players": 4,                 // 3-5
+  "length": "short",            // short | standard | extended
+  "contestants": [
+    { "id": "flash", "model": "deepseek/deepseek-v4.1-flash-1017" },
+    { "id": "big", "model": "vendor/model", "reasoning": "low", "maxTokens": 8000,
+      "prices": { "input": 3, "output": 15 } },
+    { "id": "local", "model": "my-model", "baseUrl": "http://127.0.0.1:8000/v1" },
+    { "id": "dry", "kind": "faux" },
+    { "id": "bot", "kind": "scripted" }
+  ],
+  "tables": { "gauntlet": "bot" },
+  "seeds": { "count": 10 },
+  "rotate": true
+}
+```
+
+**Contestants.**
+
+- `model` (the default kind) is a language model played through the agent. It uses OpenRouter
+  unless `baseUrl` names another OpenAI-compatible endpoint, which then uses
+  `CONTAINER_AGENT_CUSTOM_API_KEY` and only `reasoning: "off"`.
+  - `reasoning` is `off`, `low`, `medium` or `high`. `maxTokens` and `requestTimeoutMs` default to
+    that level's values (`packages/agent/README.md`).
+  - `prices` (USD per million tokens) only matter when the provider reports no billed cost.
+    OpenRouter does report one.
+- `faux` is the agent with its scripted model. It runs the same code path as a model, with no
+  network and no cost: use it to try out a suite.
+- `scripted` is a seat the server plays itself with the scripted policy, a weighted random choice
+  among the legal options. It answers at once and is the free baseline. It is weak: beating it is
+  a floor, not a goal.
+
+**Tables.** Each table is one contestant id per seat, so the same id may fill several seats.
+
+- A list of seatings, e.g. `[["a", "b", "bot", "bot"]]`.
+- `{ "gauntlet": "bot" }`: every other contestant alone against a full table of `bot`. Cheap, and
+  the opponents never change, so scores stay comparable between runs and contestants.
+- `{ "roundRobin": true, "exclude": ["bot"] }`: every set of `players` distinct contestants.
+
+**Seeds and rotation.** A seed fixes the deal: the factories and every player's secret scoring
+card. With `rotate` (the default) each table is played in every cyclic rotation, so each
+contestant sits in each seat once per deal. That cancels both a seat advantage and a lucky card.
+Games = tables × seeds × players.
+
+**Timing.** These default to what the slowest reasoning level present needs: with reasoning off,
+90 s per decision and 30 s sealed bid rounds. Otherwise the launcher's recommended deadlines apply.
+
+- `deadlineMs`: time per decision.
+- `bidWindowMs`: every sealed round stays open this long for all bidders, so it sets the pace of
+  the auctions.
+- `marginMs`: the agent posts the default this long before the deadline.
+- `maxAttempts`: model runs per decision.
+- `maxGameMinutes`: a game still running after this is stopped and recorded as unfinished.
+
+A slow model loses moves to its own fallbacks. That is part of the score at a given timing, and it
+shows separately in the report.
+
+## The report
+
+- **Leaderboard**, best first:
+  - **Rating**: Bradley–Terry fitted to every pair of different contestants at a table (the higher
+    final score wins the pair), on an Elo scale with mean 1000.
+  - **Score**: the final score in game dollars.
+  - **Margin**: the score minus the mean of the other seats.
+  - **Win rate**: a shared win counts 1/k.
+  - **Mean rank**.
+
+  Brackets are 95% intervals from a bootstrap that resamples **whole deals**: the rotations of one
+  deal are correlated. With few deals the intervals are wide.
+- **How the agents played**:
+  - legal on the first try, resolved by the model, fallbacks;
+  - invalid picks per decision, moves the server resolved by its deadline;
+  - latency p50 / p95, tokens per decision, cost per game and in total, crashed seats.
+- **Head to head**: how often each contestant outscored each other one when they shared a table.
+- **Seat check**: the mean score by seat, which shows the seat advantage that rotation cancels.
+
+## Cost and time (estimates)
+
+A short 4-player game has roughly 40-60 decisions per seat, with prompts of about 1.4-2.2k input
+tokens and very short answers when reasoning is off. That is ~100k input tokens per model seat per
+game. Price a run from that and the models' rates, or run 1-2 seeds with `--budget` first: the
+report gives the measured cost per game.
+
+- `--budget` is checked before each game starts. Games already running still finish, so with
+  `--concurrency n` a run can go past it by up to n games.
+- A game takes minutes: the sealed bid rounds wait out their window.
+- `--concurrency` (default 2) runs games in parallel. Mind the provider's rate limits.
+
+Before a long run, check each model with a short one. Some models reason even when asked not to,
+and the 256-token output limit at `reasoning: "off"` can cut them off before the tool call. That
+shows as a high fallback rate: raise that contestant's `maxTokens`.
+
+## What this measures, and what it does not
+
+- It measures play from the agent's prompt (`packages/agent/src/prompt.ts`), through its option
+  menu. That includes the summary of the rules and strategy in that prompt, which every model gets.
+- Changing the prompt changes the benchmark. Compare results only across runs made with the same
+  version of the code.
+- No sampling temperature is set: each provider's default applies. That is one reason to play many
+  deals.
+- The scripted baseline is random-ish. Telling strong models apart needs them at the same table: a
+  league.
