@@ -189,6 +189,15 @@ any model fails, and quotes the provider's message. Each check costs a fraction 
 - a model that answers without calling the tool;
 - an output limit too small for the model's reasoning.
 
+It also prints each model's reasoning tokens. If a model was given a reasoning level but used no
+reasoning tokens, it still passes, with a warning. That is how Anthropic models behaved while the
+agent forced the tool: they silently switched thinking off, so Claude Haiku 5.5 "low" and "medium"
+played as the same model with no reasoning. The agent now lets those models pick the tool
+themselves (`packages/agent/README.md`). The warning cannot be a failure, because some models skip
+reasoning on the preflight's easy question but reason in a game: GPT-6.2 Sol at `low`, and Claude
+Haiku 5.5 itself, which reasoned about 360 tokens per decision in a real game. After a game, check
+the reasoning tokens in the report's "How the agents played" table.
+
 A model can still fail partway through a game, for example on rate limits or slow replies. The
 report flags any contestant that resolved fewer than half of its decisions itself, because its
 results then measure the fallback defaults rather than the model.

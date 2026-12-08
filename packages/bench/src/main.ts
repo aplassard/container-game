@@ -112,6 +112,7 @@ async function preflightReport(suite: Suite): Promise<boolean> {
   const checks = await preflightAll(suite.contestants.filter((c) => seated.has(c.id)));
   for (const r of checks) {
     console.log(`preflight ${r.ok ? "ok  " : "FAIL"} ${r.id}: ${r.detail} (${r.ms} ms)`);
+    if (r.warning) console.log(`  warning: ${r.warning}`);
   }
   return checks.every((r) => r.ok);
 }

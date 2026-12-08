@@ -109,6 +109,18 @@ describe("the request payload", () => {
       });
     }
   });
+  it("lets an Anthropic model that reasons pick the tool itself (forcing it turns thinking off)", () => {
+    const claude = { ...base, model: "anthropic/claude-haiku-5.5" };
+    expect(providerPayload(claude, OPENROUTER_PROVIDER, "low")?.tool_choice).toBe("auto");
+    expect(providerPayload(claude, OPENROUTER_PROVIDER, "off")?.tool_choice).toEqual({
+      type: "function",
+      function: { name: "choose" },
+    });
+    expect(providerPayload(base, OPENROUTER_PROVIDER, "high")?.tool_choice).toEqual({
+      type: "function",
+      function: { name: "choose" },
+    });
+  });
   it("on another endpoint: standard fields only", () => {
     const p = providerPayload(base, CUSTOM_PROVIDER, "off");
     expect(p?.reasoning).toBeUndefined();

@@ -52,8 +52,9 @@ describe("preflight", () => {
       "Bearer or-key",
     );
 
-    await preflight(model("low"), env, fake(200, toolCall, seen));
+    const low = await preflight(model("low"), env, fake(200, toolCall, seen));
     expect(JSON.parse(String(seen[1]?.init.body)).reasoning).toEqual({ effort: "low" });
+    expect(low.warning).toBeUndefined();
 
     // A custom endpoint: its own key, no OpenRouter fields.
     await preflight(model("local"), env, fake(200, toolCall, seen));
@@ -62,6 +63,19 @@ describe("preflight", () => {
     expect((seen[2]?.init.headers as Record<string, string> | undefined)?.authorization).toBe(
       "Bearer custom-key",
     );
+  });
+
+  it("warns when a model asked to reason reports no reasoning tokens", async () => {
+    const usage = (reasoning_tokens: number) => ({
+      ...toolCall,
+      usage: { ...toolCall.usage, completion_tokens_details: { reasoning_tokens } },
+    });
+    const none = await preflight(model("low"), env, fake(200, usage(0)));
+    expect(none).toMatchObject({ ok: true });
+    expect(none.detail).toContain("(0 reasoning)");
+    expect(none.warning).toContain("ignoring the setting");
+    expect((await preflight(model("low"), env, fake(200, usage(120)))).warning).toBeUndefined();
+    expect((await preflight(model("off"), env, fake(200, usage(0)))).warning).toBeUndefined();
   });
 
   it("fails with the provider's message, a missing tool call, or a cut-off reply", async () => {

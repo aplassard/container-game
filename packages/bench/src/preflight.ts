@@ -3,7 +3,8 @@
 // model id, a refused key, a model that cannot turn reasoning off ("Reasoning is mandatory for this
 // endpoint"), one without tool calls, or an output limit too small for the model's reasoning shows
 // up at once with the provider's own message, rather than as a game of fallbacks. Costs a fraction
-// of a cent per model.
+// of a cent per model. A model asked to reason that reports no reasoning tokens passes with a
+// warning: it may be ignoring the setting (as Anthropic models did with a forced tool).
 
 import {
   CUSTOM_PROVIDER,
@@ -20,6 +21,8 @@ export interface PreflightResult {
   ok: boolean;
   /** What went wrong, or what the check cost. */
   detail: string;
+  /** Passed, but something looks off. */
+  warning?: string;
   ms: number;
 }
 
@@ -56,10 +59,11 @@ export async function preflight(
   fetchFn: typeof fetch = fetch,
 ): Promise<PreflightResult> {
   const started = performance.now();
-  const done = (ok: boolean, detail: string): PreflightResult => ({
+  const done = (ok: boolean, detail: string, warning?: string): PreflightResult => ({
     id: c.id,
     ok,
     detail,
+    ...(warning === undefined ? {} : { warning }),
     ms: Math.round(performance.now() - started),
   });
   const openRouter = isOpenRouter(c.baseUrl);
@@ -100,7 +104,11 @@ export async function preflight(
       finish_reason?: string;
       message?: { tool_calls?: { function?: { name?: string } }[] };
     }[];
-    usage?: { completion_tokens?: number; cost?: number };
+    usage?: {
+      completion_tokens?: number;
+      completion_tokens_details?: { reasoning_tokens?: number };
+      cost?: number;
+    };
     error?: unknown;
   };
   if (r.error) return done(false, message(json));
@@ -114,10 +122,14 @@ export async function preflight(
     return done(false, why);
   }
   const out = r.usage?.completion_tokens;
+  const reasoned = r.usage?.completion_tokens_details?.reasoning_tokens;
   const cost = r.usage?.cost;
   return done(
     true,
-    `tool call ok${out === undefined ? "" : `, ${out} output tokens`}${typeof cost === "number" ? `, $${cost.toFixed(6)}` : ""}`,
+    `tool call ok${out === undefined ? "" : `, ${out} output tokens`}${reasoned === undefined ? "" : ` (${reasoned} reasoning)`}${typeof cost === "number" ? `, $${cost.toFixed(6)}` : ""}`,
+    c.reasoning !== "off" && reasoned === 0
+      ? `no reasoning tokens at reasoning "${c.reasoning}": the model may be ignoring the setting (some models also skip reasoning on an easy question; check the report's reasoning tokens after a game)`
+      : undefined,
   );
 }
 

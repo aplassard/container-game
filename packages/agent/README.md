@@ -64,6 +64,13 @@ warning). `CONTAINER_AGENT_NO_DEADLINE_MS`, the thinking time for a decision wit
 instead of 60 s.
 The safety margin does not change with the level: it covers posting the fallback, not thinking.
 
+Every request forces the `choose` tool, except for an Anthropic model (`anthropic/...`) with
+reasoning on. With a forced tool, or any tool required, Anthropic models switch extended thinking
+off without an error. Measured on `anthropic/claude-haiku-5.5` at `medium`: 0 reasoning tokens with
+the tool forced, 379 with `tool_choice: "auto"`. So with any level but `off`, those models get
+`"auto"` and call the tool themselves. A reply without the tool is retried with a note, like any
+reply that makes no move.
+
 Measured on the default model at `high` (16000-token limit): about 6.3k output tokens and $0.0036
 per decision against $0.00015 with reasoning off; in a short game with a 180 s deadline, p50 23 s
 (28 s in an earlier 5-decision smoke run), p95 159 s per decision, and 7 of 177 decisions still fell
