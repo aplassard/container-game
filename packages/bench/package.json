@@ -1,0 +1,27 @@
+{
+  "name": "@container/bench",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "bin": {
+    "container-bench": "./dist/main.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@container/agent": "0.0.0",
+    "@container/engine": "0.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "22.19.21"
+  }
+}

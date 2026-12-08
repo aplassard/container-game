@@ -1,0 +1,25 @@
+{
+  "$comment": "Free and offline: checks a suite runs end to end. faux seats go through the real agent (prompt, menu, choose tool, fallback) with the scripted model; scripted seats are played by the server. Results are random-policy noise.",
+  "name": "smoke",
+  "players": 3,
+  "length": "short",
+  "contestants": [
+    {
+      "id": "faux-a",
+      "kind": "faux"
+    },
+    {
+      "id": "faux-b",
+      "kind": "faux"
+    },
+    {
+      "id": "bot",
+      "kind": "scripted"
+    }
+  ],
+  "deadlineMs": 5000,
+  "bidWindowMs": 1500,
+  "marginMs": 300,
+  "maxGameMinutes": 5,
+  "games": 6
+}

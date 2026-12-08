@@ -267,6 +267,11 @@ function remoteModels(config: Extract<ModelConfig, { kind: "openrouter" }>): {
  * a reasoning model. Its response parsing does not depend on that flag: reasoning deltas become
  * thinking blocks, the tool call is parsed as usual, and `completion_tokens` (reasoning included)
  * is what is counted and priced.
+ *
+ * The one exception to the forced tool: an Anthropic model with reasoning on. Anthropic models
+ * turn extended thinking off, without a word, when a tool is forced or any tool is required, so
+ * the level would do nothing. They get `tool_choice: "auto"` and choose the tool themselves; a
+ * reply without the tool is retried with a note, like any reply that makes no move.
  */
 export function providerPayload(
   payload: unknown,
@@ -274,12 +279,19 @@ export function providerPayload(
   reasoning: ReasoningLevel,
 ): Record<string, unknown> | undefined {
   if (typeof payload !== "object" || payload === null) return undefined;
+  const body = payload as Record<string, unknown>;
+  const openRouter = provider === OPENROUTER_PROVIDER;
+  const thinksOnlyUnforced =
+    openRouter &&
+    reasoning !== "off" &&
+    typeof body.model === "string" &&
+    body.model.startsWith("anthropic/");
   return {
-    ...(payload as Record<string, unknown>),
-    ...(provider === OPENROUTER_PROVIDER
+    ...body,
+    ...(openRouter
       ? { reasoning: reasoning === "off" ? { enabled: false } : { effort: reasoning } }
       : {}),
-    tool_choice: { type: "function", function: { name: "choose" } },
+    tool_choice: thinksOnlyUnforced ? "auto" : { type: "function", function: { name: "choose" } },
     parallel_tool_calls: false,
   };
 }

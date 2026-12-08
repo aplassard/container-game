@@ -1,0 +1,27 @@
+{
+  "$comment": "A random league: the models play each other in 40 games, each on a fresh random deal, with the players and seats of every game drawn to keep them even. Add models to the pool freely: with more models than seats, the tables rotate through them. Rerun the same command to resume, or raise games to extend. Model ids other than the agent's default are examples: check them on openrouter.ai/models (the run's preflight also does).",
+  "name": "league",
+  "players": 4,
+  "length": "short",
+  "contestants": [
+    {
+      "id": "deepseek-flash",
+      "model": "deepseek/deepseek-v4.1-flash-1017"
+    },
+    {
+      "id": "gpt-5-mini",
+      "model": "openai/gpt-5-mini",
+      "reasoning": "low"
+    },
+    {
+      "id": "gemini-3.8-flash",
+      "model": "google/gemini-3.8-flash",
+      "reasoning": "low"
+    },
+    {
+      "id": "claude-haiku",
+      "model": "anthropic/claude-haiku-4.5"
+    }
+  ],
+  "games": 40
+}
