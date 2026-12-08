@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { runGame } from "../src/run-game.js";
-import { loadResults, runSuite } from "../src/run-suite.js";
+import { loadResults, resolveSuite, runSuite } from "../src/run-suite.js";
 import { parseSuite, SuiteError, schedule } from "../src/suite.js";
 
 const CUSTOM_KEY = "bench-test-custom-key-4242";
@@ -213,6 +213,23 @@ describe("runSuite", () => {
       }),
     ).rejects.toThrow(SuiteError);
   }, 180_000);
+
+  it("lets a league withdraw a contestant, even from results stored before withdrawals existed", () => {
+    const outDir = temp();
+    const league = {
+      name: "league",
+      contestants: ["m1", "m2", "m3", "m4", "m5"].map((id) => ({ id, kind: "faux" })),
+      games: 10,
+      ...timing,
+    };
+    const { withdrawn: _, ...old } = parseSuite({ ...league, scheduleSeed: 5 });
+    writeFileSync(join(outDir, "suite.json"), JSON.stringify(old));
+    const resolved = resolveSuite(parseSuite({ ...league, withdrawn: ["m5"] }), outDir);
+    expect(resolved).toMatchObject({ scheduleSeed: 5, withdrawn: ["m5"] });
+    expect(() =>
+      resolveSuite(parseSuite({ ...league, games: 10, maxAttempts: 7 }), outDir),
+    ).toThrow(SuiteError);
+  });
 
   it("stops starting games once the budget is spent", async () => {
     const outDir = temp();

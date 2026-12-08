@@ -6,8 +6,9 @@
 //   <out>/logs/        each agent seat's JSON-lines log (keys and tokens redacted)
 //
 // A rerun with the same --out skips the games already finished and plays the rest (unfinished
-// ones again); the last line for a game key wins. Seeds may be added to a suite between runs;
-// anything else that changes the games refuses to mix results.
+// ones again); the last line for a game key wins. Seeds may be added to a suite between runs, a
+// league may be lengthened, and contestants may be withdrawn; anything else that changes the games
+// refuses to mix results.
 
 import { randomInt } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -15,7 +16,7 @@ import { join } from "node:path";
 import { markdownReport } from "./report.js";
 import { type GameResult, runGame } from "./run-game.js";
 import { summarize } from "./stats.js";
-import { type GameSpec, type Suite, SuiteError, schedule } from "./suite.js";
+import { type GameSpec, type Played, type Suite, SuiteError, schedule } from "./suite.js";
 
 export interface RunSuiteOptions {
   outDir: string;
@@ -56,10 +57,10 @@ export function loadResults(file: string): GameResult[] {
 
 /**
  * What must not change between runs into the same directory. The seeds of a fixed schedule and the
- * number of games of a league may grow, and the time cap may change.
+ * number of games of a league may grow, the time cap may change, and contestants may be withdrawn.
  */
 function fingerprint(suite: Suite): string {
-  const { seeds: _seeds, games, maxGameMs: _max, scheduleSeed: _s, ...rest } = suite;
+  const { seeds: _seeds, games, maxGameMs: _max, scheduleSeed: _s, withdrawn: _w, ...rest } = suite;
   return JSON.stringify({ ...rest, league: games !== null });
 }
 
@@ -92,6 +93,18 @@ export function resolveSuite(suite: Suite, outDir: string): Suite {
   return suite;
 }
 
+/** The finished games of a results list, as they were played, by key. */
+export function finishedGames(results: readonly GameResult[]): Map<string, Played> {
+  return new Map(
+    results
+      .filter((g) => g.status === "finished")
+      .map((g) => [
+        g.key,
+        { table: g.table, seed: g.seed, seats: g.seats.map((s) => s.contestant) },
+      ]),
+  );
+}
+
 export function writeReport(outDir: string, suiteName: string): string {
   const results = loadResults(join(outDir, "games.jsonl"));
   const summary = summarize(suiteName, results);
@@ -109,8 +122,8 @@ export async function runSuite(given: Suite, options: RunSuiteOptions): Promise<
 
   const gamesFile = join(outDir, "games.jsonl");
   const previous = loadResults(gamesFile);
-  const finished = new Set(previous.filter((g) => g.status === "finished").map((g) => g.key));
-  const all = schedule(suite);
+  const finished = finishedGames(previous);
+  const all = schedule(suite, finished);
   const pending = all.filter((g) => !finished.has(g.key));
   const results = new Map(previous.map((g) => [g.key, g]));
   const spent = (): number =>

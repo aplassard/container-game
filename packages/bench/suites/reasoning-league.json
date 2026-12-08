@@ -1,5 +1,5 @@
 {
-  "$comment": "Models and reasoning levels as separate entrants, in a random league. The timing is the default for the slowest level present (high): 240 s per decision and 180 s sealed bid rounds, so that high reasoning is not cut short.",
+  "$comment": "Models and reasoning levels as separate entrants, in a random league. The timing is the default for the slowest level present (high): 240 s per decision and 180 s sealed bid rounds, so that high reasoning is not cut short. gemini-4-neon-medium was withdrawn after its first games, for cost: they still count, and it plays no more.",
   "name": "reasoning-league",
   "players": 4,
   "length": "short",
@@ -25,5 +25,6 @@
     { "id": "gemini-4-neon-low", "model": "google/gemini-4-neon", "reasoning": "low" },
     { "id": "gemini-4-neon-medium", "model": "google/gemini-4-neon", "reasoning": "medium" }
   ],
-  "games": 60
+  "games": 60,
+  "withdrawn": ["gemini-4-neon-medium"]
 }

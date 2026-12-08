@@ -14,8 +14,8 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { preflightAll } from "./preflight.js";
 import type { GameResult } from "./run-game.js";
-import { loadResults, resolveSuite, runSuite, writeReport } from "./run-suite.js";
-import { parseSuite, type Suite, SuiteError, schedule } from "./suite.js";
+import { finishedGames, loadResults, resolveSuite, runSuite, writeReport } from "./run-suite.js";
+import { type Played, parseSuite, type Suite, SuiteError, schedule } from "./suite.js";
 
 const USAGE = `Usage:
   container-bench run <suite.json> [options]   play the suite's games (resumes into --out)
@@ -52,8 +52,8 @@ function seconds(ms: number): string {
   return s >= 60 ? `${Math.floor(s / 60)}m${String(s % 60).padStart(2, "0")}s` : `${s}s`;
 }
 
-function describe(suite: Suite, stored: boolean): string {
-  const games = schedule(suite);
+function describe(suite: Suite, stored: boolean, finished: Map<string, Played>): string {
+  const games = schedule(suite, finished);
   const perContestant = new Map<string, number>();
   const perSeat = new Map<string, number[]>();
   for (const g of games) {
@@ -82,8 +82,9 @@ function describe(suite: Suite, stored: boolean): string {
           ? "the agent with its scripted model (no network)"
           : "scripted seat (no agent, no network)";
     const seats = perSeat.get(c.id);
+    const out = suite.withdrawn.includes(c.id) ? " [withdrawn: plays no more games]" : "";
     lines.push(
-      `  ${c.id}: ${what}; ${perContestant.get(c.id) ?? 0} seat-games${seats ? ` (by seat ${seats.join("/")})` : ""}`,
+      `  ${c.id}: ${what}; ${perContestant.get(c.id) ?? 0} seat-games${seats ? ` (by seat ${seats.join("/")})` : ""}${out}`,
     );
   }
   return lines.join("\n");
@@ -107,7 +108,7 @@ function line(r: GameResult): string {
 
 /** Preflights every seated model and prints the results; true if all passed. */
 async function preflightReport(suite: Suite): Promise<boolean> {
-  const seated = new Set(suite.tables.flat());
+  const seated = new Set(suite.tables.flat().filter((id) => !suite.withdrawn.includes(id)));
   const checks = await preflightAll(suite.contestants.filter((c) => seated.has(c.id)));
   for (const r of checks) {
     console.log(`preflight ${r.ok ? "ok  " : "FAIL"} ${r.id}: ${r.detail} (${r.ms} ms)`);
@@ -169,7 +170,8 @@ async function main(argv: string[]): Promise<number> {
     suite.scheduleSeed === null ||
     given.scheduleSeed !== null ||
     existsSync(join(outDir, "suite.json"));
-  console.log(describe(suite, stored));
+  const previous = loadResults(join(outDir, "games.jsonl")).filter((g) => g.status === "finished");
+  console.log(describe(suite, stored, finishedGames(previous)));
   if (values["dry-run"]) return 0;
   checkKeys(suite);
   if (!values["skip-preflight"]) {
@@ -182,7 +184,6 @@ async function main(argv: string[]): Promise<number> {
     }
   }
 
-  const previous = loadResults(join(outDir, "games.jsonl")).filter((g) => g.status === "finished");
   console.log(
     `results: ${outDir}${previous.length > 0 ? ` (resuming: ${previous.length} game(s) already finished)` : ""}`,
   );

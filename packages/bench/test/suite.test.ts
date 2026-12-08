@@ -175,6 +175,27 @@ describe("random league", () => {
     expect(schedule(parseSuite({ ...pool, scheduleSeed: 8 }))).not.toEqual(fifty);
   });
 
+  it("withdraws a contestant: its finished games stay, no other game seats it", () => {
+    const full = schedule(parseSuite({ ...pool, scheduleSeed: 7 }));
+    // Finished games scattered through the league, as concurrency leaves them.
+    const done = new Map(
+      full.filter((_, i) => i < 10 || i % 7 === 0).map((g) => [g.key, g] as const),
+    );
+    // Nothing withdrawn: the finished games change nothing.
+    expect(schedule(parseSuite({ ...pool, scheduleSeed: 7 }), done)).toEqual(full);
+
+    const s = parseSuite({ ...pool, scheduleSeed: 7, withdrawn: ["m5"] });
+    const games = schedule(s, done);
+    expect(games).toHaveLength(50);
+    for (const g of games) {
+      const before = done.get(g.key);
+      if (before) expect(g).toEqual(before);
+      else expect(g.seats).not.toContain("m5");
+    }
+    expect(() => parseSuite({ ...pool, withdrawn: ["nobody"] })).toThrow(/withdrawn/);
+    expect(() => parseSuite({ ...pool, withdrawn: ["m1", "m2"] })).toThrow(/no table/);
+  });
+
   it("draws from given tables too (a gauntlet), seating the challenger evenly", () => {
     const s = parseSuite({
       players: 3,

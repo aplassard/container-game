@@ -74,6 +74,11 @@ export interface Suite {
    * results), unless the suite gives one.
    */
   scheduleSeed: number | null;
+  /**
+   * Contestants taken out of the running: the games they finished still count, and no game not
+   * yet finished seats them. May change between runs into the same results.
+   */
+  withdrawn: string[];
   /** Time an agent seat has per decision. */
   deadlineMs: number;
   /** How long each sealed delivery round stays open (for every bidder). */
@@ -289,6 +294,7 @@ export function parseSuite(raw: unknown): Suite {
       "rotate",
       "games",
       "scheduleSeed",
+      "withdrawn",
       "deadlineMs",
       "bidWindowMs",
       "marginMs",
@@ -345,6 +351,16 @@ export function parseSuite(raw: unknown): Suite {
     players,
     contestants,
   );
+  const withdrawn = raw.withdrawn ?? [];
+  if (
+    !Array.isArray(withdrawn) ||
+    withdrawn.some((id) => typeof id !== "string" || !contestants.some((c) => c.id === id))
+  ) {
+    throw new SuiteError("withdrawn must list contestant ids");
+  }
+  if (!tableList.some((t) => t.every((id) => !withdrawn.includes(id)))) {
+    throw new SuiteError("withdrawn leaves no table to play");
+  }
   // Unused contestants are allowed (a shared contestants list across suites), but say nothing.
   return {
     name,
@@ -357,6 +373,7 @@ export function parseSuite(raw: unknown): Suite {
     games: random ? int(raw.games, "games", 1, 100_000) : null,
     scheduleSeed:
       raw.scheduleSeed === undefined ? null : int(raw.scheduleSeed, "scheduleSeed", 0, 2 ** 31 - 1),
+    withdrawn: [...new Set(withdrawn as string[])],
     deadlineMs,
     bidWindowMs,
     marginMs,
@@ -430,7 +447,12 @@ function compare(a: readonly number[], b: readonly number[]): number {
  * pairings have met least), seated so each contestant takes the seats it has had least, on a fresh
  * deal; every tie drawn at random. Sequential, so a longer league starts with the same games.
  */
-function league(suite: Suite, games: number, scheduleSeed: number): GameSpec[] {
+function league(
+  suite: Suite,
+  games: number,
+  scheduleSeed: number,
+  finished: ReadonlyMap<string, Played>,
+): GameSpec[] {
   const rng = new Rng(scheduleSeed);
   const played = new Map<string, number>();
   const met = new Map<string, number>();
@@ -440,21 +462,29 @@ function league(suite: Suite, games: number, scheduleSeed: number): GameSpec[] {
     const ids = [...new Set(table)];
     return ids.flatMap((a, i) => ids.slice(i + 1).map((b) => pairKey(a, b)));
   };
+  const open = suite.tables
+    .map((t, i) => ({ t, i }))
+    .filter(({ t }) => t.every((id) => !suite.withdrawn.includes(id)));
   const out: GameSpec[] = [];
   for (let n = 1; n <= games; n++) {
     const table = cheapest(
-      suite.tables.map((t, i) => ({ t, i })),
+      open,
       ({ t }) => [
         t.reduce((sum, id) => sum + (played.get(id) ?? 0), 0),
         pairs(t).reduce((sum, k) => sum + (met.get(k) ?? 0), 0),
       ],
       rng,
     );
-    const seats = cheapest(
+    const drawn = cheapest(
       orderings(table.t),
       (o) => [o.reduce((sum, id, seat) => sum + (seatsHeld.get(id)?.[seat] ?? 0), 0)],
       rng,
     );
+    const seed = rng.int(0, 2 ** 31 - 1);
+    // A finished game stays as it was played (its draw may predate a withdrawal), and the later
+    // draws balance around it.
+    const done = finished.get(`g${n}`);
+    const seats = done ? done.seats : drawn;
     seats.forEach((id, seat) => {
       played.set(id, (played.get(id) ?? 0) + 1);
       const held = seatsHeld.get(id) ?? Array<number>(suite.players).fill(0);
@@ -464,8 +494,8 @@ function league(suite: Suite, games: number, scheduleSeed: number): GameSpec[] {
     for (const k of pairs(seats)) met.set(k, (met.get(k) ?? 0) + 1);
     out.push({
       key: `g${n}`,
-      table: table.i,
-      seed: rng.int(0, 2 ** 31 - 1),
+      table: done ? done.table : table.i,
+      seed: done ? done.seed : seed,
       rotation: null,
       seats,
     });
@@ -473,17 +503,24 @@ function league(suite: Suite, games: number, scheduleSeed: number): GameSpec[] {
   return out;
 }
 
+/** A game already finished, as it was played. */
+export type Played = Pick<GameSpec, "table" | "seed" | "seats">;
+
 /**
  * Every game of the suite. A fixed schedule is seed-major (all tables and rotations of the first
  * deal, then the next), so a run stopped early still has whole deals to compare. A random league
- * needs its `scheduleSeed` (runSuite picks and stores one).
+ * needs its `scheduleSeed` (runSuite picks and stores one). `finished` holds the games already
+ * played, by key: they keep their seats and deal, and a withdrawn contestant is seated in no other.
  */
-export function schedule(suite: Suite): GameSpec[] {
+export function schedule(
+  suite: Suite,
+  finished: ReadonlyMap<string, Played> = new Map(),
+): GameSpec[] {
   if (suite.games !== null) {
     if (suite.scheduleSeed === null) {
       throw new SuiteError("a random league needs a scheduleSeed to draw its games from");
     }
-    return league(suite, suite.games, suite.scheduleSeed);
+    return league(suite, suite.games, suite.scheduleSeed, finished);
   }
   const out: GameSpec[] = [];
   for (const seed of suite.seeds) {
@@ -491,7 +528,9 @@ export function schedule(suite: Suite): GameSpec[] {
       const rotations = suite.rotate ? table.length : 1;
       for (let r = 0; r < rotations; r++) {
         const seats = table.map((_, s) => table[(s + r) % table.length] as string);
-        out.push({ key: `t${t}-s${seed}-r${r}`, table: t, seed, rotation: r, seats });
+        const key = `t${t}-s${seed}-r${r}`;
+        if (seats.some((id) => suite.withdrawn.includes(id)) && !finished.has(key)) continue;
+        out.push({ key, table: t, seed, rotation: r, seats });
       }
     });
   }
