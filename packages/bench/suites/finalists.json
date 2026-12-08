@@ -1,0 +1,18 @@
+{
+  "$comment": "The front runners of reasoning-league.json, plus Claude Haiku 5.5 now that the agent lets it reason (it did not there). Timing is the default for the slowest level present (high): 240 s per decision, 180 s sealed bid rounds.",
+  "name": "finalists",
+  "players": 4,
+  "length": "short",
+  "contestants": [
+    { "id": "gpt-6.2-sol-low", "model": "openai/gpt-6.2-sol", "reasoning": "low" },
+    { "id": "gemini-4-neon-low", "model": "google/gemini-4-neon", "reasoning": "low" },
+    {
+      "id": "deepseek-flash-high",
+      "model": "deepseek/deepseek-v4.1-flash-1017",
+      "reasoning": "high"
+    },
+    { "id": "haiku-5.5-low", "model": "anthropic/claude-haiku-5.5", "reasoning": "low" },
+    { "id": "haiku-5.5-medium", "model": "anthropic/claude-haiku-5.5", "reasoning": "medium" }
+  ],
+  "games": 30
+}
