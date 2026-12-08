@@ -5,6 +5,7 @@
 //   container-bench run <suite.json> [--out <dir>] [--concurrency <n>] [--budget <usd>]
 //                       [--log-level debug|info|warn|error] [--keep-dbs] [--dry-run]
 //   container-bench report <out-dir>
+//   container-bench preflight <suite.json>
 //
 // Exit codes: 0 done (or stopped by --budget / Ctrl-C, results kept), 1 failure, 2 usage error.
 
@@ -19,6 +20,7 @@ import { parseSuite, type Suite, SuiteError, schedule } from "./suite.js";
 const USAGE = `Usage:
   container-bench run <suite.json> [options]   play the suite's games (resumes into --out)
   container-bench report <out-dir>             rewrite summary.json and report.md from games.jsonl
+  container-bench preflight <suite.json>       check each model accepts its settings (one tiny request each)
 
 Options for run:
   --out <dir>          results directory (default .container-bench/<suite name>)
@@ -103,6 +105,16 @@ function line(r: GameResult): string {
   return `${r.key} ${r.status} in ${seconds(r.durationMs)}: ${seats}${r.error ? ` (${r.error})` : ""}`;
 }
 
+/** Preflights every seated model and prints the results; true if all passed. */
+async function preflightReport(suite: Suite): Promise<boolean> {
+  const seated = new Set(suite.tables.flat());
+  const checks = await preflightAll(suite.contestants.filter((c) => seated.has(c.id)));
+  for (const r of checks) {
+    console.log(`preflight ${r.ok ? "ok  " : "FAIL"} ${r.id}: ${r.detail} (${r.ms} ms)`);
+  }
+  return checks.every((r) => r.ok);
+}
+
 async function main(argv: string[]): Promise<number> {
   const { values, positionals } = parseArgs({
     args: argv,
@@ -122,6 +134,12 @@ async function main(argv: string[]): Promise<number> {
   if (values.help || !command) {
     console.log(USAGE);
     return values.help ? 0 : 2;
+  }
+  if (command === "preflight") {
+    if (!target) throw new UsageError("preflight needs the suite file");
+    const suite = readSuite(target);
+    checkKeys(suite);
+    return (await preflightReport(suite)) ? 0 : 2;
   }
   if (command === "report") {
     if (!target) throw new UsageError("report needs the results directory");
@@ -157,12 +175,7 @@ async function main(argv: string[]): Promise<number> {
   if (!values["skip-preflight"]) {
     // One tiny request per model that plays: a refused model fails here, not as a game of
     // fallbacks.
-    const seated = new Set(suite.tables.flat());
-    const checks = await preflightAll(suite.contestants.filter((c) => seated.has(c.id)));
-    for (const r of checks) {
-      console.log(`preflight ${r.ok ? "ok  " : "FAIL"} ${r.id}: ${r.detail} (${r.ms} ms)`);
-    }
-    if (checks.some((r) => !r.ok)) {
+    if (!(await preflightReport(suite))) {
       throw new UsageError(
         "a model failed its preflight request; fix the suite (model id, reasoning, maxTokens) or pass --skip-preflight",
       );
