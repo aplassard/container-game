@@ -2,95 +2,107 @@
 // legal ones enabled and a reason under each disabled one; out of turn, the decision they owe
 // (opened automatically). Also hosts the composer dialog.
 
-import type { PublicPlayer, TurnMoves } from "@container/engine";
+import { type PlayerView, type PublicPlayer, sumLots, type TurnMoves } from "@container/engine";
 import { type ReactNode, useEffect, useRef } from "react";
 import type { OpenDecision } from "../../client/api.js";
 import * as B from "../../game/choices.js";
-import { poss } from "../../game/describe.js";
 import { useGame } from "../context.js";
+import { Icon } from "../Icon.js";
 import { DECISION_DOING } from "../PlayerStatus.js";
 import { type Composer, usePlay } from "./context.js";
 import { DecisionComposer } from "./out.js";
 import { TurnComposer } from "./turn.js";
 
 interface ActionDef {
-  key: string;
+  key: Exclude<Composer["kind"], "loan" | "decision">;
   label: string;
   detail: string;
-  composer: Composer | null;
   /** Null when enabled. */
   blocked: string | null;
   testId: string;
 }
 
-function actionsFor(m: TurnMoves, me: PublicPlayer, nameOf: (p: number) => string): ActionDef[] {
+function actionsFor(m: TurnMoves, me: PublicPlayer, turn: PlayerView["turn"]): ActionDef[] {
   const f = m.build.factory;
   const w = m.build.warehouse;
   const cheapest = [f?.cost, w?.cost].filter((x): x is number => x !== undefined);
   const hp = m.harborPurchase;
-  const docked = typeof me.ship.location === "object" ? me.ship.location.harbor : null;
+  const harborFull =
+    sumLots(me.harborLots) + me.reserveTokens.harbor.reduce((n, r) => n + r, 0) >= me.harborStorage;
+  const noActions = m.actionsLeft === 0 ? "No actions left." : null;
   return [
     {
       key: "build",
       label: "Build",
-      detail: cheapest.length ? `from $${Math.min(...cheapest)}` : "factory or warehouse",
-      composer: { kind: "build" },
-      blocked:
-        f || w
-          ? null
-          : m.actionsLeft === 0
-            ? "No actions left."
-            : "Nothing you can afford or build.",
+      detail: cheapest.length ? `From $${Math.min(...cheapest)}` : "Factory or warehouse",
+      blocked: f || w ? null : (noActions ?? "No affordable buildings."),
       testId: "action-build",
     },
     {
       key: "produce",
       label: "Produce",
       detail: m.produce
-        ? `$${m.produce.wage} wage · ${B.plural(m.produce.count, "container")}`
+        ? `$${m.produce.wage} wage · ${B.plural(m.produce.count, "unit")}`
         : "once per turn",
-      composer: { kind: "produce" },
-      blocked: m.produce ? null : B.produceBlocked(m),
+      blocked: m.produce
+        ? null
+        : (noActions ??
+          (turn.produced
+            ? "Already produced."
+            : m.budget < 1
+              ? "Need $1 wage."
+              : "Would end game after Bank call.")),
       testId: "action-produce",
     },
     {
       key: "factoryPurchase",
-      label: "Buy from a factory",
-      detail: m.factoryPurchase ? `room for ${m.factoryPurchase.harborSpace}` : "to your harbor",
-      composer: { kind: "factoryPurchase" },
-      blocked: m.factoryPurchase ? null : B.factoryPurchaseBlocked(m),
+      label: "Buy at factory",
+      detail: m.factoryPurchase ? `Room for ${m.factoryPurchase.harborSpace}` : "To your harbor",
+      blocked: m.factoryPurchase
+        ? null
+        : (noActions ?? (harborFull ? "Harbor full." : "No affordable stock.")),
       testId: "action-factory-purchase",
     },
     {
       key: "harborPurchase",
-      label: docked !== null ? `Buy from ${poss(nameOf(docked))} harbor` : "Buy from a harbor",
-      detail: hp ? `room for ${hp.shipSpace}` : "onto your ship",
-      composer: { kind: "harborPurchase" },
-      blocked: hp ? null : B.harborPurchaseBlocked(m),
+      label: "Buy at harbor",
+      detail: hp ? `Room for ${hp.shipSpace}` : "Onto your ship",
+      blocked: hp
+        ? null
+        : (noActions ??
+          (typeof me.ship.location !== "object"
+            ? "Dock first."
+            : m.sail?.shipSpace === 0
+              ? "Ship full."
+              : "No affordable cargo.")),
       testId: "action-harbor-purchase",
     },
     {
       key: "sail",
       label: "Sail",
-      detail: me.ship.location === "ocean" ? "harbor, Bank or island" : "to the open sea",
-      composer: { kind: "sail" },
+      detail: m.sail?.ocean ? "To the open sea" : B.plural(B.sailTargets(m).length, "destination"),
       blocked: m.sail ? null : B.sailBlocked(m),
       testId: "action-sail",
     },
     {
       key: "reprice",
       label: "Reprice",
-      detail: "move price lots",
-      composer: { kind: "reprice" },
-      blocked: m.reprice.length > 0 ? null : m.actionsLeft === 0 ? "No actions left." : "Not now.",
+      detail: "Move price lots",
+      blocked: m.reprice.length > 0 ? null : (noActions ?? "Not now."),
       testId: "action-reprice",
     },
     {
       key: "callBank",
       label: "Call the Bank",
-      detail: "auction a Bank lot",
-      composer: { kind: "callBank" },
-      blocked: m.callBank ? null : B.callBankBlocked(m),
+      detail: "Auction a lot",
+      blocked: m.callBank
+        ? null
+        : (noActions ??
+          (turn.calledBank
+            ? "Already called."
+            : turn.wonBankAuction
+              ? "Won an auction."
+              : "No eligible lots.")),
       testId: "action-call-bank",
     },
   ];
@@ -101,11 +113,13 @@ function ActionButton({ a, onOpen }: { a: ActionDef; onOpen: (c: Composer) => vo
     <button
       type="button"
       className="action"
+      data-action={a.key}
       disabled={a.blocked !== null}
-      onClick={() => a.composer && onOpen(a.composer)}
+      onClick={() => onOpen({ kind: a.key })}
       data-testid={a.testId}
       aria-describedby={`${a.testId}-why`}
     >
+      <Icon name={a.key} />
       <span className="action-label">{a.label}</span>
       <span className="action-detail" id={`${a.testId}-why`}>
         {a.blocked ?? a.detail}
@@ -115,15 +129,15 @@ function ActionButton({ a, onOpen }: { a: ActionDef; onOpen: (c: Composer) => vo
 }
 
 function TurnActions({ decision }: { decision: Extract<OpenDecision, { kind: "turn" }> }) {
-  const { view, me, nameOf } = useGame();
+  const { view, me } = useGame();
   const { open, send, busy } = usePlay();
   const mine = view.players[me];
   if (!mine) return null;
   const m = decision.moves;
-  const actions = actionsFor(m, mine, nameOf);
+  const actions = actionsFor(m, mine, view.turn);
   return (
     <div className="actions-wrap">
-      <div className="actions-head">
+      <div className="actions-head" data-testid="turn-indicator">
         <span className="now-you">Your turn</span>
         <span className="pips" role="img" aria-label={`${m.actionsLeft} of 2 actions left`}>
           <span className={`pip${m.actionsLeft >= 1 ? " pip-on" : ""}`} />
@@ -145,8 +159,9 @@ function TurnActions({ decision }: { decision: Extract<OpenDecision, { kind: "tu
           data-testid="action-loan"
           title="Free action"
         >
+          <Icon name="loan" />
           {m.takeLoan && m.repayLoan
-            ? "Loans: take or repay"
+            ? "Manage loans"
             : m.takeLoan
               ? "Take a loan"
               : m.repayLoan
@@ -163,6 +178,7 @@ function TurnActions({ decision }: { decision: Extract<OpenDecision, { kind: "tu
           data-decision={decision.id}
         >
           End turn
+          <Icon name="endTurn" />
         </button>
       </div>
     </div>

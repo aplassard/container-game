@@ -3,7 +3,7 @@ import type { CSSProperties, ReactNode } from "react";
 import { COLORS } from "../game/counts.js";
 import type { ConnectionStatus } from "../store/reducer.js";
 import { Box } from "./Box.js";
-import { useGame } from "./context.js";
+import { useGame, useTurnMoves } from "./context.js";
 
 export function Logo() {
   return (
@@ -70,7 +70,9 @@ export function TurnIndicator() {
   return (
     <div className="turn" style={style} data-testid="turn-indicator">
       <span className="turn-swatch" aria-hidden="true" />
-      <span className="turn-name">{p === me ? "Your turn" : `${nameOf(p)}'s turn`}</span>
+      <span className="turn-name" title={nameOf(p)}>
+        {p === me ? "Your turn" : `${nameOf(p)}'s turn`}
+      </span>
       {step ? (
         <span className="turn-step">{step}</span>
       ) : (
@@ -104,13 +106,14 @@ export function ConnectionBadge({ status, demo }: { status: ConnectionStatus; de
 }
 
 export function TopBar({ children }: { children?: ReactNode }) {
+  const moves = useTurnMoves();
   return (
     <header className="topbar">
       <div className="brand">
         <Logo />
         <span className="wordmark">Container</span>
       </div>
-      <TurnIndicator />
+      {moves ? null : <TurnIndicator />}
       <SupplyTracker />
       <div className="topbar-end">{children}</div>
     </header>

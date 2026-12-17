@@ -17,31 +17,32 @@ export function DemoControls({ client }: { client: LocalClient }) {
   const [delay, autoplay] = state.split("|");
   return (
     <div className="demo-controls" data-testid="demo-controls">
-      <fieldset className="seg-group">
-        <legend className="seg-label">Bots</legend>
-        <span className="seg">
+      <label className="bot-speed">
+        Bots
+        <select
+          aria-label="Bot speed"
+          value={delay}
+          onChange={(e) => client.setBotDelay(Number(e.currentTarget.value))}
+        >
           {(Object.keys(SPEEDS) as Speed[]).map((s) => (
-            <button
-              key={s}
-              type="button"
-              aria-pressed={String(SPEEDS[s]) === delay}
-              className={`seg-btn${String(SPEEDS[s]) === delay ? " seg-on" : ""}`}
-              onClick={() => client.setBotDelay(SPEEDS[s])}
-            >
+            <option key={s} value={SPEEDS[s]}>
               {LABELS[s]}
-            </button>
+            </option>
           ))}
-        </span>
-      </fieldset>
-      <label className="toggle">
+        </select>
+      </label>
+      <label className="toggle" title="Auto-play my seat">
         <input
           type="checkbox"
+          aria-label="Auto-play my seat"
           checked={autoplay === "true"}
           onChange={(e) => client.setAutoplay(e.currentTarget.checked)}
           data-testid="autoplay-toggle"
         />
         <span className="toggle-track" aria-hidden="true" />
-        <span className="toggle-text">Auto-play my seat</span>
+        <span>
+          Auto-play<span className="toggle-text"> my seat</span>
+        </span>
       </label>
     </div>
   );
