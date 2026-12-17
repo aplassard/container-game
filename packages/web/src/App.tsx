@@ -85,6 +85,12 @@ export function App({ session, demo }: { session: GameSession; demo?: LocalClien
       <PlayProvider session={session}>
         <div className={`app players-${view.players.length}`} data-phase={view.phase}>
           <TopBar>
+            {view.phase !== "finished" ? (
+              <>
+                <AutoPassToggle />
+                <HowToPlay />
+              </>
+            ) : null}
             {demo ? <DemoControls client={demo} /> : null}
             <ConnectionBadge status={state.status} demo={demo !== undefined} />
           </TopBar>
@@ -110,16 +116,10 @@ export function App({ session, demo }: { session: GameSession; demo?: LocalClien
             ) : null}
           </main>
           <aside className="rail">
-            <YouPanel />
-            {view.phase !== "finished" ? (
-              <div className="rail-tools">
-                <AutoPassToggle />
-                <HowToPlay />
-              </div>
-            ) : null}
             <ActionPanel>
               <NowPanel />
             </ActionPanel>
+            <YouPanel />
             <EventLog events={state.events} />
           </aside>
           <Animator batch={state.batch} snapshot={state.snapshot} />

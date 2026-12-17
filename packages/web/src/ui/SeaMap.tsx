@@ -4,22 +4,24 @@
 
 import type { BankAuction, Color, ColorCounts, PublicPlayer } from "@container/engine";
 import type { CSSProperties, ReactNode } from "react";
+import { type SailTarget, sailTargets } from "../game/choices.js";
 import { COLORS, sumCounts, totals } from "../game/counts.js";
 import { lotName, poss } from "../game/describe.js";
 import { Box, BoxPile } from "./Box.js";
-import { useGame } from "./context.js";
+import { useGame, useTurnMoves } from "./context.js";
 import {
   BANK_MOORING_CENTER,
   berthCenter,
-  ISLAND_DOCK_CENTER,
+  ISLAND_TARGET,
   MAP_H,
   MAP_W,
-  OCEAN_CENTER,
   OCEAN_LABEL,
   pct,
   QUAY,
+  SHIP_W,
   shipSlot,
 } from "./geometry.js";
+import { Icon } from "./Icon.js";
 import { keys } from "./keys.js";
 import { useMaybePlay } from "./play/context.js";
 import { SeaBackdrop } from "./SeaBackdrop.js";
@@ -152,13 +154,14 @@ function BidTile({ auction }: { auction: BankAuction }) {
 
 function Bank() {
   const { view } = useGame();
+  const offers = useTurnMoves()?.callBank?.lots;
   const { bank } = view;
   const lotW = 92;
   const x0 = 878;
   return (
     <>
       <div className="map-title bank-title" style={pct({ x: 1018, y: 48 })}>
-        Off-Shore Bank
+        <span>Off-Shore Bank</span>
         {bank.auctionTokens > 0 ? (
           <span className="tokens" title="Auction tokens available">
             {Array.from({ length: bank.auctionTokens }, (_, i) => (
@@ -182,6 +185,9 @@ function Bank() {
             }}
             data-anchor={`bank-c:${i}`}
             data-testid={`bank-container-lot-${i}`}
+            data-biddable={
+              offers?.some((l) => l.lotKind === "container" && l.lot === i) || undefined
+            }
           >
             <span className="bank-lot-name">{lotName(i)}</span>
             <BoxPile counts={lot} max={6} label={`Bank container lot ${lotName(i)}`} />
@@ -203,6 +209,7 @@ function Bank() {
             }}
             data-anchor={`bank-cash:${i}`}
             data-testid={`bank-cash-lot-${i}`}
+            data-biddable={offers?.some((l) => l.lotKind === "cash" && l.lot === i) || undefined}
           >
             <span className="bank-lot-name">{lotName(i)}</span>
             <span className="coin" role="img" aria-label={`$${cash} in cash lot ${lotName(i)}`}>
@@ -218,11 +225,13 @@ function Bank() {
 
 function Berths() {
   const { view, nameOf, colorOf, me } = useGame();
+  const targets = useTurnMoves()?.sail?.harbors;
   const n = view.players.length;
   const w = (QUAY.x1 - QUAY.x0) / n;
   return (
     <>
       {view.players.map((p: PublicPlayer) => {
+        const labeled = targets?.some((h) => h.player === p.id) && occupied(view.players, p.id);
         const style = {
           left: `${((berthCenter(p.id, n) - w / 2 + 4) / MAP_W) * 100}%`,
           top: `${((QUAY.y + 8) / MAP_H) * 100}%`,
@@ -232,7 +241,7 @@ function Berths() {
         return (
           <div
             key={p.id}
-            className={`berth${p.id === me ? " berth-mine" : ""}`}
+            className={`berth${p.id === me ? " berth-mine" : ""}${labeled ? " berth-target" : ""}`}
             style={style}
             data-anchor={`berth:${p.id}`}
           >
@@ -247,67 +256,97 @@ function Berths() {
   );
 }
 
-/** Clickable destinations for the human's Sail, shown while a Sail is legal. */
+function occupied(players: readonly PublicPlayer[], harbor: number) {
+  return players.some(
+    ({ ship }) => typeof ship.location === "object" && ship.location.harbor === harbor,
+  );
+}
+
+function destination(
+  to: SailTarget,
+  players: readonly PublicPlayer[],
+  nameOf: (seat: number) => string,
+) {
+  switch (to) {
+    case "bank":
+      return {
+        key: to,
+        name: "Bank",
+        label: "the Off-Shore Bank",
+        icon: "callBank",
+        at: BANK_MOORING_CENTER,
+      } as const;
+    case "island":
+      return {
+        key: to,
+        name: "Island",
+        label: "Container Island",
+        icon: "island",
+        at: ISLAND_TARGET,
+      } as const;
+    case "ocean":
+      return {
+        key: to,
+        name: "Open sea",
+        label: "the open sea",
+        icon: "sail",
+        at: OCEAN_LABEL,
+      } as const;
+    default: {
+      const name = nameOf(to.harbor);
+      return {
+        key: `harbor-${to.harbor}`,
+        name,
+        label: `${poss(name)} harbor`,
+        icon: "anchor",
+        at: {
+          x: berthCenter(to.harbor, players.length),
+          y: occupied(players, to.harbor) ? 491 : 412,
+        },
+      } as const;
+    }
+  }
+}
+
+/** Route previews are drawn below the ships. Move labels off occupied moorings. */
 function SailHotspots() {
   const play = useMaybePlay();
-  const { snapshot, view, nameOf } = useGame();
-  const turn = snapshot.decisions.find((d) => d.kind === "turn");
-  if (!play || !turn || turn.kind !== "turn" || !turn.moves.sail) return null;
-  const s = turn.moves.sail;
-  const n = view.players.length;
-  const spots: {
-    key: string;
-    label: string;
-    to: "ocean" | "island" | "bank" | { harbor: number };
-    at: { x: number; y: number };
-  }[] = [];
-  if (s.ocean)
-    spots.push({
-      key: "ocean",
-      label: "Sail to the open sea",
-      to: "ocean",
-      at: OCEAN_CENTER,
-    });
-  if (s.island)
-    spots.push({
-      key: "island",
-      label: "Sail to Container Island",
-      to: "island",
-      at: ISLAND_DOCK_CENTER,
-    });
-  if (s.bank)
-    spots.push({
-      key: "bank",
-      label: "Sail to the Off-Shore Bank",
-      to: "bank",
-      at: BANK_MOORING_CENTER,
-    });
-  for (const h of s.harbors) {
-    spots.push({
-      key: `harbor-${h.player}`,
-      label: `Sail to ${poss(nameOf(h.player))} harbor`,
-      to: { harbor: h.player },
-      at: { x: berthCenter(h.player, n), y: 366 },
-    });
-  }
-  return (
-    <>
-      {spots.map((spot) => (
+  const moves = useTurnMoves();
+  const { view, nameOf, me } = useGame();
+  if (!play || !moves?.sail) return null;
+  const { players } = view;
+  const from = shipSlot(players, me);
+  const bankBusy = players.some((p) => p.ship.location === "bank");
+  return sailTargets(moves).map((to) => {
+    const { key, name, label, icon, at } = destination(to, players, nameOf);
+    const button = to === "bank" && bankBusy ? { x: 1018, y: 42 } : at;
+    // Keep the curve in open water as it rounds the southwest corner of the Bank.
+    const dx = at.x - from.x;
+    const startX = from.x + Math.sign(dx) * Math.min(Math.abs(dx) / 2, SHIP_W * from.scale * 0.42);
+    const controlX = Math.min(790, from.x + dx * 0.55);
+    const controlY = Math.max(at.y, from.y);
+    return (
+      <div className="sail-target" key={key}>
+        <svg className="sail-route" viewBox={`0 0 ${MAP_W} ${MAP_H}`} aria-hidden="true">
+          <path d={`M${startX} ${from.y} Q${controlX} ${controlY} ${at.x} ${at.y}`} />
+        </svg>
         <button
-          key={spot.key}
           type="button"
           className="hotspot"
-          style={pct(spot.at)}
-          title={spot.label}
-          aria-label={spot.label}
-          data-testid={`hotspot-${spot.key}`}
-          onClick={() => play.open({ kind: "sail", to: spot.to })}
+          style={pct(button)}
+          data-destination={key}
+          title={`Sail to ${label}`}
+          aria-label={`Sail to ${label}`}
+          data-bank-busy={(to === "bank" && bankBusy) || undefined}
+          data-testid={`hotspot-${key}`}
+          onClick={() => play.open({ kind: "sail", to })}
         >
-          <span className="hotspot-ring" aria-hidden="true" />
+          <Icon name={icon} />
+          <span>{name}</span>
         </button>
-      ))}
-    </>
-  );
+      </div>
+    );
+  });
 }
 
 export function SeaMap({ children }: { children?: ReactNode }) {

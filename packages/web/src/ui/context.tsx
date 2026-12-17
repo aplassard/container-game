@@ -28,6 +28,11 @@ export function makeGameInfo(snapshot: StateSnapshot): GameInfo {
 
 export const GameProvider = Ctx.Provider;
 
+export function useTurnMoves() {
+  const { snapshot } = useGame();
+  return snapshot.decisions.find((d) => d.kind === "turn")?.moves;
+}
+
 export function useGame(): GameInfo {
   const info = useContext(Ctx);
   if (!info) throw new Error("useGame outside a GameProvider");

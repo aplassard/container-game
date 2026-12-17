@@ -11,6 +11,7 @@ import {
   type HarborLots,
   type PublicPlayer,
   type SellerOffer,
+  sumLots,
   type TurnMoves,
 } from "@container/engine";
 import { type ReactNode, useMemo, useState } from "react";
@@ -525,7 +526,9 @@ function RepriceComposer({
   me: PublicPlayer;
   initial?: "factory" | "harbor";
 }) {
-  const [district, setDistrict] = useState<"factory" | "harbor">(initial ?? "harbor");
+  const [district, setDistrict] = useState<"factory" | "harbor">(
+    initial ?? (sumLots(me.harborLots) ? "harbor" : "factory"),
+  );
   const [units, setUnits] = useState<B.Unit[]>(() =>
     B.unitsOf(district === "factory" ? me.factoryLots : me.harborLots),
   );
@@ -559,6 +562,7 @@ function RepriceComposer({
       </div>
       {units.length > 0 ? (
         <ArrangeLots
+          key={district}
           units={units}
           prices={district === "factory" ? FACTORY_LOT_PRICES : HARBOR_LOT_PRICES}
           onChange={setUnits}

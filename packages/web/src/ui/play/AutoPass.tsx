@@ -42,12 +42,15 @@ export function AutoPassToggle() {
     <label className="toggle autopass" title="Submit the default for each of your decisions">
       <input
         type="checkbox"
+        aria-label="Auto-pass my turns"
         checked={autoPass}
         onChange={(e) => setAutoPass(e.target.checked)}
         data-testid="auto-pass"
       />
       <span className="toggle-track" aria-hidden="true" />
-      <span>Auto-pass my turns</span>
+      <span>
+        Auto-pass<span className="toggle-text"> my turns</span>
+      </span>
     </label>
   );
 }

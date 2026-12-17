@@ -79,69 +79,119 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
-  border-color: rgba(255, 181, 71, 0.35);
-  background: linear-gradient(180deg, rgba(255, 181, 71, 0.07), transparent 40%), var(--panel);
+  background: #0e2437;
+  border-color: #466176;
+  padding: 14px;
+}
+.actions-wrap {
+  display: grid;
+  gap: 12px;
 }
 .actions-head {
   display: flex;
   align-items: center;
-  gap: 10px;
-  font-size: 13px;
+  gap: 9px;
 }
 .actions-head .now-you {
-  font: 700 18px / 1 var(--font-display);
-  letter-spacing: 0.06em;
+  font: 700 23px / 1 var(--font-display);
+  letter-spacing: 0.03em;
   text-transform: uppercase;
+  margin-right: auto;
 }
 .actions {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 6px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
 }
 .action {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 3px;
-  padding: 8px 10px;
-  border-radius: 9px;
-  border: 1px solid var(--line-strong);
-  background: rgba(255, 255, 255, 0.045);
+  display: grid;
+  grid-template-columns: 19px 1fr;
+  gap: 2px 7px;
+  align-content: center;
+  align-items: center;
+  padding: 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid #35556c;
+  background: #19354a;
   text-align: left;
   cursor: pointer;
-  min-height: 52px;
+  min-height: 56px;
   transition:
     background 0.15s,
     border-color 0.15s;
 }
-.action:hover:not(:disabled) {
-  border-color: rgba(255, 181, 71, 0.6);
-  background: rgba(255, 181, 71, 0.08);
+.actions-free svg {
+  width: 16px;
+}
+.hotspot svg {
+  width: 16px;
+  flex: none;
+}
+.action svg {
+  grid-row: span 2;
+  color: #99c5db;
+}
+.action[data-action="callBank"] {
+  grid-column: 1 / -1;
+  grid-template-columns: 19px auto 1fr;
+  min-height: 40px;
+}
+.action[data-action="callBank"] svg {
+  grid-row: auto;
 }
 .action:disabled {
   cursor: not-allowed;
+  color: var(--ink-faint);
   background: transparent;
   border-style: dashed;
-  border-color: var(--line);
+  border-color: var(--line-strong);
 }
 .action-label {
-  font: 600 14px / 1.1 var(--font-text);
-}
-.action:disabled .action-label {
-  color: var(--ink-faint);
+  font: 600 15px / 1.1 var(--font-text);
 }
 .action-detail {
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.25;
-  color: var(--ink-faint);
+  color: #b9ccdc;
 }
-.action:not(:disabled) .action-detail {
-  color: var(--lamp);
+.action[data-action="callBank"] .action-detail {
+  text-align: right;
+}
+.action:disabled .action-detail,
+.action:disabled svg {
+  color: inherit;
+}
+.action:is(:hover, :focus-visible):enabled,
+.app:has(.hotspot:is(:hover, :focus-visible)) [data-action="sail"],
+.hotspot:is(:hover, :focus-visible) {
+  background: var(--lamp-hot);
+  border-color: #ffda95;
+  color: #271d11;
+}
+.action:is(:hover, :focus-visible):enabled :is(svg, .action-detail),
+.app:has(.hotspot:is(:hover, :focus-visible)) [data-action="sail"] :is(svg, .action-detail) {
+  color: inherit;
 }
 .actions-free {
   display: flex;
   justify-content: space-between;
   gap: 8px;
+}
+.actions-free .btn {
+  min-height: 34px;
+  padding-inline: 9px;
+  gap: 5px;
+}
+@media (max-height: 760px) {
+  .actions-wrap {
+    gap: 8px;
+  }
+  .action {
+    min-height: 50px;
+  }
+  .action-panel {
+    padding: 10px 12px;
+  }
 }
 .owed {
   display: flex;
@@ -162,37 +212,92 @@
   flex: 1;
 }
 
-/* ---------- map hotspots ---------- */
-.hotspot {
-  position: absolute;
-  width: 5.2cqw;
-  height: 5.2cqw;
-  transform: translate(-50%, -50%);
-  border-radius: 50%;
-  border: 0;
-  padding: 0;
-  background: transparent;
-  cursor: pointer;
-  z-index: 4;
+[data-produce] {
+  border-radius: var(--radius-sm);
 }
-.hotspot-ring {
+/* Action previews use only the offers on the current turn. */
+.app:has([data-action="build"]:enabled:is(:hover, :focus-visible)) [data-build],
+.app:has([data-action="produce"]:enabled:is(:hover, :focus-visible)) [data-produce],
+.app:has([data-action="factoryPurchase"]:enabled:is(:hover, :focus-visible))
+  .district-factory
+  [data-for-sale],
+.app:has([data-action="harborPurchase"]:enabled:is(:hover, :focus-visible))
+  .district-harbor
+  [data-for-sale],
+.app:has([data-action="reprice"]:enabled:is(:hover, :focus-visible)) [data-reprice],
+.app:has([data-action="callBank"]:enabled:is(:hover, :focus-visible)) [data-biddable],
+.arrange-lots .arrange-over {
+  outline: 2px solid var(--lamp-hot);
+  outline-offset: 1px;
+  background: var(--lamp-soft);
+  box-shadow: 0 0 14px #ffb54745;
+}
+
+/* Sailing destinations are also direct shortcuts into the Sail dialog. */
+.sail-route {
   position: absolute;
   inset: 0;
-  border-radius: 50%;
-  border: 0.22cqw solid var(--lamp);
-  background: radial-gradient(circle, rgba(255, 181, 71, 0.35), rgba(255, 181, 71, 0.05) 65%);
-  box-shadow: 0 0 1.4cqw rgba(255, 181, 71, 0.6);
-  animation: hotspot 1.6s ease-in-out infinite;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  fill: none;
+  stroke: var(--lamp-hot);
+  stroke-width: 2.5;
+  stroke-dasharray: 6 6;
+  opacity: 0.48;
 }
-.hotspot:hover .hotspot-ring,
-.hotspot:focus-visible .hotspot-ring {
-  background: radial-gradient(circle, rgba(255, 210, 122, 0.6), rgba(255, 181, 71, 0.1) 70%);
+.app:has(.action:is(:hover, :focus-visible)) .sail-route {
+  opacity: 0;
 }
-@keyframes hotspot {
-  50% {
-    transform: scale(0.82);
-    opacity: 0.7;
+.app:has([data-action="sail"]:is(:hover, :focus-visible)) .sail-route,
+.sail-target:has(.hotspot:is(:hover, :focus-visible)) .sail-route {
+  opacity: 1;
+  stroke-width: 3;
+}
+.sail-target:has(.hotspot:is(:hover, :focus-visible)) .sail-route {
+  animation: sail-preview 1s linear infinite;
+}
+@keyframes sail-preview {
+  to {
+    stroke-dashoffset: -24;
   }
+}
+.hotspot {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 0 6px;
+  width: 10.6cqw;
+  height: clamp(25px, 3.5cqw, 44px);
+  transform: translate(-50%, -50%);
+  z-index: 5;
+  border-radius: 99px;
+  border: 1px solid #f7bf68;
+  color: var(--lamp-hot);
+  background: #0b2336;
+  box-shadow: 0 4px 12px #02152499;
+  cursor: pointer;
+  font: 600 clamp(12px, 1.6cqw, 18px) / 1 var(--font-text);
+}
+.hotspot span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+@container (max-width: 780px) {
+  .hotspot svg {
+    display: none;
+  }
+}
+.sea:has([data-destination="ocean"]) .sea-title,
+.sea:has([data-bank-busy]) .bank-title > span:first-child,
+.berth-target {
+  visibility: hidden;
+}
+.sea:has([data-bank-busy]) .tokens {
+  transform: translateX(7cqw);
 }
 
 /* ---------- modal ---------- */
@@ -219,6 +324,11 @@
     0 30px 80px -20px rgba(0, 0, 0, 0.9),
     0 0 0 1px rgba(255, 181, 71, 0.08);
   animation: rise 0.22s var(--ease);
+}
+/* Moving the source under a held pointer can cancel native dragstart. Keep
+   pricing dialogs stationary while the surrounding scrim fades in. */
+.modal:has(.arrange) {
+  animation: none;
 }
 .modal-wide {
   width: min(820px, 100%);
@@ -397,6 +507,8 @@
   gap: 6px;
 }
 .arrange-lot {
+  margin: 0;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -416,6 +528,7 @@
 }
 .arrange-target:disabled {
   cursor: default;
+  pointer-events: none;
 }
 .arrange-target-live {
   cursor: pointer;
@@ -436,6 +549,9 @@
   background: transparent;
   cursor: pointer;
   line-height: 0;
+}
+.arrange-units .unit {
+  cursor: grab;
 }
 .unit:hover {
   background: rgba(255, 255, 255, 0.07);
@@ -691,13 +807,4 @@ fieldset.choice-row {
 .bank-row .choice-row {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-}
-.rail-tools {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 0 4px;
-  font-size: 12.5px;
-  color: var(--ink-dim);
 }

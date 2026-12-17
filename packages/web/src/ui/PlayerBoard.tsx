@@ -17,8 +17,9 @@ import { sumCounts } from "../game/counts.js";
 import { poss } from "../game/describe.js";
 import { CONTAINER_HEX } from "../game/seats.js";
 import { BoxPile } from "./Box.js";
-import { useGame } from "./context.js";
+import { useGame, useTurnMoves } from "./context.js";
 import { keys } from "./keys.js";
+import { Money } from "./Money.js";
 import { PlayerStatus } from "./PlayerStatus.js";
 
 function FactoryIcon({ color }: { color: Color }) {
@@ -49,29 +50,37 @@ function WarehouseIcon() {
 }
 
 function Lot({
+  forSale,
+  canReprice,
   price,
   counts,
   reserve,
   anchor,
-  size,
   testId,
   max,
 }: {
+  forSale: boolean;
+  canReprice: boolean;
   price: number;
   counts: ColorCounts;
   reserve: number;
   anchor: string;
-  size: number;
   testId: string;
   /** Collapse to "×n" badges beyond this many boxes. */
   max: number;
 }) {
   const empty = sumCounts(counts) === 0 && reserve === 0;
   return (
-    <div className={`lot${empty ? " lot-empty" : ""}`} data-anchor={anchor} data-testid={testId}>
+    <div
+      className={`lot${empty ? " lot-empty" : ""}`}
+      data-anchor={anchor}
+      data-testid={testId}
+      data-for-sale={forSale || undefined}
+      data-reprice={(canReprice && sumCounts(counts) > 0) || undefined}
+    >
       <span className="lot-price">${price}</span>
       <span className="lot-content">
-        <BoxPile counts={counts} size={size} max={max} label={`$${price} lot`} />
+        <BoxPile counts={counts} max={max} label={`$${price} lot`} />
         {keys(reserve, "r").map((key) => (
           <span
             key={key}
@@ -102,9 +111,16 @@ function Slots({ children }: { children: ReactNode }) {
 export function PlayerBoard({ player, size }: { player: PublicPlayer; size: "full" | "compact" }) {
   const { nameOf, colorOf, me, view, seats } = useGame();
   const mine = player.id === me;
+  const moves = useTurnMoves();
+  const own = mine ? moves : undefined;
+  const escrow = view.you.delivery?.escrow ?? 0;
+  // Sellers can also list lots beyond our budget, even after taking loans.
+  const factory = moves?.factoryPurchase?.sellers.find((s) => s.player === player.id);
+  const harbor = moves?.harborPurchase?.seller;
+  const budget = moves?.budget ?? 0;
   const name = nameOf(player.id);
   const kind = seats.find((s) => s.seat === player.id)?.kind ?? "agent";
-  const unit = size === "full" ? 15 : 9;
+  const unit = size === "full" ? 15 : 10;
   // Compact boards collapse piles into "×n" badges early so lots never overflow.
   const pileMax = size === "full" ? 6 : 2;
   const factoryUsed =
@@ -135,13 +151,15 @@ export function PlayerBoard({ player, size }: { player: PublicPlayer; size: "ful
             <BoxPile counts={player.holdingArea} size={unit} max={2} label="holding area" />
           </span>
         ) : null}
+        {mine && escrow > 0 ? <span className="escrow">${escrow} sealed in a bid</span> : null}
+        {mine ? <span className="cash-label">Cash</span> : null}
         <span
           className="board-cash"
           data-anchor={`cash:${player.id}`}
           title={mine ? "Your cash" : revealed !== null ? "Cash at the end" : "Cash is secret"}
         >
           {mine ? (
-            `$${view.you.cash}`
+            <Money value={view.you.cash} testId="your-cash" />
           ) : revealed !== null ? (
             `$${revealed}`
           ) : (
@@ -161,22 +179,27 @@ export function PlayerBoard({ player, size }: { player: PublicPlayer; size: "ful
           ))}
         </span>
       </header>
-      <PlayerStatus player={player.id} />
+      {mine ? null : <PlayerStatus player={player.id} />}
       <div className="districts">
         <div className="district district-factory">
-          <div className="district-head">
-            <span className="district-name">Factories</span>
+          <div className="district-head" data-produce={own?.produce ? true : undefined}>
+            <span className="district-name">{mine ? "Factories" : "Factory"}</span>
             <Slots>
               {FACTORY_BUILD_COSTS.map((cost, i) => {
                 const color = player.factories[i];
                 return color ? (
-                  // biome-ignore lint/suspicious/noArrayIndexKey: building slots in order
-                  <span key={i} className="slot slot-built" title={`${color} factory`}>
+                  <span key={cost} className="slot slot-built" title={`${color} factory`}>
                     <FactoryIcon color={color} />
                   </span>
                 ) : (
-                  // biome-ignore lint/suspicious/noArrayIndexKey: building slots in order
-                  <span key={i} className="slot slot-open" title={`Next factory costs $${cost}`}>
+                  <span
+                    key={cost}
+                    className="slot slot-open"
+                    data-build={
+                      own?.build.factory && i === player.factories.length ? true : undefined
+                    }
+                    title={`Next factory costs $${cost}`}
+                  >
                     ${cost}
                   </span>
                 );
@@ -189,11 +212,12 @@ export function PlayerBoard({ player, size }: { player: PublicPlayer; size: "ful
               <Lot
                 // biome-ignore lint/suspicious/noArrayIndexKey: the fixed priced lots
                 key={i}
+                forSale={factory?.lots.some((l) => l.lot === i && l.price <= budget) ?? false}
+                canReprice={own?.reprice.includes("factory") ?? false}
                 price={FACTORY_LOT_PRICES[i] ?? 0}
                 counts={lot}
                 reserve={player.reserveTokens.factory[i] ?? 0}
                 anchor={`factory:${player.id}:${i}`}
-                size={unit}
                 max={pileMax}
                 testId={`factory-lot-${player.id}-${i}`}
               />
@@ -202,17 +226,20 @@ export function PlayerBoard({ player, size }: { player: PublicPlayer; size: "ful
         </div>
         <div className="district district-harbor">
           <div className="district-head">
-            <span className="district-name">Warehouses</span>
+            <span className="district-name">{mine ? "Warehouses" : "Harbor"}</span>
             <Slots>
               {WAREHOUSE_BUILD_COSTS.map((cost, i) =>
                 i < player.warehouses ? (
-                  // biome-ignore lint/suspicious/noArrayIndexKey: building slots in order
-                  <span key={i} className="slot slot-built" title="Warehouse">
+                  <span key={cost} className="slot slot-built" title="Warehouse">
                     <WarehouseIcon />
                   </span>
                 ) : (
-                  // biome-ignore lint/suspicious/noArrayIndexKey: building slots in order
-                  <span key={i} className="slot slot-open" title={`Next warehouse costs $${cost}`}>
+                  <span
+                    key={cost}
+                    className="slot slot-open"
+                    data-build={own?.build.warehouse && i === player.warehouses ? true : undefined}
+                    title={`Next warehouse costs $${cost}`}
+                  >
                     ${cost}
                   </span>
                 ),
@@ -225,11 +252,15 @@ export function PlayerBoard({ player, size }: { player: PublicPlayer; size: "ful
               <Lot
                 // biome-ignore lint/suspicious/noArrayIndexKey: the fixed priced lots
                 key={i}
+                forSale={
+                  harbor?.player === player.id &&
+                  harbor.lots.some((l) => l.lot === i && l.price <= budget)
+                }
+                canReprice={own?.reprice.includes("harbor") ?? false}
                 price={HARBOR_LOT_PRICES[i] ?? 0}
                 counts={lot}
                 reserve={player.reserveTokens.harbor[i] ?? 0}
                 anchor={`harbor:${player.id}:${i}`}
-                size={unit}
                 max={pileMax}
                 testId={`harbor-lot-${player.id}-${i}`}
               />

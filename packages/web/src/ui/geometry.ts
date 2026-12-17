@@ -42,9 +42,10 @@ const OCEAN_SLOTS: readonly Point[] = [
   { x: 750, y: 300 },
 ];
 /** Where the open sea's label and hotspot go. */
-export const OCEAN_LABEL: Point = { x: 670, y: 100 };
+export const OCEAN_LABEL: Point = { x: 670, y: 76 };
 export const OCEAN_CENTER: Point = { x: 670, y: 225 };
-export const ISLAND_DOCK_CENTER: Point = { x: ISLAND_DOCK_X, y: 226 };
+/** Just below the last occupied dock when four other ships are at the island. */
+export const ISLAND_TARGET: Point = { x: ISLAND_DOCK_X, y: 362 };
 export const BANK_MOORING_CENTER: Point = { x: 1025, y: 323 };
 
 export function berthCenter(player: PlayerId, players: number): number {

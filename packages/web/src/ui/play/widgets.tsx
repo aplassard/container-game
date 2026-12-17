@@ -193,6 +193,13 @@ export function ArrangeLots({
   freshTag?: string;
 }) {
   const [selected, setSelected] = useState<number | null>(null);
+  // A drop can arrive before React renders again after dragstart.
+  const dragging = useRef<number | null>(null);
+  const [over, setOver] = useState<number | null>(null);
+  const endDrag = () => {
+    dragging.current = null;
+    setOver(null);
+  };
   const root = useRef<HTMLDivElement>(null);
   const refocus = useRef<number | null>(null);
   const move = (i: number, lot: number) => {
@@ -216,7 +223,27 @@ export function ArrangeLots({
         style={{ gridTemplateColumns: `repeat(${prices.length}, minmax(0, 1fr))` }}
       >
         {prices.map((price, lot) => (
-          <div key={price} className="arrange-lot">
+          <fieldset
+            key={price}
+            aria-label={`$${price} lot`}
+            className={`arrange-lot${over === lot ? " arrange-over" : ""}`}
+            onDragOver={(e) => {
+              if (dragging.current === null) return;
+              e.preventDefault();
+              e.dataTransfer.dropEffect = "move";
+              setOver(lot);
+            }}
+            onDragLeave={(e) => {
+              if (!(e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)))
+                setOver(null);
+            }}
+            onDrop={(e) => {
+              if (dragging.current === null) return;
+              e.preventDefault();
+              move(dragging.current, lot);
+              endDrag();
+            }}
+          >
             <button
               type="button"
               className={`arrange-target${selected !== null ? " arrange-target-live" : ""}`}
@@ -245,6 +272,14 @@ export function ArrangeLots({
                     data-testid={`${testId}-unit-${i}`}
                     data-tag={u.fresh ? freshTag : undefined}
                     data-unit={i}
+                    draggable
+                    onDragStart={(e) => {
+                      e.dataTransfer.effectAllowed = "move";
+                      e.dataTransfer.setData("text/plain", u.color);
+                      setSelected(null);
+                      dragging.current = i;
+                    }}
+                    onDragEnd={endDrag}
                     onClick={() => setSelected(selected === i ? null : i)}
                     onKeyDown={(e) => {
                       if (e.key === "ArrowLeft") {
@@ -263,11 +298,11 @@ export function ArrangeLots({
                 ) : null,
               )}
             </div>
-          </div>
+          </fieldset>
         ))}
       </div>
       <p className="hint">
-        Pick a container, then the price lot it should go to (or use the arrow keys).
+        Drag a container to a price lot, select it and click a price, or use the arrow keys.
       </p>
     </div>
   );
