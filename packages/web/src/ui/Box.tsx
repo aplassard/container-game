@@ -71,7 +71,7 @@ export function BoxPile({
         {COLORS.filter((c) => counts[c] > 0).map((c) => (
           <span className="pile-count" key={c}>
             <Box color={c} {...(size ? { size } : {})} />
-            <span className="pile-n">×{counts[c]}</span>
+            {counts[c] > 1 ? <span className="pile-n">×{counts[c]}</span> : null}
           </span>
         ))}
       </span>

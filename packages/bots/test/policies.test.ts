@@ -10,6 +10,25 @@ import {
 import { expect, it } from "vitest";
 import { type BotKind, botChoice, Rng } from "../src/index.js";
 
+it("loads newly won Bank goods before leaving the dock", () => {
+  let state = createGame({ seed: 2026, players: 3, length: "standard" });
+  const seat = state.firstPlayer;
+  for (const move of [
+    { kind: "callBank", lotKind: "container", lot: 0, cash: 1 },
+    { kind: "sail", to: "bank" },
+    ...Array(3).fill({ kind: "endTurn" }),
+  ]) {
+    state = resolve(state, state.openDecisions[0]?.id, move, "player").state;
+  }
+  const view = viewFor(state, seat);
+  const decision = view.decisions[0];
+  if (!decision) throw Error("no decision");
+  for (const policy of ["trader", "merchant", "appraiser"] as const) {
+    const choice = botChoice(view, decision, new Rng(1), policy);
+    expect(choice).toEqual({ kind: "harborPurchase", load: view.players[seat]?.holdingArea });
+  }
+});
+
 function auction() {
   const view = viewFor(createGame({ seed: 17, players: 3, length: "short" }), 0);
   const { ten, two } = view.you.scoringCard;

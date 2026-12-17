@@ -96,6 +96,7 @@ export function PlayerStatus({ player }: { player: PlayerId }) {
   return (
     <div
       className={`status status-busy${player === me ? " status-you" : ""}`}
+      title={text}
       data-testid={`status-${player}`}
     >
       {waiting && deadline ? (

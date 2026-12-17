@@ -614,7 +614,7 @@ describe("winning a Bank auction (pg. 14-15)", () => {
     expect(ofType(events, "auctionWon")).toMatchObject([{ player: 1, paid: [0, 2, 2] }]);
   });
 
-  it("puts won containers in the holding area: loading needs a Sail out and back (R-RULE-9)", () => {
+  it("loads new winnings while docked and can still sail away (v9 pg. 10)", () => {
     const state = game();
     cashBid(state, 1, 0, 1);
     player(state, 1).ship.location = "bank";
@@ -624,10 +624,15 @@ describe("winning a Bank auction (pg. 14-15)", () => {
     expect(player(won, 1).ship.cargo).toEqual(emptyCounts());
     expect(legalMoves(won, openId(won))?.sail?.bank).toBeNull();
     expectRejected(won, { kind: "sail", to: "bank", load: lot }, "sail to the ocean first");
-    const loaded = playAll(won, [
-      { kind: "sail", to: "ocean" },
-      { kind: "sail", to: "bank", load: lot },
-    ]);
+    expect(legalMoves(won, openId(won))?.bankLoad).toEqual({ holdingArea: lot, maxLoad: 2 });
+    const { state: loaded, events } = play(won, { kind: "harborPurchase", load: lot });
+    expect(eventTypes(events)).toEqual(["decisionResolved", "loaded", "decisionOpened"]);
+    expect(loaded.turn.actionsUsed).toBe(1);
+    expect(player(loaded, 1).ship.location).toBe("bank");
+    expect(player(loaded, 1).cash).toBe(player(won, 1).cash);
+    expect(loaded.bank.cashLots).toEqual(won.bank.cashLots);
+    expect(legalMoves(loaded, openId(loaded))?.bankLoad).toBeNull();
+    expect(play(loaded, { kind: "sail", to: "ocean" }).state.turn.actionsUsed).toBe(2);
     expect(player(loaded, 1).ship.cargo).toEqual(lot);
     expect(player(loaded, 1).holdingArea).toEqual(emptyCounts());
   });

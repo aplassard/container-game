@@ -6,6 +6,7 @@ import { applyBuild, checkBuild } from "./actions/build.js";
 import { applyCallBank, checkCallBank } from "./actions/call-bank.js";
 import { applyProduce, checkProduce } from "./actions/produce.js";
 import {
+  applyBankLoad,
   applyFactoryPurchase,
   applyHarborPurchase,
   checkFactoryPurchase,
@@ -370,7 +371,7 @@ function checkPayingMove(state: GameState, player: PlayerState, choice: TurnChoi
     case "factoryPurchase":
       return checkFactoryPurchase(state, player, choice);
     case "harborPurchase":
-      return checkHarborPurchase(state, player, choice.bought);
+      return checkHarborPurchase(state, player, choice);
     case "reprice":
       return checkReprice(player, choice);
     case "sail":
@@ -520,7 +521,9 @@ function applyAction(draft: GameState, choice: TurnChoice): GameEventBody[] {
     case "factoryPurchase":
       return applyFactoryPurchase(draft, id, choice);
     case "harborPurchase": {
-      const seller = dockedAt(playerAt(draft, id));
+      const player = playerAt(draft, id);
+      if ("load" in choice) return [applyBankLoad(player, choice.load)];
+      const seller = dockedAt(player);
       if (seller === null) throw new Error("harbor purchase without a docked ship");
       return applyHarborPurchase(draft, id, seller, choice.bought, false);
     }

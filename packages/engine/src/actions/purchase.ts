@@ -3,10 +3,11 @@
 // (R-RULE-22); payments are cash from hand (R-RULE-23).
 
 import { harborSpace, isSeat, playerAt, shipSpace } from "../board.js";
-import { sumLots } from "../counts.js";
+import { sumCounts, sumLots } from "../counts.js";
 import {
   addCounts,
   countsEqual,
+  countsWithin,
   describeCounts,
   lotsPrice,
   lotTotals,
@@ -19,6 +20,7 @@ import type {
   GameEventBody,
   GameState,
   HarborLots,
+  HarborPurchaseChoice,
   PlayerId,
   PlayerState,
 } from "../types.js";
@@ -150,16 +152,40 @@ export function checkHarborPurchaseFrom(
   return null;
 }
 
+/** The same stock and space limits apply on arrival and while docked (v9 pg. 10-11). */
+export function checkBankLoad(player: PlayerState, load: ColorCounts): string | null {
+  if (!countsWithin(load, player.holdingArea)) {
+    return `your holding area has ${describeCounts(player.holdingArea)}, you are loading ${describeCounts(load)}`;
+  }
+  const space = shipSpace(player);
+  if (sumCounts(load) > space) {
+    return `your ship has room for ${space} more container(s) (capacity 5, pg. 10), you are loading ${sumCounts(load)}`;
+  }
+  return null;
+}
+
+export function applyBankLoad(player: PlayerState, load: ColorCounts): GameEventBody {
+  for (const color of COLORS) player.holdingArea[color] -= load[color];
+  player.ship.cargo = addCounts(player.ship.cargo, load);
+  return { type: "loaded", player: player.id, containers: load };
+}
+
 export function checkHarborPurchase(
   state: GameState,
   buyer: PlayerState,
-  bought: HarborLots,
+  choice: HarborPurchaseChoice,
 ): string | null {
+  if ("load" in choice) {
+    if (buyer.ship.location !== "bank")
+      return "your ship must be docked at the Off-Shore Bank to load from your holding area";
+    if (sumCounts(choice.load) === 0) return "load at least 1 container from your holding area";
+    return checkBankLoad(buyer, choice.load);
+  }
   const seller = dockedAt(buyer);
   if (seller === null) {
     return "your ship must be docked at an opponent's harbor to take a Harbor Purchase (pg. 10)";
   }
-  return checkHarborPurchaseFrom(state, buyer, seller, bought, false);
+  return checkHarborPurchaseFrom(state, buyer, seller, choice.bought, false);
 }
 
 export function applyHarborPurchase(

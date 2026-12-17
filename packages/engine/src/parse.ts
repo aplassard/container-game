@@ -195,6 +195,10 @@ function parseFactoryPurchase(obj: Fields): TurnChoice {
 }
 
 function parseHarborPurchase(obj: Fields): TurnChoice {
+  if (Object.hasOwn(obj, "load")) {
+    fields(obj, "choice", ["kind", "load"]);
+    return { kind: "harborPurchase", load: colorCounts(obj.load, "choice.load") };
+  }
   fields(obj, "choice", ["kind", "bought", "loans"]);
   const loans = loansField(obj, "choice");
   return {
