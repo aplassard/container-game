@@ -44,6 +44,7 @@ describe("parseOptions", () => {
     const o = parseOptions([]);
     expect(o).toEqual({
       help: false,
+      setup: true,
       resume: null,
       players: 3,
       length: "standard",

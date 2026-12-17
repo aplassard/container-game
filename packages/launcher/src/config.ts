@@ -28,6 +28,8 @@ import {
   MAX_ROLLOUTS,
 } from "@container/bots";
 
+import { isModelId } from "./models.js";
+
 export type Opponent = BotKind | "pi";
 
 function isOpponent(value: unknown): value is Opponent {
@@ -108,8 +110,34 @@ export const AGENT_NAMES: readonly string[] = [
   "Quay Quentin",
 ];
 
+/** Public Pi settings. Credentials live only in the launcher's runtime dependencies. */
+export interface PiSeat {
+  seat: number;
+  model: string;
+  reasoning: ReasoningLevel;
+  scripted: boolean;
+}
+
+export function parsePiSeats(value: unknown, seats: number[]): PiSeat[] {
+  if (!Array.isArray(value) || value.length !== seats.length)
+    throw new UsageError("Configure each Pi seat.");
+  return value.map((raw, i) => {
+    if (
+      !raw ||
+      raw.seat !== seats[i] ||
+      !isModelId(raw.model) ||
+      !isReasoningLevel(raw.reasoning) ||
+      typeof raw.scripted !== "boolean"
+    )
+      throw new UsageError("Check each Pi model ID (provider/model) and reasoning level.");
+    // Explicitly project only public fields, even if the caller supplied extra properties.
+    return { seat: raw.seat, model: raw.model, reasoning: raw.reasoning, scripted: raw.scripted };
+  });
+}
+
 export interface Options {
   help: boolean;
+  setup: boolean;
   /** null: start a new game; else the data directory of the game to resume. */
   resume: string | null;
   players: 3 | 4 | 5;
@@ -141,6 +169,7 @@ export interface Options {
   agentMaxRestarts: number;
   /** The agents' reasoning level; stored in the game file. */
   agentReasoning: ReasoningLevel;
+  piSeats?: PiSeat[];
 }
 
 export class UsageError extends Error {
@@ -149,8 +178,8 @@ export class UsageError extends Error {
 
 export const USAGE = `Usage: npm start -- [options]
 
-Starts one game of Container: the game server, one process per computer player, and prints the
-link for you to open in your browser.
+With no game flags, prints a private link for setting up or resuming games in the browser.
+Pass game flags to start directly. --port and --open work in either mode.
 
   --players <3|4|5>          players including you (default 3, inferred with --opponents)
   --opponents <list>         2-4 seats in order from trader, appraiser, merchant, monte-carlo, pi
@@ -307,6 +336,7 @@ export function parseOptions(argv: readonly string[]): Options {
   if (data === "") throw new UsageError("--data needs a directory");
   return {
     help: values.help === true,
+    setup: Object.keys(values).every((key) => key === "open" || key === "port"),
     resume,
     players: Number(playersRaw) as 3 | 4 | 5,
     length: length as Length,
@@ -379,7 +409,12 @@ export interface GameFile {
    * The launcher's settings for the agent processes, kept for --resume (the server ignores them).
    * Missing in game files written before it existed: reasoning off.
    */
-  agents?: { reasoning: ReasoningLevel; opponents?: Opponent[]; monteCarloRollouts?: number };
+  agents?: {
+    reasoning: ReasoningLevel;
+    opponents?: Opponent[];
+    piSeats?: PiSeat[];
+    monteCarloRollouts?: number;
+  };
 }
 
 /** The bid window when none is given: min(60 s, the agent deadline), as the server's default. */
@@ -474,6 +509,7 @@ export function createGameFile(options: Options, random: RandomBytes = randomByt
     },
     agents: {
       reasoning: options.agentReasoning,
+      ...(options.piSeats ? { piSeats: options.piSeats } : {}),
       ...(opponents ? { opponents } : {}),
       ...(options.monteCarloRollouts !== undefined
         ? { monteCarloRollouts: options.monteCarloRollouts }
@@ -574,6 +610,13 @@ export function parseGameFile(text: string): GameFile {
         !opponents.every(isOpponent))
     )
       bad("agents.opponents");
+    if (g.agents.piSeats !== undefined) {
+      if (!opponents) return bad("agents.piSeats");
+      g.agents.piSeats = parsePiSeats(
+        g.agents.piSeats,
+        opponents.flatMap((kind, i) => (kind === "pi" ? [i + 1] : [])),
+      );
+    }
     const rolls = g.agents?.monteCarloRollouts;
     if (
       rolls !== undefined &&

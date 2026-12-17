@@ -4,6 +4,7 @@
 
 import { parseOptions, USAGE, UsageError } from "./config.js";
 import { run } from "./launcher.js";
+import { runSetup } from "./setup.js";
 
 // Everything this launcher and its children create (game file, databases, logs) is owner-only.
 process.umask(0o077);
@@ -38,7 +39,8 @@ async function main(): Promise<number> {
   process.on("SIGTERM", onSignal);
   process.on("SIGHUP", onSignal);
   try {
-    return await run(options, {
+    const launch = options.setup ? runSetup : run;
+    return await launch(options, {
       io: {
         out: (line) => process.stdout.write(`${line}\n`),
         env: process.env,

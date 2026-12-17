@@ -174,7 +174,7 @@ export function reasoningNotes(game: GameFile, live: boolean): string[] {
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
-function openBrowser(url: string): void {
+export function openBrowser(url: string): void {
   const [cmd, args] =
     process.platform === "darwin"
       ? ["open", [url]]
@@ -193,7 +193,11 @@ function openBrowser(url: string): void {
 export interface RunDeps {
   io: Io;
   spawn?: SpawnFn;
+  /** Session-only choices, keyed by the actual seat number. Never written to game.json. */
+  piAccess?: ReadonlyMap<number, { scripted: boolean; apiKey?: string }>;
   paths?: Paths;
+  /** Called once the server and seats are ready to play. */
+  onReady?: (url: string) => void;
   /** Resolves when the launcher should stop (SIGINT / SIGTERM). */
   stopSignal: Promise<string>;
   /** Called on a second stop request: kill everything now. */
@@ -213,13 +217,19 @@ export async function run(options: Options, deps: RunDeps): Promise<number> {
   const saved = options.resume === null ? null : loadGame(options.resume);
   const game = saved?.game ?? createGameFile(options);
   const opponents = game.agents?.opponents;
-  const hasPi = opponents?.includes("pi") ?? true;
-  const live = hasPi && !options.fakeAgents && Boolean(io.env.OPENROUTER_API_KEY?.trim());
-  if (opponents && hasPi && !live && !options.fakeAgents) {
-    throw new UsageError(
-      "Pi needs OPENROUTER_API_KEY. Set it or use --fake-agents for scripted Pi seats.",
-    );
+  const piSeats = game.seats.slice(1).filter((s) => !opponents || opponents[s.seat - 1] === "pi");
+  const liveSeats = new Set<number>();
+  for (const { seat } of piSeats) {
+    const settings = game.agents?.piSeats?.find((p) => p.seat === seat);
+    const access = deps.piAccess?.get(seat);
+    if (options.fakeAgents || (access?.scripted ?? settings?.scripted)) continue;
+    if (access?.apiKey || io.env.OPENROUTER_API_KEY?.trim()) liveSeats.add(seat);
+    else if (opponents || access)
+      throw new UsageError(
+        `Pi needs OPENROUTER_API_KEY for opponent ${seat}. Enter a key or use a scripted stand-in (--fake-agents).`,
+      );
   }
+  const hasPi = piSeats.length > 0;
 
   // The port first: a busy port is the user's to fix, and must not leave a game directory behind.
   let port: number;
@@ -236,7 +246,12 @@ export async function run(options: Options, deps: RunDeps): Promise<number> {
   const dir = saved?.dir ?? writeNewGame(options.data ?? defaultDataDir(io.cwd, new Date()), game);
   const releaseLock = takeLock(dir);
   try {
-    return await play(options, deps, paths, dir, game, port, { marginMs, adjusted, live, hasPi });
+    return await play(options, deps, paths, dir, game, port, {
+      marginMs,
+      adjusted,
+      liveSeats,
+      hasPi,
+    });
   } finally {
     releaseLock();
   }
@@ -273,11 +288,12 @@ async function play(
   dir: string,
   game: GameFile,
   port: number,
-  pi: { marginMs: number | null; adjusted: boolean; live: boolean; hasPi: boolean },
+  pi: { marginMs: number | null; adjusted: boolean; liveSeats: Set<number>; hasPi: boolean },
 ): Promise<number> {
   const { io } = deps;
   const opponents = game.agents?.opponents;
-  const { marginMs, adjusted: marginAdjusted, live, hasPi } = pi;
+  const { marginMs, adjusted: marginAdjusted, liveSeats, hasPi } = pi;
+  const live = liveSeats.size > 0;
   const base = `http://${HOST}:${port}`;
   const human = game.seats[0];
   if (!human) throw new UsageError("the game has no seats");
@@ -412,13 +428,15 @@ async function play(
   }
 
   for (const seat of agents) {
+    const settings = game.agents?.piSeats?.find((p) => p.seat === seat.seat);
+    const key = deps.piAccess?.get(seat.seat)?.apiKey;
     supervisor.add({
       name: `agent-${seat.seat}`,
       kind: "agent",
       command: node,
       ...opponentProcess(
         paths,
-        io.env,
+        key ? { ...io.env, OPENROUTER_API_KEY: key } : io.env,
         opponents?.[seat.seat - 1] ?? "pi",
         {
           serverUrl: base,
@@ -426,9 +444,10 @@ async function play(
           token: seat.token,
           dbPath: join(dir, agentDbName(seat.seat)),
           name: seat.name,
-          live,
+          live: liveSeats.has(seat.seat),
           marginMs,
-          reasoning,
+          reasoning: settings?.reasoning ?? reasoning,
+          ...(settings ? { model: settings.model } : {}),
         },
         game.agents?.monteCarloRollouts,
       ),
@@ -451,11 +470,16 @@ async function play(
           `  │  Monte Carlo: up to ${game.agents?.monteCarloRollouts ?? DEFAULT_ROLLOUTS} rollouts per candidate`,
         ]
       : []),
-    ...(hasPi
-      ? [
-          `  │  Reasoning:  ${reasoning}${reasoning === "off" ? "" : live ? " (slower and dearer moves; see the README)" : " (unused by the scripted stand-ins)"}`,
-        ]
-      : []),
+    ...(game.agents?.piSeats
+      ? game.agents.piSeats.map(
+          (p) =>
+            `  │  Opponent ${p.seat}: ${liveSeats.has(p.seat) ? `${p.model} · reasoning ${p.reasoning}` : "scripted Pi"}`,
+        )
+      : hasPi
+        ? [
+            `  │  Reasoning:  ${reasoning}${reasoning === "off" ? "" : live ? " (slower and dearer moves; see the README)" : " (unused by the scripted stand-ins)"}`,
+          ]
+        : []),
     `  │  Bids:       each sealed round closes ${seconds(game.deadlines.bidWindowMs ?? defaultBidWindowMs(game.deadlines.agentMs))} after it opens, for everyone`,
     `  │  Data:       ${where}`,
     `  │  Resume:     npm start -- --resume ${where}`,
@@ -484,6 +508,7 @@ async function play(
   }
   lines.push(...reasoningNotes(game, live));
   for (const line of lines) io.out(line);
+  deps.onReady?.(url);
   if (options.open) openBrowser(url);
 
   // Watch for the end of the game (as the human seat sees it) until stopped.

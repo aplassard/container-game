@@ -46,6 +46,7 @@ export interface AgentSeatEnv {
   name: string;
   /** Plays with the model (passes OPENROUTER_API_KEY) rather than the scripted stand-in. */
   live: boolean;
+  model?: string;
   /** CONTAINER_AGENT_MARGIN_MS; null leaves the agent's default. */
   marginMs: number | null;
   /** CONTAINER_AGENT_REASONING; "off" (the agent's default) is not passed. */
@@ -91,6 +92,7 @@ export function agentEnv(parent: NodeJS.ProcessEnv, seat: AgentSeatEnv): Env {
     const key = parent.OPENROUTER_API_KEY;
     if (!key) throw new Error("OPENROUTER_API_KEY is not set");
     env.OPENROUTER_API_KEY = key;
+    if (seat.model) env.CONTAINER_AGENT_MODEL = seat.model;
   }
   // The scripted stand-in is selected by the agent's --faux flag, not by the environment.
   return env;

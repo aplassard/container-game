@@ -2,7 +2,7 @@
 Let's play container
 
 A digital version of the board game *Container* (2024 edition): one human in
-a browser plays against 2–4 local bots or Pi language model agents, each in its own process. `npm start` runs a game; the rules
+a browser plays against 2–4 local bots or Pi language model agents, each in its own process. `npm start` launches browser setup. The rules
 engine, the server protocol and the auctions are specified in TLA+ and model-checked.
 
 ## Play
@@ -11,15 +11,39 @@ You need Node.js 22.19+ on the 22 line, 24, or 26 and later. From a fresh clone:
 
 ```sh
 npm ci
-export OPENROUTER_API_KEY=...   # the computer players' model key (optional, see below)
-npm start                       # builds what is missing, then starts a 3-player game
+npm start -- --open
 ```
 
-`npm start` builds the packages if their output is missing or older than their sources, starts the
-game server and one process per computer player, and prints a link such as
-`http://127.0.0.1:4173/#token=…`. Open it in your browser to play. The link carries your
-seat's key (in the URL fragment, which never reaches the server's logs), so keep it to yourself.
-Nothing is opened for you unless you pass `--open`.
+The launcher builds missing or outdated packages and opens **New game** in your browser.
+Plain `npm start` prints the private setup link so you can open it yourself. Keep the setup
+and seat links private. Anyone with the setup link can start games using a configured key
+and take your seat in the current game.
+
+Choose your name and game length. Use **+** and **−** to set the table for 3–5 players,
+including you. Each opponent can be Trader, Appraiser, Merchant, Monte Carlo or Pi.
+The initial lineup is Merchant and Appraiser and costs nothing to play. **Advanced settings**
+lets you set the seed, timers in seconds and Monte Carlo rollouts.
+
+Choose **Pi** for one or more opponents to configure each separately. Each Pi can use
+a different model, reasoning level and OpenRouter key, or play offline with **Use scripted
+stand-in**. The seat numbers and colors match the lineup. Live Pi can incur charges.
+
+- Search the [OpenRouter model catalog](https://openrouter.ai/docs/api/api-reference/models/list-all-models-and-their-properties)
+  or paste a model ID like `provider/model`. Leaving it blank uses the agent default.
+  The launcher fetches the public text-model list without credentials. Manual entry works
+  even when the list is unavailable. Pi uses tool calls to submit moves, so models without
+  tool support may pass or fail. The UI warns when a model lacks advertised support.
+- A seat's key takes precedence over the shared key, then the launcher's `OPENROUTER_API_KEY`.
+  Entered keys last for this session only. They stay out of URLs, game files and browser storage.
+- The highest live reasoning level sets the default timers for the table. Each Pi uses its
+  own reasoning setting. Saved games retain each model, level and initial scripted choice.
+  You can toggle stand-ins again on resume.
+
+Click **Start game**. The launcher runs the game on a separate local port. Use **Setup**
+on the board to return to the launcher in the same tab. The game keeps running until you
+choose **Save & close**. You can then start another game or select **Saved games** to resume
+a game from the default `.container-game/` directory. Enter a key again for live Pi if you
+haven't configured one in the environment. Ctrl-C stops the launcher and the current game.
 
 In the browser you play your turns and answer bids and auctions through the action panel and its
 dialogs. The **Auto-pass my turns** switch submits the default for each of your decisions (a pass,
@@ -31,7 +55,8 @@ prints the same ranking in the terminal.
 
 ### Choose opponents
 
-Use `--opponents` to fill the seats after yours, in order. You can mix strategies and repeat
+Game flags start a game directly, bypassing browser setup. The `--open` and `--port`
+options work in both modes. Use `--opponents` to fill the seats after yours, in order. You can mix strategies and repeat
 names. The launcher infers the player count and numbers repeated names on the board.
 
 ```sh
@@ -54,7 +79,7 @@ Trader, Appraiser, Merchant and Monte Carlo run locally using only their own sea
 model tokens or Pi databases. With only these bots, the default sealed round is 15 seconds
 or the agent deadline, whichever is shorter. Set `--bid-window-ms` to change it.
 
-An explicit `pi` seat requires `OPENROUTER_API_KEY`. Add `--fake-agents` to use a scripted
+On the command line, an explicit `pi` seat requires `OPENROUTER_API_KEY`. Add `--fake-agents` to use a scripted
 stand-in for each Pi seat while keeping the other strategies. The lineup is saved in
 `game.json`. Use `--resume <dir>` without repeating `--opponents`. If you want scripted Pi
 seats again, repeat `--fake-agents` on resume.
@@ -101,7 +126,7 @@ Run `npm start -- --help` for all flags.
 | `--agent-reasoning off\|low\|medium\|high` | off | let the computer players' model reason before each move: slower and dearer (see below) |
 
 **The key.** `OPENROUTER_API_KEY` is passed only to live Pi processes and is never printed or logged.
-When `--opponents` is omitted, all seats after yours use Pi with a key, or scripted stand-ins
+For a direct CLI start without `--opponents`, all seats after yours use Pi with a key, or scripted stand-ins
 without a key or with `--fake-agents`. The stand-ins cost nothing and run offline.
 Besides the key, a Pi agent gets only its own seat's settings and the proxy / CA variables (`HTTPS_PROXY`, `NO_PROXY`,
 `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, and `NODE_OPTIONS`, which is passed through as you set it,
@@ -112,7 +137,8 @@ Linux and macOS.
 **Costs.** With the default model and no reasoning (the default; see below) a Pi player
 spends about $0.00015 per decision. A short game has on the order of a hundred agent decisions and
 a standard one a few hundred, so a whole game against two of them costs a few cents (estimate; the
-agents log their usage and cost in their logs).
+agents log their usage and cost in their logs). Other models may cost substantially more.
+Check OpenRouter for actual charges, since the fallback estimate uses default-model pricing.
 
 **Reasoning.** By default the computer players' model answers at once, without reasoning.
 `--agent-reasoning low|medium|high` asks it to reason first (OpenRouter's reasoning effort). Measured
