@@ -46,7 +46,7 @@ import {
   unitsOf,
 } from "./choices.js";
 import { addCounts, COLORS, emptyCounts, emptyLots, sumCounts, totals } from "./counts.js";
-import type { BotKind } from "./kinds.js";
+import type { Heuristic } from "./kinds.js";
 import type { Rng } from "./rng.js";
 
 /** What the bot thinks a container of each colour is worth to it at the end. */
@@ -287,7 +287,7 @@ function must(built: Built): Choice {
 }
 
 // Value the whole shipment together, including changes to the discard and all-colours bonus.
-function islandGain(card: ScoringCard, area: ColorCounts, cargo: ColorCounts): number {
+export function islandGain(card: ScoringCard, area: ColorCounts, cargo: ColorCounts): number {
   return scoreIsland(card, addCounts(area, cargo)).total - scoreIsland(card, area).total;
 }
 
@@ -298,11 +298,11 @@ function appraisedBid(gain: number, cash: number, tiedAt?: number): number {
 }
 
 /** The bot's choice for one of its own open decisions. */
-export function botChoice(
+export function heuristicChoice(
   view: PlayerView,
   decision: OwnDecision,
   rng: Rng,
-  kind: BotKind = "trader",
+  kind: Heuristic = "trader",
 ): Choice {
   const me = view.players[view.you.player];
   if (!me) throw new Error("bot has no seat");

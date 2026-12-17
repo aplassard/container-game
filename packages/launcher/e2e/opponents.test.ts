@@ -86,3 +86,41 @@ it("reports a missing key for explicit Pi before writing a game", async () => {
     await game.stop("SIGKILL");
   }
 });
+
+it("resumes Monte Carlo with its rollout count at a mixed Pi table", async () => {
+  const first = startLauncher([
+    "--opponents",
+    "pi,monte-carlo",
+    "--monte-carlo-rollouts",
+    "3",
+    "--seed",
+    "109",
+    "--length",
+    "short",
+    "--fake-agents",
+    "--bid-window-ms",
+    "1000",
+  ]);
+  let second: ReturnType<typeof startLauncher> | undefined;
+  try {
+    await first.url();
+    expect(first.game().seats.map((s) => s.name)).toEqual(["You", "Pi", "Monte Carlo"]);
+    const token = first.game().seats[0]?.token ?? "";
+    await playHuman(first.base, token, { until: (s) => s.seq >= 45 });
+    expect(await first.stop()).toBe(0);
+    second = startLauncher(["--fake-agents"], { dir: first.dir, resume: true });
+    await second.url();
+    expect(second.out).toContain("up to 3 rollouts");
+    const result = await playHuman(second.base, token);
+    expect(result.state.phase).toBe("finished");
+    expect(await second.stop()).toBe(0);
+    const log = readFileSync(join(first.dir, "agent-2.log"), "utf8");
+    expect(log.match(/"strategy":"monte-carlo","rollouts":3/g)).toHaveLength(2);
+    expect(log).toContain('"status":"accepted"');
+    expect(log).not.toMatch(/bot failed|move rejected/);
+    expect(existsSync(join(first.dir, "agent-2.db"))).toBe(false);
+  } finally {
+    await first.stop("SIGKILL");
+    await second?.stop("SIGKILL");
+  }
+});

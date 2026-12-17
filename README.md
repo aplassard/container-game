@@ -37,6 +37,8 @@ names. The launcher infers the player count and numbers repeated names on the bo
 ```sh
 npm start -- --opponents merchant,appraiser --length short
 npm start -- --opponents trader,trader,merchant
+npm start -- --opponents monte-carlo,merchant --monte-carlo-rollouts 12
+npm start -- --opponents pi,monte-carlo  # requires OPENROUTER_API_KEY
 npm start -- --opponents trader,pi,appraiser,merchant  # requires OPENROUTER_API_KEY
 ```
 
@@ -45,9 +47,10 @@ npm start -- --opponents trader,pi,appraiser,merchant  # requires OPENROUTER_API
 | `trader` | The browser demo bot. Buys cheap goods, ships cargo and bids a share of its estimated card value. |
 | `appraiser` | Plays Trader's turns and bids on the change to its island score, including the discard and five-color bonus. Keeps $2 in reserve when bidding. |
 | `merchant` | Uses Appraiser's auction strategy. Prioritizes a second factory and warehouse and lists goods at $3 after producing and $5 after buying for resale. |
+| `monte-carlo` | Simulates a shortlist of legal moves against different opponent strategies and chooses the best average result. |
 | `pi` | Uses the existing Pi agent with OpenRouter. The reasoning and margin flags apply to Pi seats. |
 
-Trader, Appraiser and Merchant run locally using only their own seat's view. They use no
+Trader, Appraiser, Merchant and Monte Carlo run locally using only their own seat's view. They use no
 model tokens or Pi databases. With only these bots, the default sealed round is 15 seconds
 or the agent deadline, whichever is shorter. Set `--bid-window-ms` to change it.
 
@@ -56,6 +59,23 @@ stand-in for each Pi seat while keeping the other strategies. The lineup is save
 `game.json`. Use `--resume <dir>` without repeating `--opponents`. If you want scripted Pi
 seats again, repeat `--fake-agents` on resume.
 
+### Monte Carlo
+
+For turn actions and delivery auctions, Monte Carlo tries each candidate move in the same
+sampled games. It deals unseen scoring cards without replacement, estimates cash on hand
+and simulates unrevealed bids. Each simulated opponent plays as Trader, Appraiser or Merchant
+using its own view. Monte Carlo uses Merchant for its own follow-up moves.
+
+A rollout plays up to two trips around the table, with a limit of 80 follow-up decisions.
+Finished games use actual scores and wins. Otherwise the bot estimates its lead over
+the strongest rival, including the trading value of stock and extra buildings. For bank
+placements, returns and seizures it uses Merchant directly.
+
+The default is eight rollouts per candidate. `--monte-carlo-rollouts` changes that limit
+for all Monte Carlo seats and is saved for resume. The launcher gives search about half
+a second per decision, less near a deadline. Only complete comparisons count. If time
+runs out before the first comparison finishes, the bot plays Merchant's move.
+
 ### Options
 
 Run `npm start -- --help` for all flags.
@@ -63,7 +83,8 @@ Run `npm start -- --help` for all flags.
 | Flag | Default | |
 |---|---|---|
 | `--players 3\|4\|5` | 3 | players including you, must match the lineup if both flags are set |
-| `--opponents <list>` | automatic | 2–4 comma-separated names from trader, appraiser, merchant, pi |
+| `--opponents <list>` | automatic | 2–4 comma-separated names from trader, appraiser, merchant, monte-carlo, pi |
+| `--monte-carlo-rollouts <n>` | 8 | 1–64 simulations per candidate, requires a Monte Carlo seat |
 | `--length short\|standard\|extended` | standard | game length |
 | `--human-name <name>` | You | your name at the table |
 | `--fake-agents` | off | scripted stand-ins instead of the language model |

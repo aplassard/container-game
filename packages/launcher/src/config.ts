@@ -20,7 +20,13 @@ import {
 } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { BOT_NAMES, type BotKind, isBotKind } from "@container/bots";
+import {
+  BOT_NAMES,
+  type BotKind,
+  DEFAULT_ROLLOUTS,
+  isBotKind,
+  MAX_ROLLOUTS,
+} from "@container/bots";
 
 export type Opponent = BotKind | "pi";
 
@@ -29,10 +35,13 @@ function isOpponent(value: unknown): value is Opponent {
 }
 
 function parseOpponents(raw: string): Opponent[] {
-  const list = raw.split(",").map((name) => name.trim().toLowerCase());
+  const list = raw.split(",").map((name) => {
+    const id = name.trim().toLowerCase();
+    return id === "montecarlo" ? "monte-carlo" : id;
+  });
   if (list.length < 2 || list.length > 4 || !list.every(isOpponent)) {
     throw new UsageError(
-      "--opponents needs 2 to 4 comma-separated names from trader, appraiser, merchant, pi",
+      "--opponents needs 2 to 4 comma-separated names from trader, appraiser, merchant, monte-carlo, pi",
     );
   }
   return list;
@@ -123,6 +132,7 @@ export interface Options {
   fakeAgents: boolean;
   /** In seat order, excluding the human. Null preserves the legacy all-agent setup. */
   opponents: Opponent[] | null;
+  monteCarloRollouts?: number;
   humanName: string;
   open: boolean;
   /** Passed to the agents as CONTAINER_AGENT_MARGIN_MS; null: the agent's default. */
@@ -143,9 +153,10 @@ Starts one game of Container: the game server, one process per computer player, 
 link for you to open in your browser.
 
   --players <3|4|5>          players including you (default 3, inferred with --opponents)
-  --opponents <list>         2-4 seats in order, e.g. trader,appraiser,merchant,pi
+  --opponents <list>         2-4 seats in order from trader, appraiser, merchant, monte-carlo, pi
                              Repeat names freely. Explicit pi needs OPENROUTER_API_KEY
                              unless --fake-agents is given. Saved for --resume.
+  --monte-carlo-rollouts <n> simulations per candidate (1-${MAX_ROLLOUTS}, default ${DEFAULT_ROLLOUTS})
   --length <short|standard|extended>
                              game length (default standard)
   --human-name <name>        your name at the table (default "You")
@@ -206,6 +217,7 @@ export function parseOptions(argv: readonly string[]): Options {
         resume: { type: "string" },
         players: { type: "string" },
         opponents: { type: "string" },
+        "monte-carlo-rollouts": { type: "string" },
         length: { type: "string" },
         seed: { type: "string" },
         port: { type: "string" },
@@ -239,6 +251,7 @@ export function parseOptions(argv: readonly string[]): Options {
     for (const k of [
       "players",
       "opponents",
+      "monte-carlo-rollouts",
       "length",
       "seed",
       "agent-deadline-ms",
@@ -256,6 +269,10 @@ export function parseOptions(argv: readonly string[]): Options {
   }
   const raw = str("opponents");
   const opponents = raw === undefined ? null : parseOpponents(raw);
+  const rollouts = str("monte-carlo-rollouts");
+  if (rollouts !== undefined && !opponents?.includes("monte-carlo")) {
+    throw new UsageError("--monte-carlo-rollouts needs a monte-carlo opponent");
+  }
   const playersRaw = str("players") ?? String((opponents?.length ?? 2) + 1);
   if (opponents && Number(playersRaw) !== opponents.length + 1) {
     throw new UsageError("--players must equal the number of --opponents plus you");
@@ -304,6 +321,14 @@ export function parseOptions(argv: readonly string[]): Options {
     data: data ?? null,
     fakeAgents: values["fake-agents"] === true,
     opponents,
+    ...(opponents?.includes("monte-carlo")
+      ? {
+          monteCarloRollouts:
+            rollouts === undefined
+              ? DEFAULT_ROLLOUTS
+              : int(rollouts, "--monte-carlo-rollouts", 1, MAX_ROLLOUTS),
+        }
+      : {}),
     humanName,
     open: values.open === true,
     agentMarginMs: marginRaw === undefined ? null : int(marginRaw, "--agent-margin-ms", 0),
@@ -354,7 +379,7 @@ export interface GameFile {
    * The launcher's settings for the agent processes, kept for --resume (the server ignores them).
    * Missing in game files written before it existed: reasoning off.
    */
-  agents?: { reasoning: ReasoningLevel; opponents?: Opponent[] };
+  agents?: { reasoning: ReasoningLevel; opponents?: Opponent[]; monteCarloRollouts?: number };
 }
 
 /** The bid window when none is given: min(60 s, the agent deadline), as the server's default. */
@@ -447,7 +472,13 @@ export function createGameFile(options: Options, random: RandomBytes = randomByt
           ? Math.min(15000, options.agentDeadlineMs)
           : newGameBidWindowMs(options.agentDeadlineMs, options.agentReasoning)),
     },
-    agents: { reasoning: options.agentReasoning, ...(opponents ? { opponents } : {}) },
+    agents: {
+      reasoning: options.agentReasoning,
+      ...(opponents ? { opponents } : {}),
+      ...(options.monteCarloRollouts !== undefined
+        ? { monteCarloRollouts: options.monteCarloRollouts }
+        : {}),
+    },
   };
 }
 
@@ -543,6 +574,15 @@ export function parseGameFile(text: string): GameFile {
         !opponents.every(isOpponent))
     )
       bad("agents.opponents");
+    const rolls = g.agents?.monteCarloRollouts;
+    if (
+      rolls !== undefined &&
+      (!opponents?.includes("monte-carlo") ||
+        !Number.isInteger(rolls) ||
+        rolls < 1 ||
+        rolls > MAX_ROLLOUTS)
+    )
+      bad("agents.monteCarloRollouts");
   }
   if (!Array.isArray(g.seats) || g.seats.length !== c.players) return bad("seats");
   const tokens = new Set<string>();

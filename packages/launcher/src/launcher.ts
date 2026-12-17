@@ -14,6 +14,7 @@ import {
 } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { DEFAULT_ROLLOUTS } from "@container/bots";
 import {
   AGENT_DEFAULT_MARGIN_MS,
   agentDbName,
@@ -247,9 +248,11 @@ export function opponentProcess(
   parent: NodeJS.ProcessEnv,
   opponent: Opponent,
   seat: AgentSeatEnv & { seat: number },
+  rollouts = DEFAULT_ROLLOUTS,
 ) {
   if (opponent !== "pi") {
-    return { args: nodeArgs(paths.bot, [opponent]), env: botEnv(parent, seat) };
+    const args = opponent === "monte-carlo" ? [opponent, String(rollouts)] : [opponent];
+    return { args: nodeArgs(paths.bot, args), env: botEnv(parent, seat) };
   }
   return {
     args: nodeArgs(paths.agent, seat.live ? [] : ["--faux", "--faux-seed", String(seat.seat)]),
@@ -413,16 +416,22 @@ async function play(
       name: `agent-${seat.seat}`,
       kind: "agent",
       command: node,
-      ...opponentProcess(paths, io.env, opponents?.[seat.seat - 1] ?? "pi", {
-        serverUrl: base,
-        seat: seat.seat,
-        token: seat.token,
-        dbPath: join(dir, agentDbName(seat.seat)),
-        name: seat.name,
-        live,
-        marginMs,
-        reasoning,
-      }),
+      ...opponentProcess(
+        paths,
+        io.env,
+        opponents?.[seat.seat - 1] ?? "pi",
+        {
+          serverUrl: base,
+          seat: seat.seat,
+          token: seat.token,
+          dbPath: join(dir, agentDbName(seat.seat)),
+          name: seat.name,
+          live,
+          marginMs,
+          reasoning,
+        },
+        game.agents?.monteCarloRollouts,
+      ),
       logPath: join(dir, `agent-${seat.seat}.log`),
     });
   }
@@ -437,6 +446,11 @@ async function play(
     `  │  You:        ${human.name}`,
     `  │  Opponents:  ${agents.map((s) => s.name).join(", ")}`,
     `  │              ${opponentDescription(Boolean(opponents), hasPi, live)}; ${seconds(game.deadlines.agentMs)} per move`,
+    ...(opponents?.includes("monte-carlo")
+      ? [
+          `  │  Monte Carlo: up to ${game.agents?.monteCarloRollouts ?? DEFAULT_ROLLOUTS} rollouts per candidate`,
+        ]
+      : []),
     ...(hasPi
       ? [
           `  │  Reasoning:  ${reasoning}${reasoning === "off" ? "" : live ? " (slower and dearer moves; see the README)" : " (unused by the scripted stand-ins)"}`,

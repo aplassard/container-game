@@ -78,3 +78,19 @@ it("launches only Pi with the provider key, model settings and a database", () =
     CONTAINER_AGENT_DB: "a.db",
   });
 });
+
+it("numbers Monte Carlo seats and validates the saved search budget", () => {
+  const list = ["--opponents", "MonteCarlo,monte-carlo"];
+  const g = createGameFile(parseOptions(list));
+  expect(g.agents?.monteCarloRollouts).toBe(8);
+  expect(g.seats.map((s) => s.name)).toEqual(["You", "Monte Carlo 1", "Monte Carlo 2"]);
+  const flag = "--monte-carlo-rollouts";
+  for (const bad of ["0", "65", "NaN", "0.5"]) {
+    expect(() => parseOptions([...list, flag, bad])).toThrow(UsageError);
+  }
+  expect(() => parseOptions(["--opponents", "merchant,trader", flag, "2"])).toThrow(UsageError);
+  expect(() => parseOptions(["--resume", "d", flag, "2"])).toThrow(UsageError);
+  expect(() =>
+    parseGameFile(JSON.stringify({ ...g, agents: { ...g.agents, monteCarloRollouts: 0 } })),
+  ).toThrow(/agents.monteCarloRollouts/);
+});
