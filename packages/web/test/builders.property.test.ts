@@ -1,12 +1,12 @@
 // Property: every choice the UI's builders can construct from a decision's `moves` is accepted by
 // the engine's `validate`, over random games played through the LocalClient; and a player that
-// only uses the builders (the demo bot, src/local/bot.ts) finishes whole games.
+// only uses the builders (Trader, @container/bots) finishes whole games.
 
+import { Rng } from "@container/bots";
 import type { Choice } from "@container/engine";
 import { describe, expect, it } from "vitest";
 import { defaultFor } from "../src/game/choices.js";
 import { LocalClient } from "../src/local/local-client.js";
-import { Rng } from "../src/local/rng.js";
 import { sampleChoices } from "./sampler.js";
 
 describe("choice builders", () => {

@@ -9,7 +9,14 @@ const engineSource = fileURLToPath(new URL("../engine/src/index.ts", import.meta
 export default defineConfig({
   // Absolute asset URLs: deep links under the server's SPA fallback must still find /assets.
   base: "/",
-  resolve: { alias: { "@container/engine": engineSource } },
+  resolve: {
+    alias: {
+      "@container/engine": engineSource,
+      "@container/bots/choices": fileURLToPath(new URL("../bots/src/choices.ts", import.meta.url)),
+      "@container/bots/counts": fileURLToPath(new URL("../bots/src/counts.ts", import.meta.url)),
+      "@container/bots": fileURLToPath(new URL("../bots/src/index.ts", import.meta.url)),
+    },
+  },
   build: { target: "es2022", sourcemap: false, chunkSizeWarningLimit: 600 },
   server: { port: 5173, strictPort: false },
   test: {

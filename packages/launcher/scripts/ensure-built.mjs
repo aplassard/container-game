@@ -13,6 +13,7 @@ const root = fileURLToPath(new URL("../../../", import.meta.url));
 const packages = [
   { dir: "packages/engine", out: "dist", inputs: ["src", "package.json"] },
   { dir: "packages/server", out: "dist", inputs: ["src", "package.json"] },
+  { dir: "packages/bots", out: "dist", inputs: ["src", "package.json"] },
   { dir: "packages/agent", out: "dist", inputs: ["src", "package.json"] },
   {
     dir: "packages/web",

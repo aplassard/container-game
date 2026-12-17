@@ -23,11 +23,12 @@
     "dist"
   ],
   "scripts": {
-    "build": "tsc -p ../engine/tsconfig.build.json && tsc -p tsconfig.build.json",
+    "build": "npm run build -w @container/bots && tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run"
   },
   "dependencies": {
+    "@container/bots": "0.0.0",
     "@container/engine": "0.0.0",
     "@earendil-works/chord": "1.5.2",
     "@earendil-works/pi-ai": "1.5.2",

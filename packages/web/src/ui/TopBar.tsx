@@ -107,6 +107,7 @@ export function ConnectionBadge({ status, demo }: { status: ConnectionStatus; de
 
 export function TopBar({ children }: { children?: ReactNode }) {
   const moves = useTurnMoves();
+  const port = Number(new URLSearchParams(window.location.search).get("setup"));
   return (
     <header className="topbar">
       <div className="brand">
@@ -115,7 +116,14 @@ export function TopBar({ children }: { children?: ReactNode }) {
       </div>
       {moves ? null : <TurnIndicator />}
       <SupplyTracker />
-      <div className="topbar-end">{children}</div>
+      <div className="topbar-end">
+        {Number.isInteger(port) && port > 0 && port <= 65535 ? (
+          <a className="btn btn-ghost btn-small" href={`http://127.0.0.1:${port}/setup`}>
+            Setup
+          </a>
+        ) : null}
+        {children}
+      </div>
     </header>
   );
 }

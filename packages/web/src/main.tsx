@@ -8,18 +8,26 @@ import "./styles/tokens.css";
 import "./styles/app.css";
 import "./styles/play.css";
 import "./styles/moments.css";
+import "./styles/setup.css";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App, Splash } from "./App.js";
 import { boot } from "./boot.js";
 import { GameSession } from "./store/session.js";
+import { Setup } from "./ui/Setup.js";
 
 const root = document.getElementById("root");
 if (!root) throw new Error("no #root element");
 
 const booted = boot(window, import.meta.env.DEV);
 
-if (booted.kind === "no-token") {
+if (booted.kind === "setup") {
+  createRoot(root).render(
+    <StrictMode>
+      <Setup token={booted.token} />
+    </StrictMode>,
+  );
+} else if (booted.kind === "no-token") {
   createRoot(root).render(
     <StrictMode>
       <Splash title="No seat token">

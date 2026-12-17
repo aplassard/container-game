@@ -4,6 +4,7 @@
     "noEmit": true,
     "types": ["node"],
     "paths": {
+      "@container/bots": ["../bots/src/index.ts"],
       "@container/engine": ["../engine/src/index.ts"]
     }
   },

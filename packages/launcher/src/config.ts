@@ -1,7 +1,7 @@
 // Command-line parsing, the game file, and the game's data directory.
 //
 // The data directory holds everything one game needs to be resumed: `game.json` (mode 0600: it
-// holds the seed and every seat's token), the server's `game.db`, one `agent-<seat>.db` per agent
+// holds the seed and every seat's token), the server's `game.db`, one `agent-<seat>.db` per Pi
 // seat, and the per-process logs. The directory is 0700. Nothing here ever prints the seed or a
 // token: error messages name fields, never values.
 
@@ -20,6 +20,44 @@ import {
 } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import {
+  BOT_NAMES,
+  type BotKind,
+  DEFAULT_ROLLOUTS,
+  isBotKind,
+  MAX_ROLLOUTS,
+} from "@container/bots";
+
+import { isModelId } from "./models.js";
+
+export type Opponent = BotKind | "pi";
+
+function isOpponent(value: unknown): value is Opponent {
+  return value === "pi" || isBotKind(value);
+}
+
+function parseOpponents(raw: string): Opponent[] {
+  const list = raw.split(",").map((name) => {
+    const id = name.trim().toLowerCase();
+    return id === "montecarlo" ? "monte-carlo" : id;
+  });
+  if (list.length < 2 || list.length > 4 || !list.every(isOpponent)) {
+    throw new UsageError(
+      "--opponents needs 2 to 4 comma-separated names from trader, appraiser, merchant, monte-carlo, pi",
+    );
+  }
+  return list;
+}
+
+function opponentNames(opponents: Opponent[]): string[] {
+  return opponents.map((kind, index) => {
+    const name = kind === "pi" ? "Pi" : BOT_NAMES[kind];
+    const matches = opponents.filter((o) => o === kind);
+    return matches.length === 1
+      ? name
+      : `${name} ${opponents.slice(0, index + 1).filter((o) => o === kind).length}`;
+  });
+}
 
 export const LENGTHS = ["short", "standard", "extended"] as const;
 export type Length = (typeof LENGTHS)[number];
@@ -72,8 +110,34 @@ export const AGENT_NAMES: readonly string[] = [
   "Quay Quentin",
 ];
 
+/** Public Pi settings. Credentials live only in the launcher's runtime dependencies. */
+export interface PiSeat {
+  seat: number;
+  model: string;
+  reasoning: ReasoningLevel;
+  scripted: boolean;
+}
+
+export function parsePiSeats(value: unknown, seats: number[]): PiSeat[] {
+  if (!Array.isArray(value) || value.length !== seats.length)
+    throw new UsageError("Configure each Pi seat.");
+  return value.map((raw, i) => {
+    if (
+      !raw ||
+      raw.seat !== seats[i] ||
+      !isModelId(raw.model) ||
+      !isReasoningLevel(raw.reasoning) ||
+      typeof raw.scripted !== "boolean"
+    )
+      throw new UsageError("Check each Pi model ID (provider/model) and reasoning level.");
+    // Explicitly project only public fields, even if the caller supplied extra properties.
+    return { seat: raw.seat, model: raw.model, reasoning: raw.reasoning, scripted: raw.scripted };
+  });
+}
+
 export interface Options {
   help: boolean;
+  setup: boolean;
   /** null: start a new game; else the data directory of the game to resume. */
   resume: string | null;
   players: 3 | 4 | 5;
@@ -88,12 +152,15 @@ export interface Options {
   humanDeadlineMs: number | null;
   /**
    * How long a sealed delivery round stays open, for every bidder, you included (R-AUC-7); null:
-   * the default, min(60 s, the agent deadline).
+   * the game default (15 s for a local-only lineup, capped by the agent deadline).
    */
   bidWindowMs: number | null;
   /** null: `.container-game/<timestamp>` under the current directory. */
   data: string | null;
   fakeAgents: boolean;
+  /** In seat order, excluding the human. Null preserves the legacy all-agent setup. */
+  opponents: Opponent[] | null;
+  monteCarloRollouts?: number;
   humanName: string;
   open: boolean;
   /** Passed to the agents as CONTAINER_AGENT_MARGIN_MS; null: the agent's default. */
@@ -102,6 +169,7 @@ export interface Options {
   agentMaxRestarts: number;
   /** The agents' reasoning level; stored in the game file. */
   agentReasoning: ReasoningLevel;
+  piSeats?: PiSeat[];
 }
 
 export class UsageError extends Error {
@@ -110,15 +178,19 @@ export class UsageError extends Error {
 
 export const USAGE = `Usage: npm start -- [options]
 
-Starts one game of Container: the game server, one process per computer player, and prints the
-link for you to open in your browser.
+With no game flags, prints a private link for setting up or resuming games in the browser.
+Pass game flags to start directly. --port and --open work in either mode.
 
-  --players <3|4|5>          players including you (default 3)
+  --players <3|4|5>          players including you (default 3, inferred with --opponents)
+  --opponents <list>         2-4 seats in order from trader, appraiser, merchant, monte-carlo, pi
+                             Repeat names freely. Explicit pi needs OPENROUTER_API_KEY
+                             unless --fake-agents is given. Saved for --resume.
+  --monte-carlo-rollouts <n> simulations per candidate (1-${MAX_ROLLOUTS}, default ${DEFAULT_ROLLOUTS})
   --length <short|standard|extended>
                              game length (default standard)
   --human-name <name>        your name at the table (default "You")
   --fake-agents              scripted stand-ins instead of the language model (no API key needed;
-                             also used automatically when OPENROUTER_API_KEY is not set)
+                             automatic without a key when --opponents is omitted)
   --port <n>                 port to serve on (default ${DEFAULT_PORT}, moving on to the next free
                              one if it is busy; 0 lets the system pick)
   --data <dir>               where the game is stored (default .container-game/<timestamp>)
@@ -133,7 +205,8 @@ Advanced:
   --human-deadline-ms <n>    give yourself a deadline too (default: none)
   --bid-window-ms <n>        how long each sealed round of a delivery auction stays open, for every
                              bidder, you included; it closes then, never earlier (default: the
-                             agent deadline, at most 60000; longer with --agent-reasoning)
+                             agent deadline, at most 15000 for local bots only, otherwise
+                             60000 or longer with --agent-reasoning)
   --agent-margin-ms <n>      how long before its deadline an agent falls back to the default move
                              (default: the agent's own, scaled down for short deadlines)
   --agent-max-restarts <n>   crashes per minute after which an agent is left down (default ${DEFAULT_AGENT_MAX_RESTARTS})
@@ -172,6 +245,8 @@ export function parseOptions(argv: readonly string[]): Options {
         help: { type: "boolean", short: "h" },
         resume: { type: "string" },
         players: { type: "string" },
+        opponents: { type: "string" },
+        "monte-carlo-rollouts": { type: "string" },
         length: { type: "string" },
         seed: { type: "string" },
         port: { type: "string" },
@@ -204,6 +279,8 @@ export function parseOptions(argv: readonly string[]): Options {
   if (resume !== null) {
     for (const k of [
       "players",
+      "opponents",
+      "monte-carlo-rollouts",
       "length",
       "seed",
       "agent-deadline-ms",
@@ -219,7 +296,16 @@ export function parseOptions(argv: readonly string[]): Options {
     }
     if (resume === "") throw new UsageError("--resume needs a directory");
   }
-  const playersRaw = str("players") ?? "3";
+  const raw = str("opponents");
+  const opponents = raw === undefined ? null : parseOpponents(raw);
+  const rollouts = str("monte-carlo-rollouts");
+  if (rollouts !== undefined && !opponents?.includes("monte-carlo")) {
+    throw new UsageError("--monte-carlo-rollouts needs a monte-carlo opponent");
+  }
+  const playersRaw = str("players") ?? String((opponents?.length ?? 2) + 1);
+  if (opponents && Number(playersRaw) !== opponents.length + 1) {
+    throw new UsageError("--players must equal the number of --opponents plus you");
+  }
   if (!["3", "4", "5"].includes(playersRaw)) throw new UsageError("--players must be 3, 4 or 5");
   const length = str("length") ?? "standard";
   if (!(LENGTHS as readonly string[]).includes(length)) {
@@ -231,7 +317,7 @@ export function parseOptions(argv: readonly string[]): Options {
   if (humanName === "" || humanName.length > MAX_NAME_LENGTH || /\p{Cc}/u.test(humanName)) {
     throw new UsageError(`--human-name must be 1-${MAX_NAME_LENGTH} printable characters`);
   }
-  if (AGENT_NAMES.includes(humanName)) {
+  if ((opponents ? opponentNames(opponents) : AGENT_NAMES).includes(humanName)) {
     throw new UsageError("--human-name is already one of the computer players' names");
   }
   const agentReasoning = str("agent-reasoning") ?? "off";
@@ -250,6 +336,7 @@ export function parseOptions(argv: readonly string[]): Options {
   if (data === "") throw new UsageError("--data needs a directory");
   return {
     help: values.help === true,
+    setup: Object.keys(values).every((key) => key === "open" || key === "port"),
     resume,
     players: Number(playersRaw) as 3 | 4 | 5,
     length: length as Length,
@@ -263,6 +350,15 @@ export function parseOptions(argv: readonly string[]): Options {
       windowRaw === undefined ? null : int(windowRaw, "--bid-window-ms", MIN_DEADLINE_MS),
     data: data ?? null,
     fakeAgents: values["fake-agents"] === true,
+    opponents,
+    ...(opponents?.includes("monte-carlo")
+      ? {
+          monteCarloRollouts:
+            rollouts === undefined
+              ? DEFAULT_ROLLOUTS
+              : int(rollouts, "--monte-carlo-rollouts", 1, MAX_ROLLOUTS),
+        }
+      : {}),
     humanName,
     open: values.open === true,
     agentMarginMs: marginRaw === undefined ? null : int(marginRaw, "--agent-margin-ms", 0),
@@ -313,7 +409,12 @@ export interface GameFile {
    * The launcher's settings for the agent processes, kept for --resume (the server ignores them).
    * Missing in game files written before it existed: reasoning off.
    */
-  agents?: { reasoning: ReasoningLevel };
+  agents?: {
+    reasoning: ReasoningLevel;
+    opponents?: Opponent[];
+    piSeats?: PiSeat[];
+    monteCarloRollouts?: number;
+  };
 }
 
 /** The bid window when none is given: min(60 s, the agent deadline), as the server's default. */
@@ -377,6 +478,9 @@ export function randomSeed(random: RandomBytes = randomBytes): number {
 export function createGameFile(options: Options, random: RandomBytes = randomBytes): GameFile {
   const tokens = new Set<string>();
   const seats: SeatEntry[] = [];
+  const { opponents } = options;
+  const names = opponents ? opponentNames(opponents) : AGENT_NAMES;
+  const localOnly = opponents && !opponents.includes("pi");
   for (let seat = 0; seat < options.players; seat++) {
     let token = random(32).toString("hex");
     while (tokens.has(token)) token = random(32).toString("hex");
@@ -384,7 +488,7 @@ export function createGameFile(options: Options, random: RandomBytes = randomByt
     seats.push(
       seat === 0
         ? { seat, name: options.humanName, kind: "human", token }
-        : { seat, name: AGENT_NAMES[seat - 1] ?? `Agent ${seat}`, kind: "agent", token },
+        : { seat, name: names[seat - 1] ?? `Agent ${seat}`, kind: "agent", token },
     );
   }
   return {
@@ -398,9 +502,19 @@ export function createGameFile(options: Options, random: RandomBytes = randomByt
       agentMs: options.agentDeadlineMs,
       humanMs: options.humanDeadlineMs,
       bidWindowMs:
-        options.bidWindowMs ?? newGameBidWindowMs(options.agentDeadlineMs, options.agentReasoning),
+        options.bidWindowMs ??
+        (localOnly
+          ? Math.min(15000, options.agentDeadlineMs)
+          : newGameBidWindowMs(options.agentDeadlineMs, options.agentReasoning)),
     },
-    agents: { reasoning: options.agentReasoning },
+    agents: {
+      reasoning: options.agentReasoning,
+      ...(options.piSeats ? { piSeats: options.piSeats } : {}),
+      ...(opponents ? { opponents } : {}),
+      ...(options.monteCarloRollouts !== undefined
+        ? { monteCarloRollouts: options.monteCarloRollouts }
+        : {}),
+    },
   };
 }
 
@@ -488,6 +602,30 @@ export function parseGameFile(text: string): GameFile {
   if (g.agents !== undefined) {
     if (typeof g.agents !== "object" || g.agents === null) bad("agents");
     if (!isReasoningLevel(g.agents?.reasoning)) bad("agents.reasoning");
+    const opponents = g.agents?.opponents;
+    if (
+      opponents !== undefined &&
+      (!Array.isArray(opponents) ||
+        opponents.length !== c.players - 1 ||
+        !opponents.every(isOpponent))
+    )
+      bad("agents.opponents");
+    if (g.agents.piSeats !== undefined) {
+      if (!opponents) return bad("agents.piSeats");
+      g.agents.piSeats = parsePiSeats(
+        g.agents.piSeats,
+        opponents.flatMap((kind, i) => (kind === "pi" ? [i + 1] : [])),
+      );
+    }
+    const rolls = g.agents?.monteCarloRollouts;
+    if (
+      rolls !== undefined &&
+      (!opponents?.includes("monte-carlo") ||
+        !Number.isInteger(rolls) ||
+        rolls < 1 ||
+        rolls > MAX_ROLLOUTS)
+    )
+      bad("agents.monteCarloRollouts");
   }
   if (!Array.isArray(g.seats) || g.seats.length !== c.players) return bad("seats");
   const tokens = new Set<string>();

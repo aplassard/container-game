@@ -14,6 +14,7 @@ import {
 } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { DEFAULT_ROLLOUTS } from "@container/bots";
 import {
   AGENT_DEFAULT_MARGIN_MS,
   agentDbName,
@@ -26,13 +27,14 @@ import {
   type GameFile,
   gameReasoning,
   loadGame,
+  type Opponent,
   type Options,
   reasoningWarnings,
   shortestAgentTimeMs,
   UsageError,
   writeNewGame,
 } from "./config.js";
-import { agentEnv, serverEnv } from "./env.js";
+import { type AgentSeatEnv, agentEnv, botEnv, serverEnv } from "./env.js";
 import { choosePort, HOST } from "./ports.js";
 import { nodeArgs, spawnChild } from "./process.js";
 import { ifReady, logOffset, serverReady } from "./ready.js";
@@ -51,12 +53,14 @@ export const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 export interface Paths {
   server: string;
   agent: string;
+  bot: string;
   web: string;
 }
 
 export const PATHS: Paths = {
   server: join(ROOT, "packages/server/dist/main.js"),
   agent: join(ROOT, "packages/agent/dist/main.js"),
+  bot: join(ROOT, "packages/agent/dist/bot-main.js"),
   web: join(ROOT, "packages/web/dist"),
 };
 
@@ -170,7 +174,7 @@ export function reasoningNotes(game: GameFile, live: boolean): string[] {
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
-function openBrowser(url: string): void {
+export function openBrowser(url: string): void {
   const [cmd, args] =
     process.platform === "darwin"
       ? ["open", [url]]
@@ -189,7 +193,11 @@ function openBrowser(url: string): void {
 export interface RunDeps {
   io: Io;
   spawn?: SpawnFn;
+  /** Session-only choices, keyed by the actual seat number. Never written to game.json. */
+  piAccess?: ReadonlyMap<number, { scripted: boolean; apiKey?: string }>;
   paths?: Paths;
+  /** Called once the server and seats are ready to play. */
+  onReady?: (url: string) => void;
   /** Resolves when the launcher should stop (SIGINT / SIGTERM). */
   stopSignal: Promise<string>;
   /** Called on a second stop request: kill everything now. */
@@ -206,6 +214,23 @@ export async function run(options: Options, deps: RunDeps): Promise<number> {
     }
   }
 
+  const saved = options.resume === null ? null : loadGame(options.resume);
+  const game = saved?.game ?? createGameFile(options);
+  const opponents = game.agents?.opponents;
+  const piSeats = game.seats.slice(1).filter((s) => !opponents || opponents[s.seat - 1] === "pi");
+  const liveSeats = new Set<number>();
+  for (const { seat } of piSeats) {
+    const settings = game.agents?.piSeats?.find((p) => p.seat === seat);
+    const access = deps.piAccess?.get(seat);
+    if (options.fakeAgents || (access?.scripted ?? settings?.scripted)) continue;
+    if (access?.apiKey || io.env.OPENROUTER_API_KEY?.trim()) liveSeats.add(seat);
+    else if (opponents || access)
+      throw new UsageError(
+        `Pi needs OPENROUTER_API_KEY for opponent ${seat}. Enter a key or use a scripted stand-in (--fake-agents).`,
+      );
+  }
+  const hasPi = piSeats.length > 0;
+
   // The port first: a busy port is the user's to fix, and must not leave a game directory behind.
   let port: number;
   try {
@@ -214,26 +239,46 @@ export async function run(options: Options, deps: RunDeps): Promise<number> {
     throw new UsageError((error as Error).message);
   }
 
-  // The game.
-  let dir: string;
-  let game: GameFile;
-  if (options.resume !== null) {
-    ({ dir, game } = loadGame(options.resume));
-  } else {
-    game = createGameFile(options);
-    dir = writeNewGame(options.data ?? defaultDataDir(io.cwd, new Date()), game);
-  }
-  // The margin must fit the shortest time an agent gets: a sealed round's window, if shorter.
-  const { marginMs, adjusted } = agentMargin(
-    shortestAgentTimeMs(game.deadlines),
-    options.agentMarginMs,
-  );
+  // Only Pi and its scripted stand-in use the model fallback timer.
+  const { marginMs, adjusted } = hasPi
+    ? agentMargin(shortestAgentTimeMs(game.deadlines), options.agentMarginMs)
+    : { marginMs: null, adjusted: false };
+  const dir = saved?.dir ?? writeNewGame(options.data ?? defaultDataDir(io.cwd, new Date()), game);
   const releaseLock = takeLock(dir);
   try {
-    return await play(options, deps, paths, dir, game, port, marginMs, adjusted);
+    return await play(options, deps, paths, dir, game, port, {
+      marginMs,
+      adjusted,
+      liveSeats,
+      hasPi,
+    });
   } finally {
     releaseLock();
   }
+}
+
+/** A local bot never receives provider settings, model credentials or a database path. */
+export function opponentProcess(
+  paths: Paths,
+  parent: NodeJS.ProcessEnv,
+  opponent: Opponent,
+  seat: AgentSeatEnv & { seat: number },
+  rollouts = DEFAULT_ROLLOUTS,
+) {
+  if (opponent !== "pi") {
+    const args = opponent === "monte-carlo" ? [opponent, String(rollouts)] : [opponent];
+    return { args: nodeArgs(paths.bot, args), env: botEnv(parent, seat) };
+  }
+  return {
+    args: nodeArgs(paths.agent, seat.live ? [] : ["--faux", "--faux-seed", String(seat.seat)]),
+    env: agentEnv(parent, seat),
+  };
+}
+
+function opponentDescription(explicit: boolean, hasPi: boolean, live: boolean): string {
+  if (!hasPi) return "Local bots";
+  if (explicit) return live ? "Pi uses the language model" : "Pi uses SCRIPTED STAND-INS";
+  return live ? "played by the language model" : "SCRIPTED STAND-INS (not the language model)";
 }
 
 async function play(
@@ -243,11 +288,12 @@ async function play(
   dir: string,
   game: GameFile,
   port: number,
-  marginMs: number | null,
-  marginAdjusted: boolean,
+  pi: { marginMs: number | null; adjusted: boolean; liveSeats: Set<number>; hasPi: boolean },
 ): Promise<number> {
   const { io } = deps;
-  const live = !options.fakeAgents && Boolean(io.env.OPENROUTER_API_KEY);
+  const opponents = game.agents?.opponents;
+  const { marginMs, adjusted: marginAdjusted, liveSeats, hasPi } = pi;
+  const live = liveSeats.size > 0;
   const base = `http://${HOST}:${port}`;
   const human = game.seats[0];
   if (!human) throw new UsageError("the game has no seats");
@@ -382,20 +428,29 @@ async function play(
   }
 
   for (const seat of agents) {
+    const settings = game.agents?.piSeats?.find((p) => p.seat === seat.seat);
+    const key = deps.piAccess?.get(seat.seat)?.apiKey;
     supervisor.add({
       name: `agent-${seat.seat}`,
       kind: "agent",
       command: node,
-      args: nodeArgs(paths.agent, live ? [] : ["--faux", "--faux-seed", String(seat.seat)]),
-      env: agentEnv(io.env, {
-        serverUrl: base,
-        token: seat.token,
-        dbPath: join(dir, agentDbName(seat.seat)),
-        name: seat.name,
-        live,
-        marginMs,
-        reasoning,
-      }),
+      ...opponentProcess(
+        paths,
+        key ? { ...io.env, OPENROUTER_API_KEY: key } : io.env,
+        opponents?.[seat.seat - 1] ?? "pi",
+        {
+          serverUrl: base,
+          seat: seat.seat,
+          token: seat.token,
+          dbPath: join(dir, agentDbName(seat.seat)),
+          name: seat.name,
+          live: liveSeats.has(seat.seat),
+          marginMs,
+          reasoning: settings?.reasoning ?? reasoning,
+          ...(settings ? { model: settings.model } : {}),
+        },
+        game.agents?.monteCarloRollouts,
+      ),
       logPath: join(dir, `agent-${seat.seat}.log`),
     });
   }
@@ -409,8 +464,22 @@ async function play(
     `  │  ${options.resume ? "Resumed" : "New game"}: ${game.config.players} players, ${game.config.length} length`,
     `  │  You:        ${human.name}`,
     `  │  Opponents:  ${agents.map((s) => s.name).join(", ")}`,
-    `  │              ${live ? "played by the language model" : "SCRIPTED STAND-INS (not the language model)"}; ${seconds(game.deadlines.agentMs)} per move`,
-    `  │  Reasoning:  ${reasoning}${reasoning === "off" ? "" : live ? " (slower and dearer moves; see the README)" : " (unused by the scripted stand-ins)"}`,
+    `  │              ${opponentDescription(Boolean(opponents), hasPi, live)}; ${seconds(game.deadlines.agentMs)} per move`,
+    ...(opponents?.includes("monte-carlo")
+      ? [
+          `  │  Monte Carlo: up to ${game.agents?.monteCarloRollouts ?? DEFAULT_ROLLOUTS} rollouts per candidate`,
+        ]
+      : []),
+    ...(game.agents?.piSeats
+      ? game.agents.piSeats.map(
+          (p) =>
+            `  │  Opponent ${p.seat}: ${liveSeats.has(p.seat) ? `${p.model} · reasoning ${p.reasoning}` : "scripted Pi"}`,
+        )
+      : hasPi
+        ? [
+            `  │  Reasoning:  ${reasoning}${reasoning === "off" ? "" : live ? " (slower and dearer moves; see the README)" : " (unused by the scripted stand-ins)"}`,
+          ]
+        : []),
     `  │  Bids:       each sealed round closes ${seconds(game.deadlines.bidWindowMs ?? defaultBidWindowMs(game.deadlines.agentMs))} after it opens, for everyone`,
     `  │  Data:       ${where}`,
     `  │  Resume:     npm start -- --resume ${where}`,
@@ -422,7 +491,7 @@ async function play(
     `    ${url}`,
     "",
   ];
-  if (!live) {
+  if (!live && !opponents) {
     lines.push(
       options.fakeAgents
         ? "  Note: --fake-agents: your opponents are scripted stand-ins, not the language model."
@@ -439,6 +508,7 @@ async function play(
   }
   lines.push(...reasoningNotes(game, live));
   for (const line of lines) io.out(line);
+  deps.onReady?.(url);
   if (options.open) openBrowser(url);
 
   // Watch for the end of the game (as the human seat sees it) until stopped.

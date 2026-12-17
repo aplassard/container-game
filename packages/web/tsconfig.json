@@ -7,7 +7,11 @@
     "lib": ["es2023", "dom", "dom.iterable"],
     "jsx": "react-jsx",
     "types": ["vite/client"],
-    "paths": { "@container/engine": ["../engine/src/index.ts"] }
+    "paths": {
+      "@container/bots": ["../bots/src/index.ts"],
+      "@container/bots/*": ["../bots/src/*.ts"],
+      "@container/engine": ["../engine/src/index.ts"]
+    }
   },
   "include": ["src", "test"]
 }

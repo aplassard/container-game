@@ -19,6 +19,9 @@
     "fullstack": "vitest run --config vitest.fullstack.config.ts",
     "browser": "playwright test"
   },
+  "dependencies": {
+    "@container/bots": "0.0.0"
+  },
   "devDependencies": {
     "@container/agent": "0.0.0",
     "@container/engine": "0.0.0",

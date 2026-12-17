@@ -7,6 +7,7 @@
 // (`bidWindowMs` after it opened), never earlier: then every bid still open, the human's
 // included, takes its default ($0), and the round's `roundClose` is resolved (R-AUC-7).
 
+import { botChoice, Rng } from "@container/bots";
 import {
   type Choice,
   createGame,
@@ -36,8 +37,6 @@ import type {
   StateSnapshot,
   SubmitResult,
 } from "../client/api.js";
-import { botChoice } from "./bot.js";
-import { Rng } from "./rng.js";
 
 export const BOT_NAMES = ["Marlow", "Odessa", "Kestrel", "Bramble", "Tamsin"] as const;
 

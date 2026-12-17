@@ -1,6 +1,6 @@
 import { randomInt, seedPrng } from "@container/engine";
 
-/** A small seeded random cursor over the engine's pure PRNG (demo bots only). */
+/** A small seeded random cursor over the engine's pure PRNG (local opponents). */
 export class Rng {
   private state: number;
 

@@ -46,6 +46,7 @@ export interface AgentSeatEnv {
   name: string;
   /** Plays with the model (passes OPENROUTER_API_KEY) rather than the scripted stand-in. */
   live: boolean;
+  model?: string;
   /** CONTAINER_AGENT_MARGIN_MS; null leaves the agent's default. */
   marginMs: number | null;
   /** CONTAINER_AGENT_REASONING; "off" (the agent's default) is not passed. */
@@ -65,16 +66,25 @@ function withLocal(list: string | undefined): string {
   return entries.join(",");
 }
 
+export function botEnv(
+  parent: NodeJS.ProcessEnv,
+  seat: Pick<AgentSeatEnv, "serverUrl" | "token" | "name">,
+): Env {
+  return {
+    ...pick(parent, BASE_KEYS),
+    CONTAINER_SERVER_URL: seat.serverUrl,
+    CONTAINER_PLAYER_TOKEN: seat.token,
+    CONTAINER_AGENT_NAME: seat.name,
+  };
+}
+
 export function agentEnv(parent: NodeJS.ProcessEnv, seat: AgentSeatEnv): Env {
   const env: Record<string, string> = {
-    ...pick(parent, BASE_KEYS),
+    ...botEnv(parent, seat),
     ...pick(parent, NETWORK_KEYS),
     NO_PROXY: withLocal(parent.NO_PROXY ?? parent.no_proxy),
     no_proxy: withLocal(parent.no_proxy ?? parent.NO_PROXY),
-    CONTAINER_SERVER_URL: seat.serverUrl,
-    CONTAINER_PLAYER_TOKEN: seat.token,
     CONTAINER_AGENT_DB: seat.dbPath,
-    CONTAINER_AGENT_NAME: seat.name,
   };
   if (seat.marginMs !== null) env.CONTAINER_AGENT_MARGIN_MS = String(seat.marginMs);
   if (seat.reasoning !== "off") env.CONTAINER_AGENT_REASONING = seat.reasoning;
@@ -82,6 +92,7 @@ export function agentEnv(parent: NodeJS.ProcessEnv, seat: AgentSeatEnv): Env {
     const key = parent.OPENROUTER_API_KEY;
     if (!key) throw new Error("OPENROUTER_API_KEY is not set");
     env.OPENROUTER_API_KEY = key;
+    if (seat.model) env.CONTAINER_AGENT_MODEL = seat.model;
   }
   // The scripted stand-in is selected by the agent's --faux flag, not by the environment.
   return env;

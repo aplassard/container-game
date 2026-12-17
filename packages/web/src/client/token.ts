@@ -30,6 +30,7 @@ export function takeToken(
   location: Location,
   history: History,
   storage: Storage | null,
+  storageKey = KEY,
 ): string | null {
   const parts = splitFragment(location.hash);
   const tokenParts = parts.filter((p) => p.key === "token");
@@ -48,14 +49,14 @@ export function takeToken(
   const fromHash = tokenParts.find((p) => p.value !== "")?.value ?? null;
   if (fromHash) {
     try {
-      storage?.setItem(KEY, fromHash);
+      storage?.setItem(storageKey, fromHash);
     } catch {
       // Storage may be unavailable (private mode); the token still works for this page.
     }
     return fromHash;
   }
   try {
-    return storage?.getItem(KEY) ?? null;
+    return storage?.getItem(storageKey) ?? null;
   } catch {
     return null;
   }

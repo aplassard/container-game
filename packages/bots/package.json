@@ -1,0 +1,19 @@
+{
+  "name": "@container/bots",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./dist/index.js",
+    "./choices": "./dist/choices.js",
+    "./counts": "./dist/counts.js"
+  },
+  "scripts": {
+    "build": "tsc -p ../engine/tsconfig.build.json && tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@container/engine": "0.0.0"
+  }
+}

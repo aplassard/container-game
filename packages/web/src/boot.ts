@@ -22,6 +22,7 @@ export interface DemoSettings {
 }
 
 export type Boot =
+  | { kind: "setup"; token: string | null }
   | { kind: "demo"; client: LocalClient; settings: DemoSettings }
   | { kind: "live"; client: GameClient }
   | { kind: "no-token" };
@@ -50,6 +51,12 @@ export function demoSettings(search: string): DemoSettings {
 }
 
 export function boot(win: Window, dev: boolean): Boot {
+  if (win.location.pathname === "/setup") {
+    return {
+      kind: "setup",
+      token: takeToken(win.location, win.history, safeSession(win), "container.setup"),
+    };
+  }
   const params = new URLSearchParams(win.location.search);
   const token = takeToken(win.location, win.history, safeSession(win));
   if (params.get("demo") === "1" || (dev && !token)) {
