@@ -1,8 +1,6 @@
-// A simple demo bot. It plays from what a seat may see — its own `PlayerView` and the legal moves
-// of its own open decision — exactly like a real agent, never from the GameState, and it builds
-// every choice through the UI's choice builders (src/game/choices.ts), so it is also the
-// "UI-level player" of the tests. It is not clever: it produces, buys cheap, ships cargo to
-// Container Island and bids a share of what the cargo is worth on its own scoring card.
+// All three policies play from one seat's redacted view and use the same move builders as the UI.
+// Trader is the original browser demo policy. Appraiser changes only delivery auctions.
+// Merchant uses Appraiser's auctions and prioritizes expansion and fixed sale prices.
 
 import type {
   Choice,
@@ -18,6 +16,7 @@ import type {
   SellerOffer,
   TurnMoves,
 } from "@container/engine";
+import { scoreIsland } from "@container/engine";
 import {
   type Built,
   bankPlacement,
@@ -45,8 +44,9 @@ import {
   sellerBuyout,
   takeLoan,
   unitsOf,
-} from "../game/choices.js";
-import { COLORS, emptyCounts, emptyLots, sumCounts, totals } from "../game/counts.js";
+} from "./choices.js";
+import { addCounts, COLORS, emptyCounts, emptyLots, sumCounts, totals } from "./counts.js";
+import type { BotKind } from "./kinds.js";
 import type { Rng } from "./rng.js";
 
 /** What the bot thinks a container of each colour is worth to it at the end. */
@@ -136,13 +136,28 @@ function firstOk(...options: (() => Built | null)[]): Choice | null {
   return null;
 }
 
-function turnMove(view: PlayerView, me: PublicPlayer, m: TurnMoves, rng: Rng): Choice {
+function turnMove(
+  view: PlayerView,
+  me: PublicPlayer,
+  m: TurnMoves,
+  rng: Rng,
+  merchant: boolean,
+): Choice {
   const cargo = sumCounts(me.ship.cargo);
   const loc = me.ship.location;
   const card = view.you.scoringCard;
   const end: Choice = { kind: "endTurn" };
   if (m.actionsLeft === 0) {
     return (m.cash >= 25 ? firstOk(() => repayLoan(m, 1)) : null) ?? end;
+  }
+  if (merchant && !view.turn.gameEndTriggered) {
+    const { factory, warehouse } = m.build;
+    if (me.factories.length < 2 && factory && m.cash >= factory.cost + 4) {
+      return must(buildFactory(m, rng.pick(factory.colors)));
+    }
+    if (me.warehouses < 2 && warehouse && m.cash >= warehouse.cost + 5) {
+      return must(buildWarehouse(m));
+    }
   }
   const choice = firstOk(
     () => (m.cash >= 30 ? repayLoan(m, 1) : null),
@@ -165,7 +180,7 @@ function turnMove(view: PlayerView, me: PublicPlayer, m: TurnMoves, rng: Rng): C
       if (!p || p.count === 0 || p.loansNeeded > 0 || !rng.chance(85)) return null;
       const colors = rng.pick(p.sets);
       const units = producePlacement(me, colors).map((u) =>
-        u.fresh ? { ...u, lot: 1 + rng.int(3) } : u,
+        merchant ? { ...u, lot: 2 } : u.fresh ? { ...u, lot: 1 + rng.int(3) } : u,
       );
       return produce(m, me, colors, units);
     },
@@ -178,7 +193,7 @@ function turnMove(view: PlayerView, me: PublicPlayer, m: TurnMoves, rng: Rng): C
       const { bought, count } = greedyPurchase(seller, 4, m.cash - 2, room, rng);
       if (count === 0) return null;
       const units = purchasePlacement(me, bought).map((u) =>
-        u.fresh ? { ...u, lot: Math.min(4, u.lot + rng.int(2)) } : u,
+        merchant ? { ...u, lot: 3 } : u.fresh ? { ...u, lot: Math.min(4, u.lot + rng.int(2)) } : u,
       );
       return factoryPurchase(m, me, seller.player, bought, units);
     },
@@ -271,25 +286,54 @@ function must(built: Built): Choice {
   return built.choice;
 }
 
+// Value the whole shipment together, including changes to the discard and all-colours bonus.
+function islandGain(card: ScoringCard, area: ColorCounts, cargo: ColorCounts): number {
+  return scoreIsland(card, addCounts(area, cargo)).total - scoreIsland(card, area).total;
+}
+
+// Keep $2 for trading. A runoff adds to the money already in escrow.
+function appraisedBid(gain: number, cash: number, tiedAt?: number): number {
+  const target = Math.round(gain * (tiedAt === undefined ? 0.45 : 0.6));
+  return Math.max(0, Math.min(cash - 2, target - (tiedAt ?? 0)));
+}
+
 /** The bot's choice for one of its own open decisions. */
-export function botChoice(view: PlayerView, decision: OwnDecision, rng: Rng): Choice {
+export function botChoice(
+  view: PlayerView,
+  decision: OwnDecision,
+  rng: Rng,
+  kind: BotKind = "trader",
+): Choice {
   const me = view.players[view.you.player];
   if (!me) throw new Error("bot has no seat");
   const card = view.you.scoringCard;
   switch (decision.kind) {
     case "turn":
-      return turnMove(view, me, decision.moves, rng);
+      return turnMove(view, me, decision.moves, rng, kind === "merchant");
     case "deliveryBid": {
       const m = decision.moves;
-      return must(deliveryBid(m, sealedAmount(m.cash, m.cargo, card, rng)));
+      const amount =
+        kind === "trader"
+          ? sealedAmount(m.cash, m.cargo, card, rng)
+          : appraisedBid(islandGain(card, me.scoringArea, m.cargo), m.cash);
+      return must(deliveryBid(m, amount));
     }
     case "runoffBid": {
       const m = decision.moves;
-      return must(runoffBid(m, Math.min(m.cash, rng.int(4))));
+      const amount =
+        kind === "trader"
+          ? Math.min(m.cash, rng.int(4))
+          : appraisedBid(islandGain(card, me.scoringArea, m.cargo), m.cash, m.tiedAt);
+      return must(runoffBid(m, amount));
     }
     case "sellerDecision": {
       const m = decision.moves;
-      if (m.buyout && m.buyout.loansNeeded === 0 && m.price * 2.5 < cargoValue(m.cargo, card)) {
+      // Accepting pays twice the price, buying out costs the price.
+      const keep =
+        kind === "trader"
+          ? cargoValue(m.cargo, card) > 2.5 * m.price
+          : islandGain(card, me.scoringArea, m.cargo) > 3 * m.price;
+      if (m.buyout?.loansNeeded === 0 && keep) {
         return must(sellerBuyout(m));
       }
       return must(sellerAccept(m, m.accept.winners[0] ?? null));

@@ -65,16 +65,25 @@ function withLocal(list: string | undefined): string {
   return entries.join(",");
 }
 
+export function botEnv(
+  parent: NodeJS.ProcessEnv,
+  seat: Pick<AgentSeatEnv, "serverUrl" | "token" | "name">,
+): Env {
+  return {
+    ...pick(parent, BASE_KEYS),
+    CONTAINER_SERVER_URL: seat.serverUrl,
+    CONTAINER_PLAYER_TOKEN: seat.token,
+    CONTAINER_AGENT_NAME: seat.name,
+  };
+}
+
 export function agentEnv(parent: NodeJS.ProcessEnv, seat: AgentSeatEnv): Env {
   const env: Record<string, string> = {
-    ...pick(parent, BASE_KEYS),
+    ...botEnv(parent, seat),
     ...pick(parent, NETWORK_KEYS),
     NO_PROXY: withLocal(parent.NO_PROXY ?? parent.no_proxy),
     no_proxy: withLocal(parent.no_proxy ?? parent.NO_PROXY),
-    CONTAINER_SERVER_URL: seat.serverUrl,
-    CONTAINER_PLAYER_TOKEN: seat.token,
     CONTAINER_AGENT_DB: seat.dbPath,
-    CONTAINER_AGENT_NAME: seat.name,
   };
   if (seat.marginMs !== null) env.CONTAINER_AGENT_MARGIN_MS = String(seat.marginMs);
   if (seat.reasoning !== "off") env.CONTAINER_AGENT_REASONING = seat.reasoning;

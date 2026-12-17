@@ -55,6 +55,7 @@ describe("parseOptions", () => {
       bidWindowMs: null,
       data: null,
       fakeAgents: false,
+      opponents: null,
       humanName: "You",
       open: false,
       agentMarginMs: null,
@@ -167,6 +168,7 @@ describe("parseOptions", () => {
   it("the usage text documents every flag", () => {
     for (const flag of [
       "--players",
+      "--opponents",
       "--length",
       "--human-name",
       "--fake-agents",

@@ -26,13 +26,14 @@ import {
   type GameFile,
   gameReasoning,
   loadGame,
+  type Opponent,
   type Options,
   reasoningWarnings,
   shortestAgentTimeMs,
   UsageError,
   writeNewGame,
 } from "./config.js";
-import { agentEnv, serverEnv } from "./env.js";
+import { type AgentSeatEnv, agentEnv, botEnv, serverEnv } from "./env.js";
 import { choosePort, HOST } from "./ports.js";
 import { nodeArgs, spawnChild } from "./process.js";
 import { ifReady, logOffset, serverReady } from "./ready.js";
@@ -51,12 +52,14 @@ export const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 export interface Paths {
   server: string;
   agent: string;
+  bot: string;
   web: string;
 }
 
 export const PATHS: Paths = {
   server: join(ROOT, "packages/server/dist/main.js"),
   agent: join(ROOT, "packages/agent/dist/main.js"),
+  bot: join(ROOT, "packages/agent/dist/bot-main.js"),
   web: join(ROOT, "packages/web/dist"),
 };
 
@@ -206,6 +209,17 @@ export async function run(options: Options, deps: RunDeps): Promise<number> {
     }
   }
 
+  const saved = options.resume === null ? null : loadGame(options.resume);
+  const game = saved?.game ?? createGameFile(options);
+  const opponents = game.agents?.opponents;
+  const hasPi = opponents?.includes("pi") ?? true;
+  const live = hasPi && !options.fakeAgents && Boolean(io.env.OPENROUTER_API_KEY?.trim());
+  if (opponents && hasPi && !live && !options.fakeAgents) {
+    throw new UsageError(
+      "Pi needs OPENROUTER_API_KEY. Set it or use --fake-agents for scripted Pi seats.",
+    );
+  }
+
   // The port first: a busy port is the user's to fix, and must not leave a game directory behind.
   let port: number;
   try {
@@ -214,26 +228,39 @@ export async function run(options: Options, deps: RunDeps): Promise<number> {
     throw new UsageError((error as Error).message);
   }
 
-  // The game.
-  let dir: string;
-  let game: GameFile;
-  if (options.resume !== null) {
-    ({ dir, game } = loadGame(options.resume));
-  } else {
-    game = createGameFile(options);
-    dir = writeNewGame(options.data ?? defaultDataDir(io.cwd, new Date()), game);
-  }
-  // The margin must fit the shortest time an agent gets: a sealed round's window, if shorter.
-  const { marginMs, adjusted } = agentMargin(
-    shortestAgentTimeMs(game.deadlines),
-    options.agentMarginMs,
-  );
+  // Only Pi and its scripted stand-in use the model fallback timer.
+  const { marginMs, adjusted } = hasPi
+    ? agentMargin(shortestAgentTimeMs(game.deadlines), options.agentMarginMs)
+    : { marginMs: null, adjusted: false };
+  const dir = saved?.dir ?? writeNewGame(options.data ?? defaultDataDir(io.cwd, new Date()), game);
   const releaseLock = takeLock(dir);
   try {
-    return await play(options, deps, paths, dir, game, port, marginMs, adjusted);
+    return await play(options, deps, paths, dir, game, port, { marginMs, adjusted, live, hasPi });
   } finally {
     releaseLock();
   }
+}
+
+/** A local bot never receives provider settings, model credentials or a database path. */
+export function opponentProcess(
+  paths: Paths,
+  parent: NodeJS.ProcessEnv,
+  opponent: Opponent,
+  seat: AgentSeatEnv & { seat: number },
+) {
+  if (opponent !== "pi") {
+    return { args: nodeArgs(paths.bot, [opponent]), env: botEnv(parent, seat) };
+  }
+  return {
+    args: nodeArgs(paths.agent, seat.live ? [] : ["--faux", "--faux-seed", String(seat.seat)]),
+    env: agentEnv(parent, seat),
+  };
+}
+
+function opponentDescription(explicit: boolean, hasPi: boolean, live: boolean): string {
+  if (!hasPi) return "Local bots";
+  if (explicit) return live ? "Pi uses the language model" : "Pi uses SCRIPTED STAND-INS";
+  return live ? "played by the language model" : "SCRIPTED STAND-INS (not the language model)";
 }
 
 async function play(
@@ -243,11 +270,11 @@ async function play(
   dir: string,
   game: GameFile,
   port: number,
-  marginMs: number | null,
-  marginAdjusted: boolean,
+  pi: { marginMs: number | null; adjusted: boolean; live: boolean; hasPi: boolean },
 ): Promise<number> {
   const { io } = deps;
-  const live = !options.fakeAgents && Boolean(io.env.OPENROUTER_API_KEY);
+  const opponents = game.agents?.opponents;
+  const { marginMs, adjusted: marginAdjusted, live, hasPi } = pi;
   const base = `http://${HOST}:${port}`;
   const human = game.seats[0];
   if (!human) throw new UsageError("the game has no seats");
@@ -386,9 +413,9 @@ async function play(
       name: `agent-${seat.seat}`,
       kind: "agent",
       command: node,
-      args: nodeArgs(paths.agent, live ? [] : ["--faux", "--faux-seed", String(seat.seat)]),
-      env: agentEnv(io.env, {
+      ...opponentProcess(paths, io.env, opponents?.[seat.seat - 1] ?? "pi", {
         serverUrl: base,
+        seat: seat.seat,
         token: seat.token,
         dbPath: join(dir, agentDbName(seat.seat)),
         name: seat.name,
@@ -409,8 +436,12 @@ async function play(
     `  │  ${options.resume ? "Resumed" : "New game"}: ${game.config.players} players, ${game.config.length} length`,
     `  │  You:        ${human.name}`,
     `  │  Opponents:  ${agents.map((s) => s.name).join(", ")}`,
-    `  │              ${live ? "played by the language model" : "SCRIPTED STAND-INS (not the language model)"}; ${seconds(game.deadlines.agentMs)} per move`,
-    `  │  Reasoning:  ${reasoning}${reasoning === "off" ? "" : live ? " (slower and dearer moves; see the README)" : " (unused by the scripted stand-ins)"}`,
+    `  │              ${opponentDescription(Boolean(opponents), hasPi, live)}; ${seconds(game.deadlines.agentMs)} per move`,
+    ...(hasPi
+      ? [
+          `  │  Reasoning:  ${reasoning}${reasoning === "off" ? "" : live ? " (slower and dearer moves; see the README)" : " (unused by the scripted stand-ins)"}`,
+        ]
+      : []),
     `  │  Bids:       each sealed round closes ${seconds(game.deadlines.bidWindowMs ?? defaultBidWindowMs(game.deadlines.agentMs))} after it opens, for everyone`,
     `  │  Data:       ${where}`,
     `  │  Resume:     npm start -- --resume ${where}`,
@@ -422,7 +453,7 @@ async function play(
     `    ${url}`,
     "",
   ];
-  if (!live) {
+  if (!live && !opponents) {
     lines.push(
       options.fakeAgents
         ? "  Note: --fake-agents: your opponents are scripted stand-ins, not the language model."

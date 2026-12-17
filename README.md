@@ -2,7 +2,7 @@
 Let's play container
 
 A digital version of the board game *Container* (2024 edition): one human in
-a browser plays against 2–4 LLM agents, each in its own process. `npm start` runs a game; the rules
+a browser plays against 2–4 local bots or Pi language model agents, each in its own process. `npm start` runs a game; the rules
 engine, the server protocol and the auctions are specified in TLA+ and model-checked.
 
 ## Play
@@ -29,11 +29,41 @@ the bids all open together then, never earlier. When the game ends the cards are
 scoring** ceremony: each player's cash, island, leftovers and loans, and the winner. The launcher
 prints the same ranking in the terminal.
 
-Options (`npm start -- --help` lists them all):
+### Choose opponents
+
+Use `--opponents` to fill the seats after yours, in order. You can mix strategies and repeat
+names. The launcher infers the player count and numbers repeated names on the board.
+
+```sh
+npm start -- --opponents merchant,appraiser --length short
+npm start -- --opponents trader,trader,merchant
+npm start -- --opponents trader,pi,appraiser,merchant  # requires OPENROUTER_API_KEY
+```
+
+| Opponent | How it plays |
+|---|---|
+| `trader` | The browser demo bot. Buys cheap goods, ships cargo and bids a share of its estimated card value. |
+| `appraiser` | Plays Trader's turns and bids on the change to its island score, including the discard and five-color bonus. Keeps $2 in reserve when bidding. |
+| `merchant` | Uses Appraiser's auction strategy. Prioritizes a second factory and warehouse and lists goods at $3 after producing and $5 after buying for resale. |
+| `pi` | Uses the existing Pi agent with OpenRouter. The reasoning and margin flags apply to Pi seats. |
+
+Trader, Appraiser and Merchant run locally using only their own seat's view. They use no
+model tokens or Pi databases. With only these bots, the default sealed round is 15 seconds
+or the agent deadline, whichever is shorter. Set `--bid-window-ms` to change it.
+
+An explicit `pi` seat requires `OPENROUTER_API_KEY`. Add `--fake-agents` to use a scripted
+stand-in for each Pi seat while keeping the other strategies. The lineup is saved in
+`game.json`. Use `--resume <dir>` without repeating `--opponents`. If you want scripted Pi
+seats again, repeat `--fake-agents` on resume.
+
+### Options
+
+Run `npm start -- --help` for all flags.
 
 | Flag | Default | |
 |---|---|---|
-| `--players 3\|4\|5` | 3 | players including you |
+| `--players 3\|4\|5` | 3 | players including you, must match the lineup if both flags are set |
+| `--opponents <list>` | automatic | 2–4 comma-separated names from trader, appraiser, merchant, pi |
 | `--length short\|standard\|extended` | standard | game length |
 | `--human-name <name>` | You | your name at the table |
 | `--fake-agents` | off | scripted stand-ins instead of the language model |
@@ -44,22 +74,21 @@ Options (`npm start -- --help` lists them all):
 | `--seed <int>` | random | deal a specific game (never printed or logged) |
 | `--agent-deadline-ms <n>` | 90000 (longer with reasoning, below) | time a computer player has per decision (at least 2000) |
 | `--human-deadline-ms <n>` | none | give yourself a deadline too |
-| `--bid-window-ms <n>` | the agent deadline, at most 60000 (longer with reasoning, below) | how long each sealed round of a delivery auction stays open, for every bidder, you included; it closes then, never earlier (at least 1000) |
+| `--bid-window-ms <n>` | the agent deadline, capped at 15000 for local bots only or 60000 with Pi (longer with reasoning, below) | how long each sealed round of a delivery auction stays open, for every bidder, you included; it closes then, never earlier (at least 1000) |
 | `--agent-margin-ms <n>` | the agent's | how early an agent falls back before its deadline |
 | `--agent-max-restarts <n>` | 10 | crashes per minute after which an agent is left down |
 | `--agent-reasoning off\|low\|medium\|high` | off | let the computer players' model reason before each move: slower and dearer (see below) |
 
-**The key.** `OPENROUTER_API_KEY` is passed only to the agent processes (never to the server) and is
-never printed or logged. Without it, or with `--fake-agents`, the opponents are *scripted
-stand-ins* — a simple built-in policy, not the language model — and the launcher says so loudly.
-They need no network and cost nothing; CI and the full-stack tests use them. Besides the key, an
-agent gets only its own seat's settings and the proxy / CA variables (`HTTPS_PROXY`, `NO_PROXY`,
+**The key.** `OPENROUTER_API_KEY` is passed only to live Pi processes and is never printed or logged.
+When `--opponents` is omitted, all seats after yours use Pi with a key, or scripted stand-ins
+without a key or with `--fake-agents`. The stand-ins cost nothing and run offline.
+Besides the key, a Pi agent gets only its own seat's settings and the proxy / CA variables (`HTTPS_PROXY`, `NO_PROXY`,
 `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, and `NODE_OPTIONS`, which is passed through as you set it,
 so whatever it loads runs in the agent processes too); `NO_PROXY` always includes `127.0.0.1` and
 `localhost`, so the calls carrying the seat's token never go through a proxy. The launcher is for
 Linux and macOS.
 
-**Costs.** With the default model and no reasoning (the default; see below) a computer player
+**Costs.** With the default model and no reasoning (the default; see below) a Pi player
 spends about $0.00015 per decision. A short game has on the order of a hundred agent decisions and
 a standard one a few hundred, so a whole game against two of them costs a few cents (estimate; the
 agents log their usage and cost in their logs).
@@ -93,7 +122,7 @@ start, and its reasoning tokens in the usage line. Only the OpenRouter endpoint 
 
 **Data.** Each game gets its own directory (mode 0700; `.container-game/` is git-ignored): the game
 file `game.json` (mode 0600: it holds the seed and every seat's key), the server's `game.db`, one
-`agent-<seat>.db` per computer player, and the logs `server.log` and `agent-<seat>.log` (JSON
+`agent-<seat>.db` per Pi or scripted seat, and the logs `server.log` and `agent-<seat>.log` (JSON
 lines; look there when the terminal reports a crash). The
 launcher's own output is one line per notable event (a restart, a crash loop, the game's end).
 
@@ -116,7 +145,8 @@ children stop too.
 Needs Node.js 22.19+ on the 22 line, 24, or 26 and later. The workspace is in `packages/`: the rules
 engine (`packages/engine`) and the game server (`packages/server`, SQLite via the built-in
 `node:sqlite`; its HTTP API is described in [`docs/API.md`](docs/API.md)), the agent
-(`packages/agent`), the web UI (`packages/web`), the launcher behind `npm start`
+processes (`packages/agent`), the local strategies and shared move builders (`packages/bots`),
+the web UI (`packages/web`), the launcher behind `npm start`
 (`packages/launcher`) and the model benchmark behind `npm run bench` (`packages/bench`).
 
 ```sh

@@ -3,10 +3,10 @@
 // lots, how much). Used by the property test to check each built choice against engine
 // `validate`.
 
+import type { Rng } from "@container/bots";
 import type { Color, ColorCounts, OwnDecision, PlayerView, TurnMoves } from "@container/engine";
 import * as B from "../src/game/choices.js";
 import { COLORS, emptyCounts, emptyLots, sumCounts } from "../src/game/counts.js";
-import type { Rng } from "../src/local/rng.js";
 
 function randomUnits(units: readonly B.Unit[], lots: number, rng: Rng): B.Unit[] {
   return units.map((u) => ({ ...u, lot: rng.int(lots) }));
