@@ -28,6 +28,7 @@ import {
   emptyTile,
   factoryPurchase,
   harborPurchase,
+  loadBank,
   produce,
   producePlacement,
   purchasePlacement,
@@ -48,6 +49,17 @@ import {
 import { addCounts, COLORS, emptyCounts, emptyLots, sumCounts, totals } from "./counts.js";
 import type { Heuristic } from "./kinds.js";
 import type { Rng } from "./rng.js";
+
+function pickBankLoad(bank: NonNullable<TurnMoves["bankLoad"]>): ColorCounts {
+  const load = emptyCounts();
+  let room = bank.maxLoad;
+  for (const c of COLORS) {
+    const n = Math.min(room, bank.holdingArea[c]);
+    load[c] = n;
+    room -= n;
+  }
+  return load;
+}
 
 /** What the bot thinks a container of each colour is worth to it at the end. */
 export function cardValues(card: ScoringCard): Record<Color, number> {
@@ -150,6 +162,7 @@ function turnMove(
   if (m.actionsLeft === 0) {
     return (m.cash >= 25 ? firstOk(() => repayLoan(m, 1)) : null) ?? end;
   }
+  if (m.bankLoad) return must(loadBank(m, pickBankLoad(m.bankLoad)));
   if (merchant && !view.turn.gameEndTriggered) {
     const { factory, warehouse } = m.build;
     if (me.factories.length < 2 && factory && m.cash >= factory.cost + 4) {
@@ -201,14 +214,7 @@ function turnMove(
       if (loc !== "ocean" || !m.sail || cargo >= 5) return null;
       const bank = m.sail.bank;
       if (bank && bank.maxLoad > 0 && rng.chance(60)) {
-        const load = emptyCounts();
-        let room = bank.maxLoad;
-        for (const c of COLORS) {
-          const n = Math.min(room, bank.holdingArea[c]);
-          load[c] = n;
-          room -= n;
-        }
-        return sailBank(m, load);
+        return sailBank(m, pickBankLoad(bank));
       }
       const seller = bestSeller(m.sail.harbors, m.cash - 1);
       if (!seller) return null;

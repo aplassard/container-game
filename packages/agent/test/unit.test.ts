@@ -29,6 +29,28 @@ function firstTurn(): { state: GameState; seat: number } {
 }
 
 describe("options layer", () => {
+  it("offers a docked Bank load with a legal default and supports partial loads", () => {
+    const { state, seat } = firstTurn();
+    const player = state.players[seat];
+    if (!player) throw new Error("missing seat");
+    player.ship.location = "bank";
+    player.holdingArea.red = 2;
+    state.supply.containers.red -= 2;
+    const view = viewFor(state, seat);
+    const decision = view.decisions[0];
+    if (!decision) throw new Error("missing decision");
+    const menu = buildMenu(view, decision);
+    expect(expandPick(menu, "load-bank", {})).toMatchObject({
+      ok: true,
+      choice: { kind: "harborPurchase", load: { red: 2 } },
+    });
+    const one = expandPick(menu, "load-bank", { load: { red: 1 } });
+    expect(one).toMatchObject({ ok: true, choice: { load: { red: 1 } } });
+    if (one.ok) expect(validate(state, decision.id, one.choice)).toEqual({ ok: true });
+    for (const load of [{}, { red: 3 }, { blue: 1 }])
+      expect(expandPick(menu, "load-bank", { load }).ok).toBe(false);
+  });
+
   it("offers the opening moves of a turn, each legal, with ids from the grammar", () => {
     const { state, seat } = firstTurn();
     const view = viewFor(state, seat);

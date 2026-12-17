@@ -481,16 +481,12 @@ These rulings come from the rulebook audit. Pages are printed pages.
     - A cash bid is paid into the cash lots and a container bid into the container lots.
 
 ### R-RULE-9: Holding area and loading at the Bank
-- **Question:** Does the holding area have a capacity? When can containers be loaded from it?
-- **Rulebook:** no capacity is given (pg. 6, 14). "When you move to the Off-Shore Bank, you may load any number of containers from your holding area onto your ship, for free" (pg. 11).
-- **Status:** Silent on capacity; ambiguous on loading later.
+- **Rulebook:** v9, pp. 10–11, 14. Page 10 explicitly permits a Harbor Purchase at the Off-Shore Bank, superseding the arrival-only interpretation of v8.
 - **Ruling:**
-  - The holding area is unlimited.
-  - Loading happens only as the anchor action on arrival by Sail, up to free ship capacity. Loading fewer than all is allowed.
-  - There is no regular action to load while already docked.
-  - Containers won while the ship is already at the Bank cannot be loaded until the ship sails out and back.
-  - Anchor actions are taken right on arrival, before the next action.
-- **Rationale:** The action list (pg. 7) has no load action. The pg. 10 TIP gives a second route only for Harbor Purchase.
+  - The holding area has no stated capacity limit.
+  - On arrival, a Sail may include a free load from the player's own holding area.
+  - While already docked, the player may spend one Harbor Purchase action to load at least one container, including winnings collected at the start of this turn.
+  - Both routes cost no cash. The player chooses the colors and quantity up to the available stock and free ship space.
 
 ### R-RULE-10: Harbor and Factory Purchase scope
 - **Status:** Settled.

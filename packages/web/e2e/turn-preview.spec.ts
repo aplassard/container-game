@@ -7,6 +7,25 @@ test.beforeEach(async ({ page }) => {
   await page.evaluate(() => document.fonts.ready);
 });
 
+test("opponents show occupied prices and the full board keeps every lot", async ({ page }) => {
+  const mine = page.getByTestId("board-0");
+  const opponent = page.getByTestId("board-1");
+  for (const width of [1440, 1024]) {
+    await page.setViewportSize({ width, height: width === 1440 ? 900 : 720 });
+    await expect(opponent.getByText("Factory", { exact: true })).toBeVisible();
+    await expect(opponent.getByText("Warehouse", { exact: true })).toBeVisible();
+    await expect(opponent.locator(".lot:visible")).toHaveCount(1);
+    await expect(opponent.locator(".lot:visible .lot-price")).toHaveText("$2");
+    await expect(opponent.getByText("Empty", { exact: true })).toBeVisible();
+    await expect(mine.locator(".district-harbor .lot:visible")).toHaveCount(5);
+    await expect(mine.locator(".district-factory .lot:visible")).toHaveCount(4);
+    const top = await mine.locator(".district-harbor").boundingBox();
+    const bottom = await mine.locator(".district-factory").boundingBox();
+    expect(top && bottom && top.y + top.height <= bottom.y).toBe(true);
+    await expect(mine).toBeInViewport({ ratio: 1 });
+  }
+});
+
 test("turn previews point to legal lots, production, building and sailing targets", async ({
   page,
 }) => {

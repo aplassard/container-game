@@ -26,6 +26,30 @@ async function humanTurn(seed: number) {
 }
 
 describe("playing through the controls", () => {
+  it("loads a Bank win while already docked and leaves the second action available", async () => {
+    const client = new LocalClient({ seed: 2026, players: 3, human: 1, paused: true });
+    client.force(0, { kind: "callBank", lotKind: "container", lot: 0, cash: 1 });
+    client.force(1, { kind: "sail", to: "bank" });
+    for (const id of [2, 3, 4]) client.force(id, { kind: "endTurn" });
+    const session = new GameSession(client, { waitMs: 20 });
+    render(<App session={session} demo={client} />);
+    await flush();
+    fireEvent.click(screen.getByRole("button", { name: /Load at Bank/ }));
+    const dialog = within(screen.getByRole("dialog"));
+    const confirm = dialog.getByTestId("confirm") as HTMLButtonElement;
+    expect(confirm.disabled).toBe(true);
+    fireEvent.click(dialog.getByRole("button", { name: "One blue more" }));
+    fireEvent.click(confirm);
+    await flush(80);
+    const view = client.viewOf(1);
+    expect(view.players[1]?.holdingArea).toMatchObject({ blue: 0, yellow: 1 });
+    expect(view.players[1]?.ship).toMatchObject({ location: "bank", cargo: { blue: 1 } });
+    expect(view.turn.actionsUsed).toBe(1);
+    expect(view.you.cash).toBe(19);
+    expect((screen.getByTestId("action-sail") as HTMLButtonElement).disabled).toBe(false);
+    session.stop();
+  });
+
   it("lists every action, enables only legal ones and explains the others", async () => {
     const { session } = await humanTurn(5);
     const panel = screen.getByTestId("action-panel");

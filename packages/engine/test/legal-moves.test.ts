@@ -302,6 +302,7 @@ describe("legalMoves", () => {
         ],
       },
       harborPurchase: null,
+      bankLoad: null,
       reprice: ["factory", "harbor"],
       sail: {
         ocean: false,

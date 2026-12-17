@@ -218,7 +218,7 @@ describe("Harbor Purchase", () => {
     );
   });
 
-  it("rejects when the ship is at the Off-Shore Bank or Container Island", () => {
+  it("rejects buying from harbor lots at the Off-Shore Bank or Container Island", () => {
     for (const location of ["bank", "island"] as const) {
       const state = dockedFixture();
       player(state, 0).ship.location = location;
@@ -230,6 +230,32 @@ describe("Harbor Purchase", () => {
       );
       expect(legalMoves(state, openId(state))?.harborPurchase).toBeNull();
     }
+  });
+
+  it("allows partial Bank loads, limited by stock, actions and remaining ship space", () => {
+    const state = fixture();
+    giveHolding(state, 0, { blue: 2, red: 1 });
+    giveCargo(state, 0, { white: 3 });
+    setCash(state, 0, 0);
+    const choice = { kind: "harborPurchase", load: counts({ blue: 1 }) } as const;
+    expectRejected(state, choice, "docked at the Off-Shore Bank");
+    player(state, 0).ship.location = "bank";
+    expect(legalMoves(state, openId(state))?.bankLoad?.maxLoad).toBe(2);
+    expectRejected(state, { ...choice, load: counts() }, "at least 1");
+    expectRejected(state, { ...choice, load: counts({ blue: 3 }) }, "holding area has");
+    expectRejected(state, { ...choice, load: counts({ blue: 2, red: 1 }) }, "room for 2");
+    expectRejected(state, { ...choice, bought: harbor() }, "unexpected field");
+    expectRejected(state, { ...choice, loans: 1 }, "unexpected field");
+    const partial = play(state, choice).state;
+    expect(player(partial, 0).holdingArea).toEqual(counts({ blue: 1, red: 1 }));
+    expect(player(partial, 0).ship.cargo).toEqual(counts({ white: 3, blue: 1 }));
+    expect(legalMoves(partial, openId(partial))?.bankLoad?.maxLoad).toBe(1);
+    const full = play(state, { ...choice, load: counts({ blue: 2 }) }).state;
+    expect(legalMoves(full, openId(full))?.bankLoad).toBeNull();
+    expectRejected(full, { ...choice, load: counts({ red: 1 }) }, "room for 0");
+    const spent = play(partial, { kind: "reprice", district: "harbor", lots: harbor() }).state;
+    expect(legalMoves(spent, openId(spent))?.bankLoad).toBeNull();
+    expectRejected(spent, choice, "taken your 2 actions");
   });
 
   it("is still available as the anchor action of a Sail from the ocean", () => {

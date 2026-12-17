@@ -344,10 +344,67 @@ function HarborPicker({
   );
 }
 
+function BankPicker({
+  bank,
+  load,
+  setLoad,
+}: {
+  bank: NonNullable<TurnMoves["bankLoad"]>;
+  load: ColorCounts;
+  setLoad: (load: ColorCounts) => void;
+}) {
+  return (
+    <div className="load-pick">
+      <div className="arrange-label">Load from your holding area (up to {bank.maxLoad})</div>
+      <div className="load-rows">
+        {COLORS.filter((c) => bank.holdingArea[c] > 0).map((c) => (
+          <div key={c} className="load-row">
+            <Box color={c} size={16} />
+            <button
+              type="button"
+              className="step-btn"
+              disabled={load[c] === 0}
+              aria-label={`One ${c} less`}
+              onClick={() => setLoad({ ...load, [c]: Math.max(0, load[c] - 1) })}
+            >
+              −
+            </button>
+            <span className="load-n" data-testid={`load-${c}`}>
+              {load[c]} / {bank.holdingArea[c]}
+            </span>
+            <button
+              type="button"
+              className="step-btn"
+              disabled={sumCounts(load) >= bank.maxLoad || load[c] >= bank.holdingArea[c]}
+              aria-label={`One ${c} more`}
+              onClick={() => setLoad({ ...load, [c]: Math.min(bank.holdingArea[c], load[c] + 1) })}
+            >
+              +
+            </button>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 function HarborPurchaseComposer({ moves }: { moves: TurnMoves }) {
   const { nameOf } = useGame();
   const hp = moves.harborPurchase;
   const [bought, setBought] = useState<HarborLots>(emptyLots(5));
+  const [load, setLoad] = useState<ColorCounts>(emptyCounts());
+  if (moves.bankLoad)
+    return (
+      <Shell
+        title="Load at the Off-Shore Bank"
+        subtitle="Loading while docked costs one action and no cash."
+        moves={moves}
+        built={B.loadBank(moves, load)}
+        label="Load onto ship"
+      >
+        <BankPicker bank={moves.bankLoad} load={load} setLoad={setLoad} />
+      </Shell>
+    );
   const built = B.harborPurchase(moves, bought);
   if (!hp) return null;
   const cost = B.price(bought, HARBOR_LOT_PRICES);
@@ -457,39 +514,7 @@ function SailComposer({ moves, initial }: { moves: TurnMoves; initial?: Dest }) 
       ) : null}
       {dest === "bank" && s?.bank ? (
         s.bank.maxLoad > 0 ? (
-          <div className="load-pick">
-            <div className="arrange-label">
-              Load from your holding area (up to {s.bank.maxLoad})
-            </div>
-            <div className="load-rows">
-              {COLORS.filter((c) => (s.bank?.holdingArea[c] ?? 0) > 0).map((c) => (
-                <div key={c} className="load-row">
-                  <Box color={c} size={16} />
-                  <button
-                    type="button"
-                    className="step-btn"
-                    aria-label={`One ${c} less`}
-                    onClick={() => setLoad({ ...load, [c]: Math.max(0, load[c] - 1) })}
-                  >
-                    −
-                  </button>
-                  <span className="load-n" data-testid={`load-${c}`}>
-                    {load[c]} / {s.bank?.holdingArea[c]}
-                  </span>
-                  <button
-                    type="button"
-                    className="step-btn"
-                    aria-label={`One ${c} more`}
-                    onClick={() =>
-                      setLoad({ ...load, [c]: Math.min(s.bank?.holdingArea[c] ?? 0, load[c] + 1) })
-                    }
-                  >
-                    +
-                  </button>
-                </div>
-              ))}
-            </div>
-          </div>
+          <BankPicker bank={s.bank} load={load} setLoad={setLoad} />
         ) : (
           <p className="hint">Nothing to load (empty holding area or full ship).</p>
         )

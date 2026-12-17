@@ -163,6 +163,8 @@ export interface TurnMoves {
   factoryPurchase: { harborSpace: number; sellers: SellerOffer[] } | null;
   /** The harbor the ship is docked at, if it has a container within `budget` and the ship has room. */
   harborPurchase: { seller: SellerOffer; shipSpace: number } | null;
+  /** Harbor Purchase at the Bank costs one action and no cash (v9 pg. 10). */
+  bankLoad: BankLoad | null;
   /** Reprice may be taken on either district, even an empty one (a no-op). */
   reprice: District[];
   sail: {
@@ -170,7 +172,7 @@ export interface TurnMoves {
     /** Opponents' harbors reachable from the ocean, with what an anchor purchase could buy. */
     harbors: SellerOffer[];
     /** The Bank, reachable from the ocean: load up to `maxLoad` of `holdingArea`. */
-    bank: { holdingArea: ColorCounts; maxLoad: number } | null;
+    bank: BankLoad | null;
     /**
      * Container Island, reachable from the ocean with cargo (R-RULE-4): opens the delivery
      * auction of all the cargo, after which the turn ends (pg. 11, 15).
@@ -181,6 +183,18 @@ export interface TurnMoves {
   } | null;
   /** Call Bank (once per turn, pg. 12-14); null when it cannot be taken or nothing is affordable. */
   callBank: CallBankMoves | null;
+}
+
+interface BankLoad {
+  holdingArea: ColorCounts;
+  maxLoad: number;
+}
+
+function bankLoad(player: PlayerState): BankLoad {
+  return {
+    holdingArea: cloneJson(player.holdingArea),
+    maxLoad: Math.min(shipSpace(player), sumCounts(player.holdingArea)),
+  };
 }
 
 function offer(
@@ -242,16 +256,19 @@ export function legalMoves(state: GameState, decisionId: number): TurnMoves | nu
       produce: null,
       factoryPurchase: null,
       harborPurchase: null,
+      bankLoad: null,
       sail: null,
       callBank: null,
     };
   }
+  const docked = player.ship.location === "bank" ? bankLoad(player) : null;
   return {
     ...base,
     build: buildMoves(state, player),
     produce: produceMoves(state, player),
     factoryPurchase: factoryPurchaseMoves(state, player),
     harborPurchase: harborPurchaseMoves(state, player),
+    bankLoad: docked?.maxLoad ? docked : null,
     reprice: ["factory", "harbor"],
     sail: sailMoves(state, player),
     callBank: callBankMoves(state, player),
@@ -360,11 +377,10 @@ function sailMoves(state: GameState, player: PlayerState): TurnMoves["sail"] {
   const harbors = state.players
     .filter((p) => p.id !== player.id)
     .map((p) => offer(p, p.harborLots, HARBOR_LOT_PRICES));
-  const maxLoad = Math.min(space, sumCounts(player.holdingArea));
   return {
     ocean: false,
     harbors,
-    bank: { holdingArea: cloneJson(player.holdingArea), maxLoad },
+    bank: bankLoad(player),
     island: checkDeliver(player) === null,
     shipSpace: space,
   };

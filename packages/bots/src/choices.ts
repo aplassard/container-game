@@ -340,11 +340,28 @@ export function sailIsland(moves: TurnMoves): Built<TurnChoice> {
 export function sailBank(moves: TurnMoves, load: ColorCounts): Built<TurnChoice> {
   const b = moves.sail?.bank;
   if (!b) return no("The Bank is reached from the open sea.");
-  const n = sumCounts(load);
-  if (n > b.maxLoad) return no(`You can load at most ${plural(b.maxLoad, "container")}.`);
+  const issue = bankLoadIssue(b, load);
+  if (issue) return no(issue);
+  return ok(
+    sumCounts(load) > 0
+      ? { kind: "sail", to: "bank", load: { ...load } }
+      : { kind: "sail", to: "bank" },
+  );
+}
+
+export function loadBank(moves: TurnMoves, load: ColorCounts): Built<TurnChoice> {
+  if (!moves.bankLoad) return no("No Bank load available.");
+  const issue = bankLoadIssue(moves.bankLoad, load);
+  if (issue) return no(issue);
+  if (!sumCounts(load)) return no("Choose at least one container.");
+  return ok({ kind: "harborPurchase", load: { ...load } });
+}
+
+function bankLoadIssue(b: NonNullable<TurnMoves["bankLoad"]>, load: ColorCounts): string | null {
+  if (sumCounts(load) > b.maxLoad) return `You can load at most ${plural(b.maxLoad, "container")}.`;
   if (COLORS.some((c) => load[c] > b.holdingArea[c] || load[c] < 0))
-    return no("Those are not in your holding area.");
-  return ok(n > 0 ? { kind: "sail", to: "bank", load: { ...load } } : { kind: "sail", to: "bank" });
+    return "Those are not in your holding area.";
+  return null;
 }
 
 export function sailHarbor(

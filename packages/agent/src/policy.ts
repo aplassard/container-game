@@ -44,6 +44,7 @@ function weightOf(id: string, view: PlayerView, decision: OwnDecision): number {
     return cargo > 0 ? 8 : 2;
   }
   if (id.startsWith("factory-") || id === "warehouse") return 2;
+  if (id === "load-bank") return 8;
   if (id === "sail-bank") return 1.5;
   if (id.startsWith("bank-")) return 0.6;
   if (id.startsWith("sail-P")) return 0.5;

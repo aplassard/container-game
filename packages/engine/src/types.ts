@@ -280,11 +280,10 @@ export interface FactoryPurchaseChoice extends WithLoans {
   bought: FactoryLots;
   harborLots: HarborLots;
 }
-/** Buy from the lots of the harbor the ship is docked at (pg. 10). */
-export interface HarborPurchaseChoice extends WithLoans {
-  kind: "harborPurchase";
-  bought: HarborLots;
-}
+/** Buy at an opponent's harbor or load from your own Bank holding area (v9 pg. 10). */
+export type HarborPurchaseChoice =
+  | ({ kind: "harborPurchase"; bought: HarborLots } & WithLoans)
+  | { kind: "harborPurchase"; load: ColorCounts };
 /** The optional free Harbor Purchase on arrival at an opponent's harbor (pg. 11). */
 export interface AnchorPurchase extends WithLoans {
   bought: HarborLots;
@@ -467,7 +466,7 @@ export type GameEventBody =
   | { type: "repriced"; player: PlayerId; district: "factory"; lots: FactoryLots }
   | { type: "repriced"; player: PlayerId; district: "harbor"; lots: HarborLots }
   | { type: "sailed"; player: PlayerId; from: ShipLocation; to: ShipLocation }
-  /** Loaded from the holding area at the Off-Shore Bank (pg. 11, R-RULE-9). */
+  /** Loaded from the holding area at the Off-Shore Bank (pg. 10-11, R-RULE-9). */
   | { type: "loaded"; player: PlayerId; containers: ColorCounts }
   /**
    * Loans taken: $10 each from the supply (pg. 16). `forced`: taken in the interest step because

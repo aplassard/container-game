@@ -224,6 +224,7 @@
 .app:has([data-action="harborPurchase"]:enabled:is(:hover, :focus-visible))
   .district-harbor
   [data-for-sale],
+.app:has([data-action="harborPurchase"]:enabled:is(:hover, :focus-visible)) [data-bank-load],
 .app:has([data-action="reprice"]:enabled:is(:hover, :focus-visible)) [data-reprice],
 .app:has([data-action="callBank"]:enabled:is(:hover, :focus-visible)) [data-biddable],
 .arrange-lots .arrange-over {

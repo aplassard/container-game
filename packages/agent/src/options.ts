@@ -6,7 +6,7 @@
 // Grammar (option ids; `P<n>` names seat n, colours are red/yellow/green/blue/white):
 //   turn:   end | loan | repay | factory-<color> | warehouse | produce[-<c1>+<c2>...]
 //           | buy-P<n>[-<color>] | harbor-buy[-<color>] | reprice-factory | reprice-harbor
-//           | sail-ocean | sail-P<n> | sail-P<n>-buy | sail-bank | deliver
+//           | sail-ocean | sail-P<n> | sail-P<n>-buy | sail-bank | load-bank | deliver
 //           | bank-goods-<I|II|III> | bank-cash-<I|II|III>
 //   deliveryBid / runoffBid:  bid (params amount)
 //   sellerDecision:           accept[-P<n>] | buyout
@@ -551,8 +551,8 @@ function turnOptions(view: PlayerView, moves: TurnMoves): MenuOption[] {
         );
       }
     }
-    if (sail.bank) {
-      const bank = sail.bank;
+    const bank = moves.bankLoad ?? sail.bank;
+    if (bank) {
       const order = cardOrder(view);
       const load = emptyCounts();
       let left = bank.maxLoad;
@@ -562,8 +562,10 @@ function turnOptions(view: PlayerView, moves: TurnMoves): MenuOption[] {
         left -= n;
       }
       add(
-        "sail-bank",
-        `Sail to the Off-Shore Bank${bank.maxLoad > 0 ? ` and load ${countsText(load)} from your holding area` : ""}.`,
+        moves.bankLoad ? "load-bank" : "sail-bank",
+        moves.bankLoad
+          ? `Load ${countsText(load)} from your Bank holding area while docked (one action, no cash).`
+          : `Sail to the Off-Shore Bank${bank.maxLoad > 0 ? ` and load ${countsText(load)} from your holding area` : ""}.`,
         bank.maxLoad > 0
           ? `load {"red":1,...} (default: best for your card, up to ${bank.maxLoad})`
           : "",
@@ -582,6 +584,10 @@ function turnOptions(view: PlayerView, moves: TurnMoves): MenuOption[] {
             return fail(
               `your ship has room for ${bank.maxLoad}, load asks for ${sumCounts(chosen)}`,
             );
+          }
+          if (moves.bankLoad) {
+            if (!sumCounts(chosen)) return fail("Load at least one container.");
+            return ok({ kind: "harborPurchase", load: { ...chosen } });
           }
           return ok(
             sumCounts(chosen) > 0

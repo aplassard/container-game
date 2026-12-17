@@ -61,7 +61,8 @@ export function HowToPlay() {
             </li>
             <li>
               <b>Sail</b> to another harbor to load what it sells, to the Bank, or to Container
-              Island to auction your cargo.
+              Island to auction your cargo. You can load your Bank winnings on arrival for free or
+              use one action to load while docked. Neither costs cash.
             </li>
             <li>
               <b>Call the Bank</b> to bid on one of its lots; <b>reprice</b> your lots when stock

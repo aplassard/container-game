@@ -44,8 +44,11 @@ export function domMismatches(root: ParentNode, view: PlayerView, me: number): s
       const dom = parsePile(pileOf(q(`[data-testid="harbor-lot-${p.id}-${i}"]`)) ?? "empty");
       if (!same(dom, counts(lot))) problems.push(`p${p.id} harbor lot ${i}`);
     });
-    if (board.querySelectorAll(".district-harbor .slot-built").length !== p.warehouses)
-      problems.push(`p${p.id} warehouses`);
+    const warehouses =
+      p.id === me
+        ? board.querySelectorAll(".district-harbor .slot-built").length
+        : Number(board.querySelector(".warehouse-count")?.textContent?.slice(1));
+    if (warehouses !== p.warehouses) problems.push(`p${p.id} warehouses`);
     if (board.querySelectorAll(".loan-card").length !== p.loans) problems.push(`p${p.id} loans`);
     const holding = parsePile(pileOf(board.querySelector(".district-holding")) ?? "empty");
     if (!same(holding, counts(p.holdingArea))) problems.push(`p${p.id} holding`);

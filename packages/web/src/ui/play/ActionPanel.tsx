@@ -27,6 +27,15 @@ function actionsFor(m: TurnMoves, me: PublicPlayer, turn: PlayerView["turn"]): A
   const w = m.build.warehouse;
   const cheapest = [f?.cost, w?.cost].filter((x): x is number => x !== undefined);
   const hp = m.harborPurchase;
+  const atBank = me.ship.location === "bank";
+  const loadBlocked =
+    !atBank && typeof me.ship.location !== "object"
+      ? "Dock first."
+      : m.sail?.shipSpace === 0
+        ? "Ship full."
+        : atBank
+          ? "Holding area empty."
+          : "No affordable cargo.";
   const harborFull =
     sumLots(me.harborLots) + me.reserveTokens.harbor.reduce((n, r) => n + r, 0) >= me.harborStorage;
   const noActions = m.actionsLeft === 0 ? "No actions left." : null;
@@ -65,16 +74,13 @@ function actionsFor(m: TurnMoves, me: PublicPlayer, turn: PlayerView["turn"]): A
     },
     {
       key: "harborPurchase",
-      label: "Buy at harbor",
-      detail: hp ? `Room for ${hp.shipSpace}` : "Onto your ship",
-      blocked: hp
-        ? null
-        : (noActions ??
-          (typeof me.ship.location !== "object"
-            ? "Dock first."
-            : m.sail?.shipSpace === 0
-              ? "Ship full."
-              : "No affordable cargo.")),
+      label: atBank ? "Load at Bank" : "Buy at harbor",
+      detail: m.bankLoad
+        ? `Up to ${m.bankLoad.maxLoad} · $0`
+        : hp
+          ? `Room for ${hp.shipSpace}`
+          : "Onto your ship",
+      blocked: hp || m.bankLoad ? null : (noActions ?? loadBlocked),
       testId: "action-harbor-purchase",
     },
     {

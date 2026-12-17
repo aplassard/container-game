@@ -83,6 +83,8 @@ a {
   grid-auto-flow: column;
   grid-auto-columns: minmax(0, 1fr);
   gap: 10px;
+  overflow-y: auto;
+  scrollbar-width: thin;
 }
 .rail {
   grid-area: rail;
@@ -916,294 +918,341 @@ a {
   }
 }
 .districts {
-  display: flex;
-  gap: 12px;
-  min-width: 0;
+  display: grid;
+  gap: 6px;
+  margin-top: 6px;
 }
 .district {
+  --tone: #ffcd91;
+  --tile: #483b32;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
   min-width: 0;
-}
-.district-factory {
-  flex: 4 1 0;
+  background: #2c2c2c;
+  border: 1px solid #67503b;
+  border-radius: 8px;
+  padding: 6px 8px;
 }
 .district-harbor {
-  flex: 5 1 0;
+  --tone: #9addee;
+  --tile: #204257;
+  background: #102e42;
+  border-color: #30586e;
 }
 .district-holding {
-  flex: 0 0 auto;
-  min-width: 70px;
+  --tone: #c5d6e7;
+  background: #0b1b2a;
+  border-color: var(--line-strong);
 }
-.district-head {
+.board .district[hidden] {
+  display: none;
+}
+.district-head,
+.slots,
+.warehouse-count {
   display: flex;
   align-items: center;
-  gap: 8px;
-  min-height: 24px;
-}
-.district-name {
-  font: 600 11px / 1 var(--font-display);
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  color: var(--ink-faint);
-}
-.slots {
-  display: flex;
   gap: 3px;
 }
+.district-head {
+  gap: 10px;
+}
+.district-name {
+  font: 600 16px / 1 var(--font-display);
+  letter-spacing: 0.055em;
+  text-transform: uppercase;
+  color: var(--tone);
+}
 .slot {
-  width: 30px;
-  height: 22px;
+  width: 32px;
+  height: 24px;
   display: grid;
   place-items: center;
   border-radius: 4px;
-  font: 600 11px / 1 var(--font-display);
+  font: 600 14px / 1 var(--font-display);
 }
 .slot-open {
   border: 1px dashed var(--line-strong);
-  color: var(--ink-faint);
-}
-.slot-built {
-  background: rgba(255, 255, 255, 0.04);
+  color: var(--ink-dim);
 }
 .machine-icon {
-  width: 26px;
-  height: 20px;
+  width: 30px;
+  height: 24px;
 }
 .storage {
   margin-left: auto;
-  font: 600 12px / 1 var(--font-display);
-  color: var(--ink-dim);
-  padding: 3px 6px;
-  border-radius: 4px;
-  background: rgba(255, 255, 255, 0.05);
+  color: #ccdae6;
+  font-weight: 600;
+  line-height: 1;
 }
 .storage-full {
   color: var(--lamp);
 }
-.lots {
+.lots,
+.lot,
+.lot-content {
   display: flex;
   gap: 4px;
   min-width: 0;
 }
 .lot {
   flex: 1 1 0;
-  min-width: 0;
-  min-height: calc(var(--u) * 2 + 26px);
-  border-radius: var(--radius-sm);
-  background: #203e55;
-  border: 1px solid #55748b;
-  padding: 4px 5px 5px;
-  display: flex;
+  border-radius: 5px;
+  background: var(--tile);
+  padding: 4px;
   flex-direction: column;
-  gap: 4px;
+  align-items: center;
+  justify-content: center;
 }
 .lot-empty {
-  background: #08172485;
-  border-color: #ffffff0c;
+  background: #08172465;
+  border: 1px dashed #ffffff29;
+  justify-content: flex-start;
 }
 .lot-price {
-  font: 700 13px / 1 var(--font-display);
-  color: var(--lamp);
-  letter-spacing: 0.02em;
+  font: 700 16px / 1 var(--font-display);
+  color: #fff;
 }
 .lot-empty .lot-price {
   color: var(--ink-faint);
 }
-.lot-content {
-  display: flex;
+.lot-content,
+.board .pile {
   flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
   gap: 3px;
-  align-items: flex-start;
 }
-.board .box {
-  --u: 14px;
+.board .pile-n {
+  color: var(--ink);
+  font-size: 14px;
 }
-.reserve {
+.board .box,
+.board .reserve {
+  --u: 18px;
+}
+.board .reserve {
   width: calc(var(--u) * 1.85);
   height: var(--u);
-  border-radius: 2px;
-  background: repeating-linear-gradient(-45deg, rgba(255, 181, 71, 0.5) 0 2px, transparent 2px 5px);
-  border: 1px solid rgba(255, 181, 71, 0.6);
+  border-radius: 3px;
+  background: repeating-linear-gradient(-45deg, #ffb54755 0 3px, transparent 3px 6px);
+  border: 1px dashed var(--lamp-hot);
 }
-.holding {
-  min-height: calc(var(--u) * 2 + 26px);
-  padding: 5px;
-  border-radius: var(--radius-sm);
-  border: 1px dashed rgba(216, 184, 120, 0.3);
-  font-size: 12px;
-}
-.board-full {
-  --u: 15px;
-  padding: 10px 14px 12px;
-}
+
+/* The full board follows the tabletop order. Bank stock stays outside both districts. */
 .board-full .board-cash {
-  font-size: 24px;
+  font-size: 23px;
 }
-.cash-label,
-.board-full .district-name {
+.cash-label {
   font: 600 13px / 1 var(--font-display);
   letter-spacing: 0.1em;
   text-transform: uppercase;
   color: #c5d6e7;
 }
 .board-full .districts {
-  margin-top: 7px;
+  grid-template-columns: minmax(0, 1fr) clamp(109px, 13%, 158px);
+  grid-template-areas: "warehouse holding" "factory holding";
 }
-.board-full .lot,
+.board-full .district-factory {
+  grid-area: factory;
+}
+.board-full .district-harbor {
+  grid-area: warehouse;
+}
+.board-full .district-holding {
+  grid-area: holding;
+  align-items: center;
+  gap: 12px;
+}
+.board-full .lot {
+  min-height: 46px;
+}
+.board-full .lot-content {
+  width: 100%;
+}
 .board-full .holding {
-  min-height: 50px;
+  text-align: center;
 }
-.board-full .box {
-  --u: 15px;
-}
-.board-compact .box {
-  --u: 10px;
-}
+
+/* Opponents show only occupied price lots, with buildings and capacity on the left. */
 .board-compact {
-  --u: 10px;
   container-type: inline-size;
-  padding: 9px 10px;
+  padding: 8px;
   background: #0d2032;
   box-shadow: none;
 }
 .board-compact .board-head {
-  gap: 7px;
+  gap: 6px;
 }
 .board-compact .board-name {
   font-size: 16px;
 }
 .board-compact .status {
-  margin: 1px 0 3px;
-  min-height: 16px;
+  margin: 0;
+  flex: none;
   font-size: 12px;
 }
-.board-compact .status-idle {
-  min-height: 4px;
-}
-/* factory | harbor | holding side by side, one row of lots each */
-.board-compact .districts {
-  display: grid;
-  grid-template-columns: minmax(0, 4fr) minmax(0, 5fr);
-  gap: 6px;
-}
-.board-compact .district-holding {
-  display: none;
-}
-.board-compact .lot-content {
-  flex-direction: column;
-  align-items: flex-start;
-}
-.board-compact .pile {
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 1px;
-}
-.board-compact .pile-count {
-  gap: 1px;
-}
-.board-holding {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  font-size: 10px;
-  color: var(--ink-faint);
-}
-.board-compact .district {
-  flex-direction: column;
-  gap: 3px;
-  min-width: 0;
-}
-.board-compact .district-head {
-  flex-direction: row;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-}
-.board-compact .district-name {
-  order: 1;
-  font-size: 12px;
-  letter-spacing: 0.06em;
-}
-@container (max-width: 366px) {
-  .board-compact .district-name {
-    display: none;
-  }
-}
-@container (max-width: 180px) {
-  .board-compact .board-kind {
-    display: none;
-  }
-  .board-compact .board-head {
-    gap: 4px;
-    flex-wrap: wrap;
-  }
-}
-.board-compact .slots {
-  gap: 1px;
-}
-.board-compact .slot {
-  width: 15px;
-  height: 12px;
-  font-size: 8px;
-}
+.board-compact .status-idle,
+.board-compact .lot-empty,
 .board-compact .slot-open {
   display: none;
 }
-.board-compact .machine-icon {
-  width: 14px;
-  height: 11px;
+.board-compact .district {
+  display: grid;
+  grid-template-columns: 103px minmax(0, 1fr);
+  align-items: center;
+  gap: 6px;
+  border-left: 3px solid var(--tone);
+  padding: 5px 6px;
+}
+.board-compact .district-head {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 3px 6px;
+}
+.board-compact .district-name {
+  font: 600 13px / 1.2 var(--font-text);
+  letter-spacing: 0;
+  text-transform: none;
 }
 .board-compact .storage {
-  order: 2;
-  margin-left: auto;
-  font-size: 11px;
-  padding: 0 4px;
+  margin: 0;
+  font-size: 13px;
+}
+.board-compact .slots {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  gap: 0;
+}
+.board-compact .slot,
+.board-compact .machine-icon {
+  width: 25px;
+  height: 21px;
+}
+.warehouse-count {
+  font-weight: 600;
 }
 .board-compact .lots {
-  gap: 2px;
+  flex-wrap: wrap;
+  align-items: center;
 }
 .board-compact .lot {
-  min-height: 33px;
-  padding: 2px 3px 3px;
-  gap: 2px;
-  border-radius: 5px;
+  flex: 0 1 auto;
+  flex-direction: row;
+  padding: 6px 5px;
+  gap: 5px;
 }
-.board-compact .lot-price {
-  font-size: 11px;
+.board-compact .box,
+.board-compact .reserve {
+  --u: 16px;
 }
-.board-compact .lot-content {
-  gap: 1px;
+.empty-stock {
+  font-size: 13px;
+  color: #adc1d1;
 }
-.board-compact .pile-n {
-  font-size: 11px;
+@container (max-width: 385px) {
+  .board-compact .status > span:last-child {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
 }
-@container (max-width: 258px) {
+@container (max-width: 275px) {
+  .board-compact .district {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .board-compact .district-head {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 3px;
+  }
+  .board-compact .storage {
+    margin-left: auto;
+  }
+  .board-compact .slot,
+  .board-compact .machine-icon {
+    width: 22px;
+    height: 19px;
+  }
   .board-compact .lot {
-    padding-inline: 1px;
+    padding: 4px;
   }
-  .board-compact .lot-content .box {
-    --u: clamp(7px, 4.25cqw, 10px);
-  }
-  .board-compact .pile-count {
-    flex-direction: column;
+  .board-compact .board-kind {
+    display: none;
   }
 }
-.board-compact .district-holding .district-head::before {
-  content: "Holding";
-  font: 600 9px / 1 var(--font-display);
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  color: var(--ink-faint);
+@container (max-width: 165px) {
+  .board-compact .board-head {
+    flex-wrap: wrap;
+  }
+  .board-compact .board-name {
+    max-width: 55%;
+  }
+  .board-compact .district {
+    gap: 3px;
+    padding: 4px;
+  }
+  .board-compact .district-head {
+    justify-content: space-between;
+  }
+  .board-compact .storage {
+    margin: 0;
+  }
 }
-.board-compact .district-holding .holding {
-  flex: 1;
-  min-height: 0;
-  padding: 2px 4px;
-  font-size: 10.5px;
+/* Short windows keep the two full tracks, with buildings beside the lots. */
+@media (max-height: 835px) and (min-width: 960px) {
+  .table {
+    padding-block: 7px;
+    gap: 6px;
+  }
+  .board {
+    padding-block: 6px;
+  }
+  .districts {
+    gap: 4px;
+    margin-top: 4px;
+  }
+  .board-compact .district {
+    padding: 3px 4px;
+    gap: 3px;
+  }
+  .board-compact .lot {
+    padding: 3px;
+    gap: 3px;
+  }
+  .board-compact .lots,
+  .board-compact .pile {
+    gap: 2px;
+  }
+  .board-compact .district-holding {
+    display: flex;
+    flex-direction: row;
+    gap: 8px;
+  }
+  .board-compact .holding {
+    min-width: 0;
+  }
+  .board-full .district {
+    padding-block: 4px;
+  }
+  .board-full .district:not(.district-holding) {
+    display: grid;
+    grid-template-columns: 174px minmax(0, 1fr);
+    gap: 8px;
+  }
+  .board-full .district:not(.district-holding) .district-head {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 4px;
+  }
+  .board-full .slots {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
 }
-
 /* ---------- right rail ---------- */
 .escrow {
   font-size: 12px;
@@ -1532,13 +1581,6 @@ a {
   .players-5 .berth-short,
   .players-4 .berth-short {
     display: inline;
-  }
-}
-@media (max-width: 1100px) {
-  /* Five players on a narrow screen: factory and harbor lots on two rows. */
-  .players-5 .board-compact .districts {
-    grid-template-columns: 1fr;
-    gap: 3px;
   }
 }
 /* Large screens: everything grows with the window. */
