@@ -1310,3 +1310,9 @@ dd {
     padding-block: 6px;
   }
 }
+
+.challenge-link{display:flex;align-items:center;gap:8px;padding:9px 15px;font-size:16px;font-weight:700;border-radius:7px;background:var(--ink);color:#fff}
+.challenge-link svg{width:14px;height:14px;color:#ff976b}
+.challenge-link:hover{color:#fff;background:#245064}
+@media(max-width:940px){.challenge-link{font-size:14px;padding:7px 10px}nav{gap:14px}}
+@media(max-width:390px){nav{gap:4px}.challenge-link{gap:4px;font-size:13px}}
