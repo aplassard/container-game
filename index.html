@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Container Experiment · AI tournament field notes</title>
+<meta name="description" content="Six coding models. Eighteen offline players. Explore 12,240 games of Container and replay the decisions that changed the standings.">
+<link rel="icon" href="mark.svg">
+<link rel="stylesheet" href="styles.css">
+<script defer src="data.js"></script><script defer src="app.js"></script>
+</head>
+<body id="top">
+<header><div class="wrap nav">
+<a class="logo" href="#top"><img alt="" src="mark.svg">Container<span>Lab</span></a>
+<nav><a href="#results">Leaderboard</a><a href="#compare">Strategies</a><a href="#replays">Replays</a><a href="#method">Methodology</a></nav>
+<a class="status" href="#method"><i></i>Pilot 01 <b> / </b> Complete</a>
+</div></header>
+<main>
+<section class="hero">
+<div class="wrap">
+<div class="eyebrow">AI tournament study &nbsp; / &nbsp; 01</div>
+<h1>The Container<br>Experiment<span>.</span></h1>
+<p>Six AI coding models built 18 players for the board game Container. We ran 12,240 games to see who could win.</p>
+<div class="ctas"><a class="button" href="#results">Explore leaderboard <span data-icon="down"></span></a><a href="#replays" id="watch"><span data-icon="play"></span>Watch replay</a></div>
+</div>
+</section>
+<section class="wrap block" id="results">
+<div class="head"><div><div class="eyebrow">01 &nbsp; / &nbsp; Tournament results</div><h2>Leaderboard</h2></div>
+<div class="switch" id="field" aria-label="Tournament field" role="group"><button data-n="18" aria-pressed="true">All 18</button><button data-n="12">Top 12</button><button data-n="8">Top 8</button></div></div>
+<p id="sample" aria-live="polite"></p>
+<label class="smallSort">Sort by <select id="sortMobile" aria-label="Sort leaderboard"></select></label><div class="board"><table><thead id="columns"></thead><tbody id="ranking"></tbody></table>
+<button id="expand" class="more"></button></div>
+<p class="foot">Win rate splits credit for shared victories. Select a player for its strategy, build history and seat results.</p>
+</section>
+<section class="story"><div class="wrap">
+<div><div class="eyebrow">Field note &nbsp; / &nbsp; 01</div><h2>Change the opponents,<br>change the winner.</h2>
+<p>Opus Medium led the full tournament. But take out the bottom six and Opus Low moves ahead. Look at who buys what at the harbor.</p>
+<div id="storyText" aria-live="polite"></div>
+</div>
+<div class="plotbox"><h3>How many bottom-six opponents?</h3>
+<div class="switch" id="weak" role="group" aria-label="Number of bottom-six opponents"><button data-w="0" aria-pressed="true">None</button><button data-w="1">One</button><button data-w="2">Two</button><button data-w="3">Three</button></div><div id="storyGraph"></div></div>
+</div></section>
+<section id="compare" class="wrap block">
+<div class="eyebrow">02 &nbsp; / &nbsp; Strategy comparison</div>
+<h2>Two ways to play</h2><p>Choose two entries to see how they built their economies and who finished ahead at the same table.</p>
+<div class="duel"><label><span>Player A</span><select id="left"></select></label><button id="swap" aria-label="Swap players" data-icon="swap"></button><label><span>Player B</span><select id="right"></select></label></div>
+<div id="profiles"></div>
+<div id="pair"></div>
+<div class="head compact"><h3>Average per game</h3><div class="switch" id="metrics"><button aria-pressed="true" data-key="economy">Economy</button><button data-key="build">Development</button></div></div>
+<div id="bars"></div><p id="metricNote" class="foot"></p>
+</section>
+<section id="replays"><div class="wrap block">
+<div class="eyebrow">03 &nbsp; / &nbsp; Replay room</div><h2>Watch the turning points</h2>
+<p>Follow one turn at a time, or jump straight to the decisions that settled the game.</p>
+<div id="playlist"></div>
+<div class="screen">
+<div class="head"><h3 id="filmTitle"></h3><span id="count"></span></div>
+<div class="stage"><div><div id="views" class="switch"><button data-view="scores" aria-pressed="true">Scores</button><button data-view="fleet">Fleet &amp; supply</button></div><div id="chart"></div><div id="players"></div></div>
+<div id="events"></div>
+<div class="transport"><button id="prev" aria-label="Previous turn" data-icon="prev"></button><button id="play" aria-label="Play" data-icon="play"></button><button id="next" aria-label="Next turn" data-icon="next"></button><input type="range" id="seek" aria-label="Turn" min="0" value="0"><select id="speed" aria-label="Playback speed"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select></div>
+<div id="moments"></div></div>
+</div>
+<p class="foot">Spectator view with hindsight. Scores include hidden cash, island values, leftover goods and loan penalties. Open Bank bids can temporarily lower scores. Each frame shows a turn and any automatic transfers before the next move.</p>
+</div></section>
+<section id="method" class="wrap block">
+<div class="eyebrow">04 &nbsp; / &nbsp; Methodology</div><h2>Inside the experiment</h2>
+<div class="notes">
+<details open><summary>What did the coding models do?</summary><p>Each model received the same rules, engine, simulation tools and four anonymous practice opponents in an isolated workspace. Each built one player at each of three reasoning efforts, with no fixed development budget. We froze the final submissions. All 18 qualified. The algorithms played offline, with no language model calls and a 250 ms CPU limit per decision.</p><p>These results describe individual submissions. With one build per configuration we cannot separate development luck from model or effort effects. Effort labels are provider-specific.</p></details>
+<details><summary>How does Container work?</summary><p>Players manufacture goods, buy from rivals’ factories, stock their harbors and ship cargo to an island. A delivery opens a sealed auction. The seller can accept the best bid and an equal subsidy, or pay the bid to keep the goods. A tie for the high bid prompts a runoff.</p><p>At the Bank you can bid factory or harbor containers for a cash lot, or cash for a container lot. Other players can raise the bid. If it stands until your next turn, you collect the lot. Unresolved auctions settle at game end.</p><p>Exhausting a second color ends the game after that turn. Cash, leftover goods and island points count toward the final score, less $11 per outstanding loan. A private card sets island values and the most numerous color is discarded. A tie on points favors the player with more factory stock.</p></details>
+<details><summary>How were opponents and seats balanced?</summary><p>Every one of the 3,060 possible groups of four played a fresh standard-length deal in four seat rotations. Each entry played 2,720 games, including 480 with each opponent. The 288 separate reference games are excluded. The Top 12 and Top 8 views keep games where all four entries made that cut in the original standings. These exploratory subsets reuse the original games.</p></details>
+<details><summary>How do I read the numbers?</summary><p>First place earns one win, divided equally among tied winners. The 14 games that reached the cap without final scores count in standings but are excluded from financial averages. Rating fits a first-place Plackett–Luce model with field center 1,000 and a weak prior. Each filtered field is fitted separately.</p><p>Full-field intervals use 2,000 bootstrap samples of entire four-rotation tables. Head-to-head comparisons award half a point for a tied finish. Exact sign-flip tests keep rotations together, with Holm adjustment across 153 pairs. These comparisons describe the pilot and cannot establish why a strategy won.</p></details>
+<details><summary>Where do the strategies and replays come from?</summary><p>The profiles summarize the builders’ reports. Economic measures come from the official game histories. Replays reconstruct the recorded decisions in the game engine and check the final scores against the archive. The four featured games are handpicked to illustrate decisions and unusual outcomes.</p></details>
+</div>
+</section>
+</main>
+<footer><div class="wrap"><a class="logo" href="#top"><img src="mark.svg" alt="">Container<span>Lab</span></a><a href="#top">Back to top ↑</a></div></footer>
+<dialog id="detail" aria-labelledby="detailTitle"><form method="dialog"><button aria-label="Close profile" data-icon="close"></button></form><div id="bio"></div></dialog>
+</body></html>
