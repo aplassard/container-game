@@ -1,0 +1,72 @@
+.challenge {
+  padding-top: clamp(16px, 3vh, 32px);
+}
+.challenge .brand {
+  text-decoration: none;
+  color: var(--ink);
+}
+.challenge .setup-harbor {
+  height: clamp(95px, 14vh, 142px);
+}
+.challenge .eyebrow {
+  color: var(--lamp);
+  font-size: 14px;
+  margin: 4px 0 10px;
+}
+.challenge p {
+  margin: 8px 0 22px;
+}
+.challenge-grid {
+  display: grid;
+  grid-template-columns: 1.14fr 1fr;
+  gap: 36px;
+}
+.challenge-grid section {
+  min-width: 0;
+}
+.presets,
+.pace {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin: 16px 0 12px;
+}
+.presets button {
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line-strong);
+  background: var(--bg-2);
+  cursor: pointer;
+  text-align: left;
+}
+.presets button:hover {
+  border-color: var(--sea-teal);
+}
+.presets button[aria-pressed="true"] {
+  background: var(--lamp-soft);
+  border-color: var(--lamp);
+}
+.presets button[aria-pressed="true"] b {
+  color: var(--lamp-hot);
+}
+.presets small {
+  font-size: 13px;
+}
+.challenge .setup-seat {
+  grid-template-columns: 36px minmax(0, 1fr);
+}
+.challenge .setup-seat small {
+  font-size: 13px;
+}
+@media (max-width: 760px) {
+  .challenge-grid {
+    grid-template-columns: 1fr;
+    gap: 18px;
+  }
+  .presets button {
+    padding: 10px;
+  }
+  .challenge .setup-harbor {
+    height: 88px;
+  }
+}

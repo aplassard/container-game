@@ -5,6 +5,14 @@ A digital version of the board game *Container* (2024 edition): one human in
 a browser plays against 2–4 local bots or Pi language model agents, each in its own process. `npm start` launches browser setup. The rules
 engine, the server protocol and the auctions are specified in TLA+ and model-checked.
 
+## Tournament challenge
+
+[Play against the tournament entries](https://aplassard.github.io/container-game/play/?challenge=1) or choose **Tournament challenge** in local browser setup. Pick three of the 18 frozen players for a four-player standard exhibition. Strongest follows the overall leaderboard. All Opus seats the same trio in effort order. Best by family picks the top entries from three different models. Random players and Random elite draw without replacement. Change any seat to customize the lineup.
+
+The match runs in this tab. Refreshing or leaving ends play. You can set the speed and your sealed bid window before starting. Bot-only bid rounds close after three seconds. No account, API key or model calls are required.
+
+The browser checks the selected files against their pilot SHA-256 digests. Each submission runs as text inside an isolated QuickJS WebAssembly instance in a separate worker. It receives only its own seat view, legal decision, default choice, incremental public events and a policy seed. This exhibition uses browser wall-clock safeguards, so it is outside the official benchmark. To build a static version for a subdirectory, run `npm run build -w packages/web -- --base=./` and serve `packages/web/dist` over HTTPS or localhost with `?challenge=1`.
+
 ## Play
 
 You need Node.js 22.19+ on the 22 line, 24, or 26 and later. From a fresh clone:

@@ -151,6 +151,7 @@ async function body(req: IncomingMessage): Promise<Fields> {
 const types: Record<string, string> = {
   js: "text/javascript",
   css: "text/css",
+  wasm: "application/wasm",
   woff2: "font/woff2",
   woff: "font/woff",
 };
@@ -258,14 +259,21 @@ export async function runSetup(options: Options, deps: RunDeps): Promise<number>
         res.end();
         return;
       }
-      if (path === "/setup") {
+      if (path === "/setup" || path === "/challenge") {
         res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
         res.end(readFileSync(join(web, "index.html")));
         return;
       }
-      const asset = /^\/assets\/([a-zA-Z0-9_-]+\.(js|css|woff2?))$/.exec(path);
+      const asset = /^\/assets\/([a-zA-Z0-9_-]+\.(js|css|woff2?|wasm))$/.exec(path);
       if (asset?.[1] && asset[2]) {
         const file = readFileSync(join(web, "assets", asset[1]));
+        // Workers inherit their own script response policy. Only the isolated
+        // guest worker needs WebAssembly compilation, never the setup document.
+        if (asset[1].startsWith("guest-") && asset[2] === "js")
+          res.setHeader(
+            "Content-Security-Policy",
+            "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'",
+          );
         res.writeHead(200, { "Content-Type": types[asset[2]] ?? "application/octet-stream" });
         res.end(file);
         return;
