@@ -1,0 +1,110 @@
+[
+  {
+    "name": "Opus 5.6",
+    "effort": "Medium",
+    "win": "53.53",
+    "sha": "3a25ad7ad3e9a32989f01f408aaea45a744dff1d2401a0e9eb44aa5b853f1a67"
+  },
+  {
+    "name": "Opus 5.6",
+    "effort": "Low",
+    "win": "52.68",
+    "sha": "1a6ba7fd3f89877fdef60213a11a94b1cda020e0ce29f2b7042cbcb3d7c67886"
+  },
+  {
+    "name": "Opus 5.6",
+    "effort": "High",
+    "win": "50.48",
+    "sha": "03fb03fd709f2929a101cfc17a005e9cb0a0033a338277ff1878602f980a16ec"
+  },
+  {
+    "name": "Astra 6.3",
+    "effort": "High",
+    "win": "41.36",
+    "sha": "7b86ebcfe8aef6788eadad7e071041b05d002836f4ed219296eab40206ff0639"
+  },
+  {
+    "name": "Astra 6.3",
+    "effort": "Medium",
+    "win": "39.43",
+    "sha": "7675fee19b3094cb8bbeef6f825552bdbb7c3cdc2eaca050ce6a3fbc21f11958"
+  },
+  {
+    "name": "Sonnet 5.6",
+    "effort": "High",
+    "win": "34.27",
+    "sha": "7a1b37c877adf8774a612ec83ed7d52beb6e1c70215f118445b723f6bd7df624"
+  },
+  {
+    "name": "Astra 6.3",
+    "effort": "Low",
+    "win": "31.77",
+    "sha": "6b7178ee69ccf0e797f38171de2932086543b9e58e1a9c7d1ab1210a24688335"
+  },
+  {
+    "name": "Sonnet 5.6",
+    "effort": "Low",
+    "win": "31.70",
+    "sha": "a67adaee2d6c0d194b1625a653d6eeffd5a86968236818e8664fd97b2ea46a29"
+  },
+  {
+    "name": "Sol 6.2",
+    "effort": "High",
+    "win": "25.08",
+    "sha": "55e2e4c1044e686284705b2ee3f820f524e03aefc9533a6f2d0053c11bb18420"
+  },
+  {
+    "name": "Sol 6.2",
+    "effort": "Low",
+    "win": "24.64",
+    "sha": "3139036b79735d4252dc2a61df7cf2c2431f1c6a24d7e1c233896314f17662f4"
+  },
+  {
+    "name": "Sonnet 5.6",
+    "effort": "Medium",
+    "win": "20.65",
+    "sha": "8ba1a2760e97b3bf97107bc0f51d06201be766e1d6bb176c635e2a6a0dccbcd6"
+  },
+  {
+    "name": "Sol 6.2",
+    "effort": "Medium",
+    "win": "18.97",
+    "sha": "31699749a29ba9d1cc478075d2675fca93ce8e763f786f4356fc8c4ed833cfa8"
+  },
+  {
+    "name": "Sol 5.6",
+    "effort": "High",
+    "win": "10.03",
+    "sha": "edd5bbf3930bc4898e75573f55f0c40342572436f740aa87734e93ad3e2cdd50"
+  },
+  {
+    "name": "Terra 6.1",
+    "effort": "High",
+    "win": "7.42",
+    "sha": "d14e9156b80380f211e0890715de7542aaf4591e7c3d8d27fd88fda212b894d9"
+  },
+  {
+    "name": "Sol 5.6",
+    "effort": "Low",
+    "win": "3.24",
+    "sha": "2cfbacb7f37980e0b03fd16f00ef560edc3dfa662dae93efb3b3843d087334be"
+  },
+  {
+    "name": "Terra 6.1",
+    "effort": "Low",
+    "win": "2.70",
+    "sha": "80548fcf17b7f3db50bcd78f20e45b5eb1c1eb403bfdb7c1c34746977252bf98"
+  },
+  {
+    "name": "Terra 6.1",
+    "effort": "Medium",
+    "win": "1.53",
+    "sha": "1e048c03d9dd4eb1eda5b2f5757104fafb85c19e26b5dbfa67031156414fe0f0"
+  },
+  {
+    "name": "Sol 5.6",
+    "effort": "Medium",
+    "win": "0.51",
+    "sha": "1331b0ed4f8e7e08f43ca65fa9c7763e92bf987b1ecd37004319fe2c3d19b1b0"
+  }
+]

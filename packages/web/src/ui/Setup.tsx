@@ -152,6 +152,11 @@ function SetupForm({
     <form onSubmit={submit} autoComplete="off">
       <div className="setup-heading">
         <h1>{saved ? "Resume game" : "New game"}</h1>
+        {!saved && (
+          <a className="btn btn-ghost" href="/challenge">
+            Tournament challenge <Icon name="sail" />
+          </a>
+        )}
         {status.saved.length > 0 && (
           <button
             className="btn btn-ghost"

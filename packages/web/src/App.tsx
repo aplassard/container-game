@@ -39,7 +39,15 @@ export function opponentsInOrder(players: readonly PublicPlayer[], me: number): 
   );
 }
 
-export function App({ session, demo }: { session: GameSession; demo?: LocalClient }) {
+export function App({
+  session,
+  demo,
+  leave,
+}: {
+  session: GameSession;
+  demo?: LocalClient;
+  leave?: () => void;
+}) {
   const state = useSyncExternalStore(session.subscribe, session.getState);
   useEffect(() => {
     session.start();
@@ -92,7 +100,13 @@ export function App({ session, demo }: { session: GameSession; demo?: LocalClien
               </>
             ) : null}
             {demo ? <DemoControls client={demo} /> : null}
-            <ConnectionBadge status={state.status} demo={demo !== undefined} />
+            {leave ? (
+              <button type="button" className="btn btn-ghost btn-small" onClick={leave}>
+                New table
+              </button>
+            ) : (
+              <ConnectionBadge status={state.status} demo={demo !== undefined} />
+            )}
           </TopBar>
           {state.status === "reconnecting" ? (
             <div className="banner banner-warn" role="status">

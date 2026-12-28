@@ -19,9 +19,16 @@ import { Setup } from "./ui/Setup.js";
 const root = document.getElementById("root");
 if (!root) throw new Error("no #root element");
 
-const booted = boot(window, import.meta.env.DEV);
+const booted =
+  window.location.pathname === "/challenge" ||
+  new URLSearchParams(window.location.search).get("challenge") === "1"
+    ? { kind: "challenge" as const }
+    : boot(window, import.meta.env.DEV);
 
-if (booted.kind === "setup") {
+if (booted.kind === "challenge") {
+  const { Challenge } = await import("./tournament/Challenge.js");
+  createRoot(root).render(<Challenge />);
+} else if (booted.kind === "setup") {
   createRoot(root).render(
     <StrictMode>
       <Setup token={booted.token} />

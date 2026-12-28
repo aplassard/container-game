@@ -76,6 +76,12 @@ test("configure a mixed game in the browser, close it and resume without retaini
     await page.goto(link.href);
     await expect(page.getByRole("heading", { name: "New game" })).toBeVisible();
     expect(page.url()).not.toContain("token");
+    await page.getByRole("link", { name: "Tournament challenge" }).click();
+    await page.getByRole("button", { name: /All Astra/ }).click();
+    await page.getByRole("button", { name: "Start game" }).click();
+    await expect(page.getByTestId("sea-map")).toBeVisible({ timeout: 15000 });
+    expect(keyed).toHaveLength(0);
+    await page.goto(`${link.origin}/setup`);
     await page.getByLabel("Your name").fill("Morgan");
     await page.getByLabel("Short").check();
     await page.getByRole("button", { name: "Add opponent" }).click();
