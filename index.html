@@ -12,8 +12,8 @@
 <body id="top">
 <header><div class="wrap nav">
 <a class="logo" href="#top"><img alt="" src="mark.svg">Container<span>Lab</span></a>
-<nav><a href="#results">Leaderboard</a><a href="#compare">Strategies</a><a href="#replays">Replays</a><a href="#method">Methodology</a></nav>
-<a class="challenge-link" href="play/?challenge=1"><span data-icon="play"></span>Play the bots</a>
+<nav><a href="#results">Leaderboard</a><a href="#compare">Strategies</a><a href="#tables">Table stats</a><a href="#replays">Replays</a><a href="#method">Methodology</a></nav>
+<a class="challenge-link" href="https://aplassard.github.io/container-game/play/?challenge=1"><span data-icon="play"></span>Play the bots</a>
 </div></header>
 <main>
 <section class="hero">
@@ -49,8 +49,49 @@
 <div class="head compact"><h3>Average per game</h3><div class="switch" id="metrics"><button aria-pressed="true" data-key="economy">Economy</button><button data-key="build">Development</button></div></div>
 <div id="bars"></div><p id="metricNote" class="foot"></p>
 </section>
+<section id="tables"><div class="wrap block">
+<div class="head"><div><div class="eyebrow">03 &nbsp; / &nbsp; Table stats</div><h2>Inside a four-player game</h2></div>
+<div class="switch" id="tableField" role="group" aria-label="Field for table statistics">
+<button data-limit="18" aria-pressed="false">All 18</button><button data-limit="12" aria-pressed="true">Top 12</button><button data-limit="8" aria-pressed="false">Top 8</button></div></div>
+<p id="tableSample" aria-live="polite"></p>
+<div id="pulse"></div>
+<p id="fieldContrast">At tables with four top-eight players, buyers paid more per island container than in the full field <b>($3.27 vs. $2.85)</b>. Sellers kept just <b>3.2%</b> of shipments, down from <b>8.9%</b>, and the median winning margin narrowed from <b>13 points to six</b>.</p>
+<div class="spread">
+<article>
+<h3>When do sellers keep the cargo?</h3>
+<p id="cargoLead"></p>
+<div id="loads" role="group" aria-label="Select shipment size for auction details"></div>
+<div id="receipt" aria-live="polite"></div>
+</article>
+<article>
+<h3>How much is enough to win?</h3>
+<p id="finishLead"></p>
+<div id="places"></div>
+<div class="scorecheck">
+<label for="guess">Your final score <output for="guess" id="guessLabel"></output></label>
+<input id="guess" type="range" min="40" max="100" step="5" value="75">
+<p id="guessResult" aria-live="polite"></p>
+</div>
+</article>
+</div>
+<aside class="buyout"><div>
+<small>Field note &nbsp; / &nbsp; 02</small>
+<h3>Why a $3 buyout costs $9</h3>
+<p>Opus Low could sell for $3 and collect a matching $3 subsidy, or pay $3 to keep the container. Keeping it put Low $9 behind the sale in cash. The container added 10 island points, leaving Low one point ahead on that exchange.</p>
+<button id="seeBuyout" data-replay="6434" data-turn="65">See the buyout in game 6434 <span data-icon="arrow"></span></button></div>
+<div id="tradeoff"></div></aside>
+<div class="outliers">
+<h3>Two wins, 261 points apart</h3>
+<p>At top-12 tables, winning scores ranged from 26 to 287. Two Sonnet entries illustrate the extremes. Jump to the final stretch of either game.</p>
+<div>
+<button data-replay="8431" data-turn="35"><strong>26</strong><span><b>Sonnet Low · 43 turns</b>Won without a single island point.</span><span data-icon="play"></span></button>
+<button data-replay="10164" data-turn="236"><strong>287</strong><span><b>Sonnet Medium · 253 turns</b>Kept two full ships for $1 in total.</span><span data-icon="play"></span></button>
+</div></div>
+<details class="almanac"><summary>More numbers from these games</summary><div id="ledger"></div>
+<p class="foot">Prices pool dollars and containers across transactions. Each market covers different goods. Island purchases exclude buyouts and subsidies unless specified. A turn is one player’s turn, including a pass. Final scores include all scoring adjustments. The winning margin compares the two highest totals before tiebreaks.</p></details>
+</div></section>
 <section id="replays"><div class="wrap block">
-<div class="eyebrow">03 &nbsp; / &nbsp; Replay room</div><h2>Watch the turning points</h2>
+<div class="eyebrow">04 &nbsp; / &nbsp; Replay room</div><h2>Watch the turning points</h2>
 <p>Follow one turn at a time, or jump straight to the decisions that settled the game.</p>
 <div id="playlist"></div>
 <div class="screen">
@@ -63,13 +104,14 @@
 <p class="foot">Spectator view with hindsight. Scores include hidden cash, island values, leftover goods and loan penalties. Open Bank bids can temporarily lower scores. Each frame shows a turn and any automatic transfers before the next move.</p>
 </div></section>
 <section id="method" class="wrap block">
-<div class="eyebrow">04 &nbsp; / &nbsp; Methodology</div><h2>Inside the experiment</h2>
+<div class="eyebrow">05 &nbsp; / &nbsp; Methodology</div><h2>Inside the experiment</h2>
 <div class="notes">
 <details open><summary>What did the coding models do?</summary><p>Each model received the same rules, engine, simulation tools and four anonymous practice opponents in an isolated workspace. Each built one player at each of three reasoning efforts, with no fixed development budget. We froze the final submissions. All 18 qualified. The algorithms played offline, with no language model calls and a 250 ms CPU limit per decision.</p><p>These results describe individual submissions. With one build per configuration we cannot separate development luck from model or effort effects. Effort labels are provider-specific.</p></details>
 <details><summary>How does Container work?</summary><p>Players manufacture goods, buy from rivals’ factories, stock their harbors and ship cargo to an island. A delivery opens a sealed auction. The seller can accept the best bid and an equal subsidy, or pay the bid to keep the goods. A tie for the high bid prompts a runoff.</p><p>At the Bank you can bid factory or harbor containers for a cash lot, or cash for a container lot. Other players can raise the bid. If it stands until your next turn, you collect the lot. Unresolved auctions settle at game end.</p><p>Exhausting a second color ends the game after that turn. Cash, leftover goods and island points count toward the final score, less $11 per outstanding loan. A private card sets island values and the most numerous color is discarded. A tie on points favors the player with more factory stock.</p></details>
 <details><summary>How were opponents and seats balanced?</summary><p>Every one of the 3,060 possible groups of four played a fresh standard-length deal in four seat rotations. Each entry played 2,720 games, including 480 with each opponent. The 288 separate reference games are excluded. The Top 12 and Top 8 views keep games where all four entries made that cut in the original standings. These exploratory subsets reuse the original games.</p></details>
+<details><summary>Which games count toward table stats?</summary><p>The Top 12 view keeps every four-player game where all four entries ranked in the top 12 by full-field win credit. Top 8 works the same way. The full-field view includes 12,226 completed games and excludes 14 capped games. Each seat rotation counts as a game. The subsets overlap, so these comparisons are descriptive.</p><p>The score slider groups actual player finishes into five-point bands and divides their win credit by the number of finishes. It does not predict a new player’s chance of winning. Score ranges use the 10th and 90th percentiles, and the expanded statistics show the extremes. The buyout comparison uses the seller’s scoring card immediately before and after adding the load. It omits the effect on rivals and future moves.</p></details>
 <details><summary>How do I read the numbers?</summary><p>First place earns one win, divided equally among tied winners. The 14 games that reached the cap without final scores count in standings but are excluded from financial averages. Rating fits a first-place Plackett–Luce model with field center 1,000 and a weak prior. Each filtered field is fitted separately.</p><p>Full-field intervals use 2,000 bootstrap samples of entire four-rotation tables. Head-to-head comparisons award half a point for a tied finish. Exact sign-flip tests keep rotations together, with Holm adjustment across 153 pairs. These comparisons describe the pilot and cannot establish why a strategy won.</p></details>
-<details><summary>Where do the strategies and replays come from?</summary><p>The profiles summarize the builders’ reports. Economic measures come from the official game histories. Replays reconstruct the recorded decisions in the game engine and check the final scores against the archive. The four featured games are handpicked to illustrate decisions and unusual outcomes.</p></details>
+<details><summary>Where do the strategies and replays come from?</summary><p>The profiles summarize the builders’ reports. Economic measures come from the official game histories. Replays reconstruct the recorded decisions in the game engine and check the final scores against the archive. The six featured games are handpicked to illustrate decisions and unusual outcomes.</p></details>
 </div>
 </section>
 </main>

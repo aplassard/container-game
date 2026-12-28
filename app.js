@@ -352,6 +352,20 @@ story(0);
 compare();
 
 const stories = {
+ 8431:["A win without island points",35,[
+ [0,"Opening","Only four shipments will reach the island in this game. Watch Sonnet Low turn its own production into Bank cash."],
+ [27,"First cash lot","Sonnet Low trades five containers for $6. It has no island points and is two points behind Sol."],
+ [35,"Seven for nine","Opus Low has just offered six containers for $9. Sonnet Low produces three and raises the bid to seven."],
+ [39,"A narrow lead","Sonnet Low collects $9 from the Bank and ends the turn ahead by one."],
+ [43,"No island points","Sonnet Low triggers the end. Its $24 in cash and one $2 harbor container beat both rivals on 24 points."]]],
+ 10164:["The 287-point outlier",236,[
+ [0,"Opening","This 253-turn game features three Sonnet entries and Sol. The winner scores more than ten times as much as the winner of game 8431."],
+ [150,"Two stranded rivals","Sonnet Low and High both show −22. Sol has committed $28 to a Bank lot of 12 containers."],
+ [200,"Nine apart","Sonnet Medium leads Sol by nine. Their fortunes are about to diverge."],
+ [237,"A dollar for five","Sol bids just $1 for the full load. Sonnet Medium pays that dollar to keep it, adding 22 island points."],
+ [252,"Ten for a dollar","The Bank hands Sonnet Medium ten containers for $1. At $3 apiece in the holding area, they add 30 points."],
+ [253,"No competing bid","Every rival bids zero. Sonnet Medium keeps all five containers for free and finishes with $143 cash, 52 island points and 92 points from other holdings."]]],
+
   6434: [
     "The Bank turnaround",
     68,
@@ -458,7 +472,7 @@ const stories = {
     ],
   ],
 };
-const order = [6434, 9335, 7036, 11014],
+const order = [6434, 9335, 7036, 11014, 8431, 10164],
   inks = ["#ff9668", "#62d8c4", "#fbce67", "#afb7ff"];
 let film, turn, game, timer;
 const who = (i) =>
@@ -655,3 +669,161 @@ document.addEventListener("visibilitychange", () => {
   if (document.hidden) pause();
 });
 choose(6434);
+
+// The table explorer has its own filter so it can open on strong games
+// while leaving the official leaderboard on the full standings.
+let tableLimit = 12,
+  loadSize = 0;
+const fixed = (v) => Number(v.toFixed(1)).toString();
+const band = (v) => fixed(v.p10) + "–" + fixed(v.p90);
+function renderScore() {
+  const group = archive.tables[tableLimit].bins.find((b) => b.start === Number($("#guess").value));
+  const range = group.start + "–" + (group.start + 4);
+  $("#guessLabel").textContent = range;
+  $("#guess").setAttribute("aria-valuetext", range + " points");
+  $("#guessResult").innerHTML = group.count
+    ? `Players in this band earned <b>${pct(group.wins / group.count)} win credit</b> across ${num(group.count)} finishes. Shared wins count fractionally.`
+    : "No finishes in this band.";
+}
+function renderReceipt() {
+  const table = archive.tables[tableLimit];
+  const d = loadSize ? table.bySize[loadSize - 1] : table.all;
+  const dollar = (v) => (v === null ? "—" : money(v));
+  $("#receipt").innerHTML =
+    `<strong>${loadSize ? loadSize + " container" + (loadSize > 1 ? "s" : "") : "All shipments"}</strong><span>${num(d.count)} auctions</span>
+ <span>Sold to a rival · ${num(d.sold)}</span><b>${dollar(d.salePrice)} / unit</b>
+ <span>Kept by seller · ${num(d.kept)}</span><b>${dollar(d.buyoutPrice)} / unit</b>
+ <span>Went to a runoff</span><b>${pct(d.runoffs / d.count)}</b>`;
+}
+function renderTables() {
+  const t = archive.tables[tableLimit],
+    a = t.all;
+  const label =
+    tableLimit === 18 ? "All entries eligible" : "All four players in the top " + tableLimit;
+  $("#tableSample").textContent =
+    label + " · " + num(t.count) + " completed games · " + num(a.count) + " delivery auctions";
+  const metrics = [
+    [
+      "Turns per game",
+      t.meanTurns.toFixed(1),
+      (t.meanTurns / 4).toFixed(1) + " per player on average",
+    ],
+    [
+      "Deliveries per game",
+      (a.count / t.count).toFixed(1),
+      (a.units / a.count).toFixed(2) + " containers per shipload",
+    ],
+    ["Seller buyouts", pct(a.kept / a.count), num(a.kept) + " of " + num(a.count) + " auctions"],
+    ["Island price", money(a.salePrice), "per container bought from a rival"],
+  ];
+  $("#pulse").innerHTML = metrics
+    .map(
+      ([label, value, detail]) =>
+        `<div><small>${label}</small><strong>${value}</strong><span>${detail}</span></div>`,
+    )
+    .join("");
+  const single = t.bySize[0],
+    full = t.bySize[4];
+  $("#cargoLead").innerHTML =
+    `Sellers kept <b>${pct(single.kept / single.count)}</b> of single containers and <b>${pct(full.kept / full.count)}</b> of full loads. Select a shipment size to see prices and runoffs.`;
+  const max = Math.max(...t.bySize.map((d) => d.kept / d.count));
+  $("#loads").innerHTML =
+    "<div><small>Load</small><small>Kept by seller</small><small>Rate</small></div>" +
+    [a, ...t.bySize]
+      .map(
+        (d, k) =>
+          `<button data-size="${k}" aria-pressed="${loadSize === k}" aria-label="${k ? k + " container" + (k > 1 ? "s" : "") : "All shipments"}, ${pct(d.kept / d.count)} kept"><span>${k ? '<i aria-hidden="true"></i>'.repeat(k) : "All"}</span><span><em style="width:${(100 * d.kept) / d.count / max}%"></em></span><b>${pct(d.kept / d.count)}</b></button>`,
+      )
+      .join("");
+  renderReceipt();
+  $("#finishLead").innerHTML =
+    `The median win margin was <b>${fixed(t.gap.median)} points</b>. In ${pct(t.close / t.count)} of games the top two finished within five points, including ties.`;
+  const axisMin = Math.floor(Math.min(...t.scores.map((d) => d.p10)) / 10) * 10,
+    axisMax = Math.ceil(t.scores[0].p90 / 10) * 10;
+  const x = (v) => (100 * (v - axisMin)) / (axisMax - axisMin);
+  $("#places").innerHTML =
+    "<div><small>Place</small><small>Middle 80%</small><small>Median</small></div>" +
+    t.scores
+      .map(
+        (d, k) =>
+          `<div><b>${["1st", "2nd", "3rd", "4th"][k]}</b><span><em style="left:${x(d.p10)}%;width:${x(d.p90) - x(d.p10)}%"></em><i style="left:${x(d.median)}%"></i><span>${band(d)} pts</span></span><strong>${fixed(d.median)}</strong></div>`,
+      )
+      .join("");
+  renderScore();
+  $("#tradeoff").innerHTML =
+    `<strong>${pct(a.covers / a.kept)}</strong><p>of buyouts added more island points immediately than the seller gave up in cash by keeping the shipment. Later deliveries can change that value.</p>`;
+  const rows = [
+    [
+      "Game length",
+      [
+        ["Median turns", fixed(t.turns.median)],
+        ["Middle 80% of games", band(t.turns) + " turns"],
+        ["Shortest to longest", t.turns.min + "–" + t.turns.max + " turns"],
+        ["Games with a loan", pct(t.loan / t.count)],
+        ["Games with a default", pct(t.defaults / t.count)],
+      ],
+    ],
+    [
+      "Market prices per container",
+      [
+        ["Factory purchases", money(t.factory)],
+        ["Harbor purchases", money(t.harbor)],
+        ["Bank cash received", money(t.bank)],
+        ["Island, including buyouts", money(a.pooledPrice)],
+        ["Seller receipts with subsidy¹", money(a.salePrice * 2)],
+      ],
+    ],
+    [
+      "Island deliveries",
+      [
+        ["Sales to rivals", num(a.sold)],
+        ["Containers sold to rivals", num(a.saleUnits)],
+        ["Bids paid to sellers", "$" + num(a.paid)],
+        ["Games without a buyout", pct(t.missing / t.count)],
+        ["Discarded at scoring per game", t.discarded.toFixed(1)],
+      ],
+    ],
+    [
+      "The finish",
+      [
+        ["All players’ score range", t.scores[3].min + " to " + t.scores[0].max],
+        ["Winning score range", t.scores[0].min + " to " + t.scores[0].max],
+        ["Winner scored at least 100", pct(t.over100 / t.count)],
+        ["Tied on points for first", pct(t.ties / t.count)],
+        ["Win credit to cash leaders²", pct(t.cash)],
+      ],
+    ],
+  ];
+  $("#ledger").innerHTML =
+    rows
+      .map(
+        ([head, items]) =>
+          `<article><h4>${head}</h4>${items.map(([key, val]) => `<div><span>${key}</span><b>${val}</b></div>`).join("")}</article>`,
+      )
+      .join("") +
+    '<p class="foot">¹ Sales to rivals only. The subsidy matches the accepted bid. &nbsp; ² The share of all win credit earned by players holding the most cash at their table, including cash ties.</p>';
+}
+$("#tableField").onclick = (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  tableLimit = Number(b.dataset.limit);
+  press("#tableField", b);
+  renderTables();
+};
+$("#loads").onclick = (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  loadSize = Number(b.dataset.size);
+  press("#loads", b);
+  renderReceipt();
+};
+$("#guess").oninput = renderScore;
+for (const b of document.querySelectorAll("[data-replay]"))
+  b.onclick = () => {
+    choose(Number(b.dataset.replay));
+    turn = Number(b.dataset.turn);
+    paint();
+    $(".screen").scrollIntoView({ block: innerWidth < 940 ? "start" : "center" });
+    $("#play").focus({ preventScroll: true });
+  };
+renderTables();
