@@ -1337,6 +1337,28 @@ dd {
   max-width: 85ch;
   margin: -10px 0 36px;
 }
+.economy-link {
+  display: grid;
+  grid-template-columns: minmax(135px, 20%) 1fr auto;
+  align-items: center;
+  gap: 24px;
+  margin: -10px 0 36px;
+  background: #fffdf6;
+  border: 1px solid #d5d5c9;
+  padding: 18px 24px;
+  border-radius: 10px;
+  color: var(--sub);
+  font-size: 16px;
+}
+.economy-link svg { width: 100%; height: auto; }
+.economy-link b { display: block; color: var(--ink); font-size: 21px; }
+.economy-link strong { color: var(--b); }
+.economy-link:hover { border-color: var(--b); color: var(--sub); }
+.economy-link:hover strong { text-decoration: underline; }
+@media (max-width: 860px) {
+  .economy-link { grid-template-columns: 1fr; gap: 8px; padding: 16px; }
+  .economy-link svg { width: 155px; }
+}
 #pulse > div {
   display: grid;
   align-content: start;
