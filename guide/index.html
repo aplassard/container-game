@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- sharing -->
+<link rel="canonical" href="https://aplassard.github.io/container-game/guide/">
+<meta property="og:site_name" content="Container Lab">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://aplassard.github.io/container-game/guide/">
+<meta property="og:title" content="How to win at Container">
+<meta property="og:description" content="Try a winning bid, price a buyout and decide when to finish. A four-player strategy guide drawn from 12,240 games with the Off-Shore Bank.">
+<meta property="og:image" content="https://aplassard.github.io/container-game/share-guide.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="How to win at Container. A container ship at sunset, the three highest-ranked bots and score curves for two games.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="How to win at Container">
+<meta name="twitter:description" content="Try a winning bid, price a buyout and decide when to finish. A four-player strategy guide drawn from 12,240 games with the Off-Shore Bank.">
+<meta name="twitter:image" content="https://aplassard.github.io/container-game/share-guide.png">
+<meta name="twitter:image:alt" content="How to win at Container. A container ship at sunset, the three highest-ranked bots and score curves for two games.">
+<!-- end sharing -->
+<title>How to win at Container · Container Lab</title>
+<meta name="description" content="Try the auction calculator, find an opening that fits your opponents and learn when to end a four-player game of Container.">
+<link rel="icon" href="../mark.svg">
+<link rel="stylesheet" href="../styles.css">
+<link rel="stylesheet" href="guide.css">
+<script defer src="guide.js"></script>
+</head>
+<body id="top">
+<header><div class="wrap nav">
+<a class="logo" href="../"><img alt="" src="../mark.svg">Container<span>Lab</span></a>
+<a class="back" href="../">← Tournament report</a>
+<a class="challenge-link" href="../play/?challenge=1">Play the bots →</a>
+</div></header>
+<main>
+<section class="hero"><div class="wrap">
+<div class="eyebrow">Strategy guide &nbsp; / &nbsp; Four players</div>
+<h1>How to win<br>at Container<span>.</span></h1>
+<p>A player with $17 beat a rival holding $79 by a single point. Would you have made the winning bid?</p>
+<div class="ctas"><a class="button" href="#bids">Try the auction ↓</a><a href="../?game=9335&amp;turn=57#replays">Watch the play ↗</a></div>
+</div></section>
+<div class="chapters"><div class="wrap">
+<a href="#opening"><small>01</small> Opening</a><a href="#bids"><small>02</small> Auctions</a><a href="#bank"><small>03</small> Bank &amp; loans</a><a href="#finish"><small>04</small> Endgame</a>
+</div></div>
+<section class="wrap chapter" id="opening">
+<div class="eyebrow">01 &nbsp; / &nbsp; Opening</div>
+<h2>Find out who will pay you</h2>
+<p class="intro">On your first turn, look at the Bank lots and your neighbors’ harbors. If ships are loading as fast as goods arrive, extra storage may pay for itself. If the docks are full, make sure you can still earn cash without a buyer.</p>
+<div class="guide-columns">
+<article><h3>When buyers are picky</h3>
+<p>Try a second factory. Choose a color that gives you a choice of what to produce as supplies run down. Offer surplus factory stock for a Bank cash lot. If those goods stay at your factory, they score zero.</p>
+<p>Opus Low, the strongest entry at top-12 tables, opened with a Bank bid in <b>483 of 660 games</b>. It added a warehouse just twice. Consider a third factory if you have room for its output and a way to sell it.</p>
+<a href="../?game=6434&amp;turn=69#replays">See three containers turn into $12 ↗</a></article>
+<article><h3>When the same buyers keep coming back</h3>
+<p>Stock the colors those ships keep taking. Raise the price on your next batch and see if it still sells. The $4 second warehouse makes more sense when storage is the only thing slowing down repeat sales.</p>
+<p>Opus Medium opened with a warehouse in <b>all 660 games</b> at top-12 tables. It won the overall tournament. In one game, two repeat customers helped push its gross harbor sales to $182.</p>
+<a href="../?game=7036&amp;turn=28#replays">Watch the repeat buyers ↗</a></article>
+</div>
+<aside class="note"><strong>Keep an eye on second place.</strong> Against the same 84 trios of strong opponents, Opus Low averaged 65.7 points and Opus Medium averaged 69.6. Low still earned 60% of the wins to Medium’s 49.9%. The best rival at Low’s tables averaged 64.6 compared with 71.5 at Medium’s. Before you buy, ask what the seller can do with your money. <a href="../#compare">Compare the players ↗</a></aside>
+</section>
+<section class="tint" id="bids"><div class="wrap chapter">
+<div class="eyebrow">02 &nbsp; / &nbsp; Delivery auctions</div>
+<h2>Who gains more from your bid?</h2>
+<p class="intro">Score your island twice, with and without the shipment. Apply the discard each time. A single new color can save a whole stack of expensive goods. The difference between those two scores is your starting point.</p>
+<div class="guide-columns bench">
+<div>
+<h3>As the buyer</h3>
+<p>In game 9335, five containers added 42 points to Opus Low’s island. It bid $26 in the runoff, gaining 16 points after payment. The seller collected $52 including the subsidy but gave up cargo worth 15 points. That put the seller <b>21 points closer</b> to Low.</p>
+<p>Low had just enough of a lead. It ended the game on the next turn and won 89–88. If the seller is your closest rival, check how much of your lead a winning bid could give away.</p>
+<h3>As the seller</h3>
+<p>For a $3 high bid you can take $6 or pay $3 to keep the load. That’s a nine-point swing. In game 6434, keeping the container added ten island points, so the buyout came out one point ahead.</p>
+<a href="../?game=6434&amp;turn=65#replays">See the $3 buyout ↗</a>
+</div>
+<div class="calculator">
+<small>Try the decision</small>
+<div class="tabs" role="group" aria-label="Auction scenario">
+<button id="buyer" aria-pressed="true">Buying · 9335</button><button id="seller" aria-pressed="false">Keeping · 6434</button>
+</div>
+<p id="context"></p>
+<label for="bid"><span id="bidName">Your bid</span><output id="price" for="bid">$26</output></label>
+<input type="range" id="bid" min="0" max="45" value="26">
+<div class="values"><div><span id="first"></span><b id="a"></b></div><div><span id="second"></span><b id="b"></b></div></div>
+<p id="effect" aria-live="polite"></p>
+<p class="caveat" id="assume"></p>
+<button id="reset">Reset to actual bid</button>
+</div>
+</div>
+<aside class="note"><strong>You can sail with one or two containers.</strong> Small shipments get you paid sooner and give opponents fewer colors to work with. They made up 53.6% of Opus Low’s deliveries against the 84 strong trios, compared with 16.7% for Opus High. If the next container helps your rival complete a set, consider sailing now.</aside>
+</div></section>
+<section class="wrap chapter" id="bank">
+<div class="eyebrow">03 &nbsp; / &nbsp; Bank &amp; loans</div>
+<h2>Keep enough cash for the next turn</h2>
+<p class="intro">Interest comes due <b>before</b> the Bank pays out a winning bid. With two loans and $1 left, you’re already short. Even a $35 cash lot waiting for you won’t prevent that default.</p>
+<div class="guide-columns">
+<article><h3>Set a ceiling for Bank bids</h3>
+<p>Containers in your Bank holding area score three points each. Winning ten for $15 adds 15 points even if you never ship them. Before bidding higher, subtract the cash you need for interest, wages and your next purchase. Cash on a bid tile can’t pay those bills.</p>
+<p>For a cash lot, spend factory stock first when you can spare it. Each harbor container you offer gives up two points of leftover value. Keep enough stock to supply reliable customers.</p></article>
+<article><h3>Watch for a change in the market</h3>
+<p>When rivals struggle to pay interest, check the Bank after each seizure. A growing lot with few bidders can be worth more than another voyage. A rival who appears broke can still borrow if they have credit left.</p>
+<p>Across the top-12 games, the 345 player finishes involving a default earned just 14 wins’ worth of credit. Trouble may have started before the missed payment. Treat a second loan as a commitment to find $2 each turn.</p>
+<a href="../economy/">Explore the six economic patterns ↗</a></article>
+</div></section>
+<section class="tint" id="finish"><div class="wrap chapter">
+<div class="eyebrow">04 &nbsp; / &nbsp; Endgame</div>
+<h2>Know who can finish the game</h2>
+<p class="intro">When one color runs out, check who can produce the last container of a second color. You can also exhaust two colors at once. Leave room in your factory district and keep $1 for the wage. You can’t call the Bank and trigger the end by producing on the same turn.</p>
+<div class="guide-columns finish">
+<div><h3>Count the last few points</h3>
+<p>Estimate the closest rival’s cash from public payments and use past bids to narrow down their possible scoring cards. Score each plausible finish. Pending Bank auctions settle at the end, so include the current high bidders’ winnings and payments.</p>
+<p>Subtract $11 per loan and remember who receives your production wage. Paying your closest rival $1 cuts your lead by two. If scores tie, more containers at the factory wins the tiebreak. If those counts also tie, the players share the win.</p></div>
+<aside class="problem">
+<small>Game 6434 &nbsp; / &nbsp; Your call</small>
+<h3>Four points behind. End it?</h3>
+<p>You can trigger the end on your next turn. You also have three factory containers and a chance at a $12 Bank lot. What would you do?</p>
+<details><summary>Reveal Opus Low’s move</summary>
+<p>Low called the Bank. Its bid held, and it collected $12 before paying the wage to trigger the end. Low won 76–71. The gamble was giving everyone else another turn to raise the bid or finish first.</p>
+<a href="../?game=6434&amp;turn=68#replays">Watch the last five turns ↗</a></details>
+</aside></div>
+<aside class="note"><strong>When you can win, take the win.</strong> With no unsettled Bank auction, Opus Low ended play on 65 of 67 opportunities when it was ahead, versus 10 of 53 when tied or behind. We could see every card afterward. At the table, you’ll have to judge how much uncertainty your lead can absorb.</aside>
+</div></section>
+<section class="wrap closing">
+<h2>Try it against the bots</h2>
+<p>Pick All Opus to face the three leaders, or try a random lineup and decide which opening fits the table.</p>
+<a class="button" href="../play/?challenge=1">Play a four-player game →</a>
+<p class="foot">This guide draws on the 12,240-game pilot using the Off-Shore Bank. The top-12 sample covers 1,980 four-player games. The matched comparison uses 336 games per Opus entry against the same 84 trios of other top-12 players, with different deals. Shared wins count fractionally. These patterns suggest tactics to try. The tournament didn’t isolate the effect of individual moves. <a href="../#method">Read the methodology ↗</a></p>
+</section>
+</main>
+<footer><div class="wrap"><a href="../">← Tournament report</a><a href="#top">Back to top ↑</a></div></footer>
+</body></html>

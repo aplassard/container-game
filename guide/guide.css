@@ -1,0 +1,255 @@
+.hero p {
+  max-width: min(32vw, 460px);
+}
+@media (max-width: 940px) {
+  .hero p {
+    max-width: 37vw;
+  }
+}
+@media (max-width: 760px) {
+  .hero p {
+    max-width: 465px;
+  }
+}
+.back,
+.ctas a,
+.chapter a,
+.closing a {
+  font-weight: 700;
+}
+.chapters {
+  background: var(--ink);
+}
+.chapters .wrap {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  color: white;
+}
+.chapters a {
+  padding: 22px 0;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+}
+.chapters a:hover {
+  color: #ffb287;
+  background: #204052;
+}
+.chapters small,
+.calculator small {
+  color: #ffac7a;
+}
+.chapter,
+.closing {
+  max-width: 1080px;
+  padding-block: clamp(45px, 6vw, 88px);
+}
+.tint {
+  background: #f1eee3;
+  border-block: 1px solid var(--rule);
+}
+.intro,
+.closing > p:first-of-type {
+  font-size: clamp(19px, 1.55vw, 23px);
+  color: #294354;
+  line-height: 1.48;
+}
+.chapter h2 {
+  margin: 15px 0 19px;
+}
+.guide-columns {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6%;
+  margin-top: 36px;
+}
+.guide-columns article {
+  border-top: 2px solid var(--ink);
+  padding-top: 20px;
+}
+.guide-columns p,
+.problem p {
+  margin: 12px 0 16px;
+  line-height: 1.57;
+}
+.guide-columns p + h3 {
+  margin-top: 32px;
+}
+.chapter a,
+.closing p a {
+  color: #086963;
+  text-decoration: underline;
+  text-decoration-color: #a9cbc2;
+  text-underline-offset: 4px;
+}
+.chapter a:hover,
+.closing p a:hover {
+  color: #b13915;
+}
+.note {
+  margin-top: 30px;
+  padding: 17px 22px;
+  border-left: 4px solid var(--fire);
+  background: #e6e9de;
+  line-height: 1.55;
+}
+.tint .note {
+  background: #faf8f1;
+}
+.calculator {
+  background: #102d3d;
+  color: white;
+  padding: clamp(20px, 2.5vw, 35px);
+  border-radius: 13px;
+  align-self: start;
+}
+.calculator p {
+  color: #e1ebed;
+  line-height: 1.4;
+}
+.tabs,
+.values {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 7px;
+}
+.tabs {
+  margin: 14px 0 18px;
+  padding: 4px;
+  background: #1f4352;
+  border-radius: 7px;
+}
+.tabs button {
+  padding: 9px 4px;
+  border-radius: 5px;
+  font-size: 16px;
+  color: #e4eeef;
+}
+.tabs button[aria-pressed="true"] {
+  color: var(--ink);
+  background: #fff9ed;
+}
+.calculator label {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  font-weight: 600;
+}
+.calculator output {
+  color: #ffae79;
+  font-size: 32px;
+  font-weight: 800;
+}
+.calculator input {
+  width: 100%;
+  accent-color: #ff975d;
+  margin: 8px 0 19px;
+  cursor: pointer;
+}
+.values {
+  padding-top: 14px;
+  border-top: 1px solid #42616c;
+}
+.values span {
+  display: block;
+  color: #d5e4e5;
+  font-size: 15px;
+}
+.values b {
+  font-size: 34px;
+  line-height: 1.25;
+  color: #73deca;
+}
+.calculator #effect {
+  font-weight: 700;
+  font-size: 19px;
+  color: white;
+}
+.calculator .caveat {
+  font-size: 15px;
+  color: #ccdade;
+}
+#reset {
+  font-size: 16px;
+  color: #ffb081;
+}
+#reset:hover {
+  text-decoration: underline;
+}
+.problem {
+  background: #fffcf5;
+  border: 1px solid #d2d1c6;
+  padding: 26px;
+  border-radius: 12px;
+  align-self: start;
+}
+.problem small {
+  color: #aa3a13;
+}
+.problem h3 {
+  margin-top: 10px;
+}
+.problem details {
+  border-bottom: 0;
+}
+.problem summary {
+  font-size: 17px;
+  font-weight: 700;
+  padding: 14px 0 0;
+  color: #086963;
+}
+.closing .button {
+  width: fit-content;
+  margin: 24px 0 30px;
+}
+.closing .foot {
+  max-width: 95ch;
+}
+@media (max-width: 850px) {
+  .guide-columns {
+    grid-template-columns: 1fr;
+    gap: 26px;
+  }
+  .chapters a {
+    font-size: 16px;
+    gap: 6px;
+  }
+}
+@media (max-width: 760px) {
+  header .nav {
+    padding-bottom: 12px;
+  }
+  .back {
+    display: none;
+  }
+  .chapters .wrap {
+    grid-template-columns: 1fr 1fr;
+    padding: 9px 0;
+  }
+  .chapters a {
+    padding: 9px 0;
+    justify-content: start;
+    gap: 10px;
+  }
+}
+@media (max-width: 400px) {
+  .hero .ctas {
+    gap: 12px;
+    font-size: 14px;
+  }
+  .hero .button {
+    padding: 10px;
+  }
+  .tabs button {
+    font-size: 14px;
+  }
+  .problem,
+  .note {
+    padding: 16px;
+  }
+  .values span {
+    font-size: 14px;
+  }
+}

@@ -668,7 +668,16 @@ $("#watch").onclick = (e) => {
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) pause();
 });
-choose(6434);
+const replayParams = new URLSearchParams(location.search);
+const requestedGame = Number(replayParams.get("game"));
+if (order.includes(requestedGame)) {
+  choose(requestedGame);
+  const requestedTurn = Number(replayParams.get("turn"));
+  if (replayParams.has("turn") && Number.isInteger(requestedTurn) && requestedTurn >= 0 && requestedTurn < film.frames.length) {
+    turn = requestedTurn;
+    paint();
+  }
+} else choose(6434);
 
 // The table explorer has its own filter so it can open on strong games
 // while leaving the official leaderboard on the full standings.
